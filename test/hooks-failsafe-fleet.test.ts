@@ -1,8 +1,8 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync, chmodSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync, chmodSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { spawnSync } from 'child_process';
+import { spawnSync, execSync } from 'child_process';
 
 /**
  * The fleet-wide fail-safe contracts for the UAP hook templates.
@@ -251,5 +251,112 @@ describe('hands-free completion gate wiring (stop.sh)', () => {
     const live = readFileSync(join(process.cwd(), '.factory', 'hooks', 'stop.sh'), 'utf-8');
     const template = readFileSync(join(process.cwd(), 'templates', 'hooks', 'stop.sh'), 'utf-8');
     expect(live).toBe(template);
+  });
+
+  it('runs the completion gate AFTER the runtime/visual verify gate (measured verdicts outrank plan advice)', async () => {
+    const dir = await install();
+    const src = readFileSync(join(dir, '.factory', 'hooks', 'stop.sh'), 'utf-8');
+    const verifyGate = src.indexOf('## RUNTIME/USER-PATH GATE FAILED');
+    const completionGate = src.indexOf('## BUILD-COMPLETION GATE');
+    expect(verifyGate).toBeGreaterThan(0);
+    expect(completionGate).toBeGreaterThan(verifyGate);
+  });
+});
+
+/**
+ * The stop seam's quality binding (PR #991): rendered-deliverable builds
+ * (html changed, no buildable TS/JS) verify with the VISUAL gate included —
+ * the default `uap verify` set (execution + visual: headless Chromium
+ * renders entry pages, flags blank/static/error frames, measures the tier
+ * axes under fidelity max) — instead of `--runtime-only`, which proved only
+ * "it runs" and never "it renders" (measured 2026-11-28 on the
+ * voxel-pagoda arms: rounds could end with a broken render while the visual
+ * gate sat unused at the stop seam). Code builds keep `--runtime-only`
+ * (their default verify runs build/test rungs — minutes, beyond the 45s
+ * Stop-hook budget).
+ */
+describe('stop seam quality binding (visual-inclusive verify)', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs) {
+      try {
+        rmSync(d, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
+    }
+    dirs.length = 0;
+  });
+
+  const gitProject = () => {
+    const testDir = mkdtempSync(join(tmpdir(), `uap-visual-gate-${Date.now()}`));
+    dirs.push(testDir);
+    for (const args of [
+      ['init', '-b', 'main'],
+      ['config', 'user.email', 'test@example.com'],
+      ['config', 'user.name', 'Test User'],
+    ]) {
+      execSync(`git -C "${testDir}" ${args.join(' ')}`);
+    }
+    writeFileSync(join(testDir, 'README.md'), '# demo\n');
+    execSync(`git -C "${testDir}" add README.md`);
+    execSync(`git -C "${testDir}" commit -m init`);
+    return testDir;
+  };
+
+  const install = async (dir: string) => {
+    const { hooksCommand } = await import('../src/cli/hooks.js');
+    await hooksCommand('install', { projectDir: dir, target: 'factory' });
+  };
+
+  const runStopWithVerifyShim = (dir: string) => {
+    const shimDir = mkdtempSync(join(tmpdir(), `uap-visual-shim-${Date.now()}`));
+    dirs.push(shimDir);
+    const log = join(shimDir, 'verify-args.log');
+    const shim = [
+      '#!/bin/sh',
+      'if [ "$1" = "verify" ] && [ "$2" = "--help" ]; then',
+      '  echo "usage: uap verify --runtime-only --user-paths-auto --acceptance-auto --dir <dir>"',
+      '  exit 0',
+      'fi',
+      // The completion gate's probe: no ledger simulated → allow.
+      'if [ "$1" = "handsfree" ]; then',
+      '  cat >/dev/null',
+      '  exit 0',
+      'fi',
+      `if [ "$1" = "verify" ]; then printf '%s\\n' "$*" >> "${log}"; exit 0; fi`,
+      'exit 0',
+      '',
+    ].join('\n');
+    const p = join(shimDir, 'uap');
+    writeFileSync(p, shim);
+    chmodSync(p, 0o755);
+    const r = spawnSync('bash', [join(dir, '.factory', 'hooks', 'stop.sh')], {
+      input: '{"tool_name":"Stop","stop_hook_active":false}',
+      env: { ...process.env, PATH: `${shimDir}:${process.env.PATH}`, FACTORY_PROJECT_DIR: dir },
+      encoding: 'utf-8',
+      timeout: 60_000,
+    });
+    return { r, log: existsSync(log) ? readFileSync(log, 'utf-8').trim() : '' };
+  };
+
+  it('drops --runtime-only for rendered-only builds (visual gate fires at the stop seam)', async () => {
+    const dir = gitProject();
+    await install(dir);
+    writeFileSync(join(dir, 'index.html'), '<!doctype html><html><body>voxel</body></html>\n');
+    const { r, log } = runStopWithVerifyShim(dir);
+    expect(r.status).toBe(0);
+    expect(log).toContain('verify');
+    expect(log).not.toContain('--runtime-only');
+  });
+
+  it('keeps --runtime-only for code builds (build/test rungs exceed the stop budget)', async () => {
+    const dir = gitProject();
+    await install(dir);
+    writeFileSync(join(dir, 'main.ts'), 'export const x = 1;\n');
+    const { r, log } = runStopWithVerifyShim(dir);
+    expect(r.status).toBe(0);
+    expect(log).toContain('verify');
+    expect(log).toContain('--runtime-only');
   });
 });

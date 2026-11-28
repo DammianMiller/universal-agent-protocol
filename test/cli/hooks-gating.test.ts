@@ -8,7 +8,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync, spawn } from 'child_process';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, copyFileSync, readdirSync } from 'fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, copyFileSync, readdirSync, symlinkSync, lstatSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { hooksCommand, auditPlatform } from '../../src/cli/hooks.js';
@@ -251,6 +251,33 @@ describe('factory hook binding survives a FACTORY_PROJECT_DIR-less context', () 
     // No tmp residue left behind by the atomic replace.
     const residue = readdirSync(hooksDir).filter((f) => f.includes('.tmp-'));
     expect(residue).toHaveLength(0);
+  });
+
+  /**
+   * Single-source-of-truth layouts track hook paths as SYMLINKS (this repo:
+   * .claude/hooks/stop.sh → ../../.factory/hooks/stop.sh); pre-atomic
+   * installs wrote THROUGH the links. The atomic rename must resolve dest
+   * via realpath so it replaces the link's TARGET — a bare rename silently
+   * replaced the LINK itself with a real file, splitting the two copies
+   * (measured 2026-11-28: worktree create under the atomic installer left
+   * .claude/hooks/* as diverged real files).
+   */
+  it('preserves a symlinked hook destination (atomic replace writes through the link)', async () => {
+    await hooksCommand('install', { target: 'factory', projectDir: proj });
+    const hooksDir = join(proj, '.factory', 'hooks');
+    // Replace one scaffolded hook with a symlink to another (the tracked
+    // layout's shape), then reinstall: the link must survive and its target
+    // must carry the fresh content.
+    const linkPath = join(hooksDir, 'stop.sh');
+    const targetPath = join(hooksDir, 'session-end.sh');
+    rmSync(linkPath);
+    symlinkSync(targetPath, linkPath);
+    await hooksCommand('install', { target: 'factory', projectDir: proj });
+    expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
+    const target = readFileSync(targetPath, 'utf-8');
+    const through = readFileSync(linkPath, 'utf-8'); // follows the link
+    expect(through).toBe(target);
+    expect(through.startsWith('#!')).toBe(true);
   });
 });
 

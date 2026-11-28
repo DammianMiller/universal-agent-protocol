@@ -50,41 +50,10 @@ PROJECT_DIR="${CLAUDE_PROJECT_DIR:-${FACTORY_PROJECT_DIR:-${CURSOR_PROJECT_DIR:-
 DB_PATH="${PROJECT_DIR}/agents/data/memory/short_term.db"
 COORD_DB="${PROJECT_DIR}/agents/data/coordination/coordination.db"
 
-# ─── Hands-free completion gate (HARD block) ─────────────────────
-# `uap handsfree stop-check` is the ledger-backed Stop enforcement lever
-# (handsfree.ts "Option A"): block while the completion ledger has remaining
-# items, so a hands-free build cannot end its session mid-build. It was fully
-# implemented and unit-tested — but never wired into any hook, so nothing ever
-# pulled the lever (measured 2026-11-28 on the voxel-pagoda-basalt-inkling-1
-# fleet arm: rounds stopped after one build pass — or mid-pass — with the
-# artifact's quality gates never converged, because the only stop-side hard
-# gate was runtime execution). The stop-check decision is already bounded
-# (stop_hook_active respected — also by this hook's own guard above; block
-# caps + stagnation give-up + pre-ledger nudge cap inside), so this wiring
-# cannot wedge a session. RC 2 = block (message on stderr); EVERY other RC —
-# including 1 from an older CLI without the subcommand — fails OPEN.
-if command -v uap >/dev/null 2>&1; then
-  set +e
-  HF_OUT="$( cd "$PROJECT_DIR" 2>/dev/null && printf '%s' "$STOP_HOOK_PAYLOAD" | timeout 10 uap handsfree stop-check 2>&1 )"
-  HF_RC=$?
-  set -e
-  if [ -n "$HF_OUT" ] && [ "$HF_RC" != "2" ]; then
-    # Allow-path messages (e.g. the bounded give-up notice) — informational.
-    printf '%s\n' "$HF_OUT"
-  fi
-  if [ "$HF_RC" = "2" ]; then
-    echo ""
-    echo "## BUILD-COMPLETION GATE — the hands-free build is not done"
-    echo "$HF_OUT"
-    echo ""
-    echo "Finish the remaining ledger items before stopping. (Bounded: block caps + stagnation give-up; the hook relents rather than wedges.)"
-    exit 2
-  fi
-fi
-
 # ─── Detect if code was changed (main repo + linked worktrees) ───
 CODE_CHANGED="false"
 TS_CHANGED="false"
+RENDERED_CHANGED="false"
 TEST_FILES_CHANGED="false"
 UNCOMMITTED_CHANGES="false"
 
@@ -148,6 +117,9 @@ done < <(git -C "$PROJECT_DIR" worktree list --porcelain 2>/dev/null || true)
 if [ -n "$ALL_CHANGES" ]; then
   if printf '%s\n' "$ALL_CHANGES" | grep -qE '\.tsx?$'; then
     TS_CHANGED="true"
+  fi
+  if printf '%s\n' "$ALL_CHANGES" | grep -qE '\.html?$'; then
+    RENDERED_CHANGED="true"
   fi
   if printf '%s\n' "$ALL_CHANGES" | grep -qE "$TEST_FILE_RE"; then
     TEST_FILES_CHANGED="true"
@@ -314,8 +286,23 @@ if [ "$CODE_CHANGED" = "true" ] && [ "${UAP_VERIFY_ON_STOP:-1}" != "0" ] && comm
     fi
     VERIFY_OUT=""
     VERIFY_RC=0
+    # Visual-inclusive verify for rendered-deliverable builds: when the
+    # changed set is rendered pages (html) with NO buildable TS/JS, the
+    # default verify set is execution + VISUAL — headless Chromium renders
+    # the entry pages (WebGL2/SwiftShader), flags blank/static/error frames,
+    # and under fidelity max measures the tier axes (the same visual gate
+    # `uap verify` exposes manually). Seconds, well inside the budget.
+    # Code builds keep --runtime-only: their default verify runs the
+    # build/test rungs — minutes, beyond the 45s Stop-hook budget. Measured
+    # need (2026-11-28, voxel-pagoda arms): the stop seam proved "it runs"
+    # but never "it renders" — arms could end rounds with a broken render
+    # while the visual gate existed unused at the stop seam.
+    RUNTIME_ONLY_FLAG="--runtime-only"
+    if [ "$RENDERED_CHANGED" = "true" ] && [ "$TS_CHANGED" = "false" ]; then
+      RUNTIME_ONLY_FLAG=""
+    fi
     for target_dir in "${VERIFY_DIRS[@]}"; do
-      ONE_OUT="$(cd "$target_dir" && $TIMEOUT_WRAP uap verify --runtime-only $UV_AUTO $ACC_AUTO --dir "$target_dir" 2>&1)"
+      ONE_OUT="$(cd "$target_dir" && $TIMEOUT_WRAP uap verify $RUNTIME_ONLY_FLAG $UV_AUTO $ACC_AUTO --dir "$target_dir" 2>&1)"
       ONE_RC=$?
       if [ -n "$ONE_OUT" ]; then
         if [ -n "$VERIFY_OUT" ]; then
@@ -391,6 +378,41 @@ if [ "$CODE_CHANGED" = "true" ] && [ "${UAP_VERIFY_ON_STOP:-1}" != "0" ] && comm
     echo "$VERIFY_OUT"
     echo ""
     echo "Fix the runtime error above before finishing. (Set UAP_VERIFY_ON_STOP=0 to bypass.)"
+    exit 2
+  fi
+fi
+
+# ─── Hands-free completion gate (HARD block) ─────────────────────
+# `uap handsfree stop-check` is the ledger-backed Stop enforcement lever
+# (handsfree.ts "Option A"): block while the completion ledger has remaining
+# items, so a hands-free build cannot end its session mid-build. It was fully
+# implemented and unit-tested but never wired into any hook (fixed 2026-11-28,
+# PR #988; measured on the voxel-pagoda-basalt-inkling-1 fleet arm: rounds
+# stopped after one build pass with the artifact's quality gates unconverged).
+# Runs AFTER the runtime/visual verify gate, deliberately: the measured
+# artifact verdict is the higher-priority guidance — a mid-build stop with a
+# failing render must show the FAILING AXES, not plan advice — and the
+# completion gate must never mask the verify gate on the initial stop.
+# The stop-check decision is already bounded (stop_hook_active respected —
+# also by this hook's own guard above; block caps + stagnation give-up +
+# pre-ledger nudge cap inside), so this wiring cannot wedge a session.
+# RC 2 = block (message on stderr); EVERY other RC — including 1 from an
+# older CLI without the subcommand — fails OPEN.
+if command -v uap >/dev/null 2>&1; then
+  set +e
+  HF_OUT="$( cd "$PROJECT_DIR" 2>/dev/null && printf '%s' "$STOP_HOOK_PAYLOAD" | timeout 10 uap handsfree stop-check 2>&1 )"
+  HF_RC=$?
+  set -e
+  if [ -n "$HF_OUT" ] && [ "$HF_RC" != "2" ]; then
+    # Allow-path messages (e.g. the bounded give-up notice) — informational.
+    printf '%s\n' "$HF_OUT"
+  fi
+  if [ "$HF_RC" = "2" ]; then
+    echo ""
+    echo "## BUILD-COMPLETION GATE — the hands-free build is not done"
+    echo "$HF_OUT"
+    echo ""
+    echo "Finish the remaining ledger items before stopping. (Bounded: block caps + stagnation give-up; the hook relents rather than wedges.)"
     exit 2
   fi
 fi

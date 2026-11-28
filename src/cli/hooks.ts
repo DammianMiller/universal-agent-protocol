@@ -1,5 +1,5 @@
 import chalk from 'chalk';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, renameSync, unlinkSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, renameSync, unlinkSync, realpathSync } from 'fs';
 import { join, dirname, basename } from 'path';
 import { homedir } from 'os';
 import { fileURLToPath } from 'url';
@@ -88,13 +88,28 @@ function getTemplateHooksDir(): string {
  * 19:43:34, voxel-pagoda-basalt-inkling-1, session 42fc66db). rename(2)
  * is atomic within a filesystem: a concurrent reader gets either the old
  * or the new complete script — never a truncated or missing file.
+ *
+ * SYMLINK PRESERVATION: hook destinations may be tracked symlinks — this
+ * repo's .claude/hooks/stop.sh → ../../.factory/hooks/stop.sh is the
+ * single-source-of-truth layout, and pre-atomic installs wrote THROUGH
+ * those links. A bare rename(tmp, dest) replaces the LINK with a real
+ * file, silently splitting the two copies (measured 2026-11-28: worktree
+ * create under the atomic installer left .claude/hooks/* as real files
+ * diverged from the symlink contract). Resolve dest through realpath first
+ * so the TARGET of the link is atomically replaced and the link survives.
  */
 function atomicCopySync(src: string, dest: string): void {
-  const tmp = join(dirname(dest), `.${basename(dest)}.tmp-${process.pid}-${Date.now()}`);
+  let finalDest = dest;
+  try {
+    finalDest = realpathSync(dest);
+  } catch {
+    /* dest absent or dangling — write dest itself */
+  }
+  const tmp = join(dirname(finalDest), `.${basename(finalDest)}.tmp-${process.pid}-${Date.now()}`);
   try {
     writeFileSync(tmp, readFileSync(src));
     chmodSync(tmp, 0o755);
-    renameSync(tmp, dest);
+    renameSync(tmp, finalDest);
   } catch (err) {
     try {
       unlinkSync(tmp);
