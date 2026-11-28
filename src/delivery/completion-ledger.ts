@@ -49,6 +49,18 @@ export function ledgerExists(cwd: string = process.cwd()): boolean {
   return existsSync(ledgerPath(cwd));
 }
 
+/**
+ * Void the ledger (best-effort). Used when the only items ever seeded were
+ * harness placeholders — see syncLedgerFromTodos for the phantom-ledger class.
+ */
+export function deleteLedger(cwd: string = process.cwd()): void {
+  try {
+    rmSync(ledgerPath(cwd), { force: true });
+  } catch {
+    /* best-effort: a stale file is not fatal — readers are fail-soft */
+  }
+}
+
 /** Load the ledger, or null when absent/unreadable/corrupt (fail-soft). */
 export function loadLedger(cwd: string = process.cwd()): CompletionLedger | null {
   try {
@@ -225,6 +237,23 @@ function mapTodoStatus(s: TodoInput['status']): LedgerStatus {
 }
 
 /**
+ * Harness placeholder todo forms. Some harnesses emit TodoWrite items whose
+ * content is a rendered placeholder — literally "(no description)" — when
+ * their plan data has no description field. Those are not plan items; seeded
+ * into the ledger they wedge the Stop gate on work nobody can name (the
+ * "phantom ledger" class: measured 2026-11-28 on the monitor repo, three
+ * recurrences in one evening, each requiring administrative closure or
+ * waiting out a dead owner). Filter them at the sync seam.
+ */
+const PLACEHOLDER_TODO_RE = /^\(?\s*(no description|no title|untitled|no content|placeholder)\s*\)?$/i;
+
+const isPlaceholderText = (s: string): boolean => PLACEHOLDER_TODO_RE.test(s.trim());
+
+function isPlaceholderTodo(t: TodoInput): boolean {
+  return typeof t.content === 'string' && isPlaceholderText(t.content);
+}
+
+/**
  * Mirror a model's plan (Claude Code TodoWrite list) into the completion
  * ledger — the auto-seed for interactive multi-step builds. The todo list IS
  * the plan-in-progress, with authoritative statuses, so the ledger simply
@@ -237,8 +266,29 @@ export function syncLedgerFromTodos(
   todos: TodoInput[],
   mission?: string
 ): CompletionLedger | null {
-  const clean = (todos || []).filter((t) => t && typeof t.content === 'string' && t.content.trim());
-  if (clean.length === 0) return null;
+  const all = todos || [];
+  const clean = all.filter(
+    (t) => t && typeof t.content === 'string' && t.content.trim() && !isPlaceholderTodo(t)
+  );
+  if (clean.length === 0) {
+    // A non-empty plan that is ALL placeholders means the harness has no
+    // describable plan items. If the existing ledger was itself seeded from
+    // exactly that placeholder class (every item a placeholder title), it is
+    // phantom: void it rather than leave it wedging the Stop gate on work
+    // nobody can name until an administrator clears it. A real plan's ledger
+    // (any non-placeholder item) and a truly empty todo list are preserved —
+    // a mid-build sync before the plan renders is not a withdrawal.
+    const prior = loadLedger(cwd);
+    if (
+      all.length > 0 &&
+      prior &&
+      prior.items.length > 0 &&
+      prior.items.every((i) => isPlaceholderText(i.title))
+    ) {
+      deleteLedger(cwd);
+    }
+    return null;
+  }
 
   const prior = loadLedger(cwd);
   const seen = new Set<string>();
