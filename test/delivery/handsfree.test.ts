@@ -4,7 +4,7 @@
  * incomplete, never wedge), and the reactor persistence injection.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -16,6 +16,7 @@ import {
   progress,
   formatRemaining,
   syncLedgerFromTodos,
+  loadLedger,
 } from '../../src/delivery/completion-ledger.js';
 import {
   classifyModelFamily,
@@ -310,5 +311,78 @@ describe('auto-seed from todos (full automation)', () => {
 
   it('returns null for an empty todo list', () => {
     expect(syncLedgerFromTodos(dir, [])).toBeNull();
+  });
+
+  /**
+   * The "phantom ledger" class (measured 2026-11-28, monitor repo, three
+   * recurrences in one evening): a peer harness emits TodoWrite items whose
+   * content is the rendered placeholder "(no description)". Seeded into the
+   * completion ledger, those items wedge the Stop gate on work nobody can
+   * name — each block demands finishing items with no describable content,
+   * and a dead owner's placeholder blocks every stop until administratively
+   * closed. The sync seam must filter them.
+   */
+  it('seeds nothing from a placeholder-only todo list (harness "(no description)" items)', () => {
+    expect(
+      syncLedgerFromTodos(dir, [
+        { content: '(no description)', status: 'pending' },
+        { content: '(no description)', status: 'in_progress' },
+        { content: ' no title ', status: 'pending' },
+      ])
+    ).toBeNull();
+  });
+
+  it('drops placeholder todos from a mixed list, keeping the real plan items', () => {
+    const l = syncLedgerFromTodos(dir, [
+      { content: '(no description)', status: 'pending' },
+      { content: 'Build the pagoda base mesh', status: 'in_progress' },
+      { content: '(no description)', status: 'pending' },
+      { content: 'Light the lanterns pass', status: 'pending' },
+    ])!;
+    expect(l.items).toHaveLength(2);
+    expect(l.items.map((i) => i.title).sort()).toEqual([
+      'Build the pagoda base mesh',
+      'Light the lanterns pass',
+    ]);
+  });
+
+  /**
+   * Heal semantics for ledgers seeded BEFORE the filter existed: recurrence
+   * #3 on the monitor repo (2026-11-28) wedged every stop on a dead owner's
+   * placeholder items until an administrator closed them. An all-placeholder
+   * sync from a live owner must VOID such a phantom ledger (the gate then
+   * sees no build), while a real plan's ledger survives both a
+   * placeholder-only glitch and an empty list.
+   */
+  it('voids an all-placeholder ledger on an all-placeholder sync, but preserves a real one', () => {
+    // Phantom prior in its real shape (the monitor repo's 2026-11-28 ledger,
+    // seeded by a pre-filter CLI): every item a placeholder title.
+    mkdirSync(join(dir, '.uap'), { recursive: true });
+    writeFileSync(
+      join(dir, '.uap', 'completion-ledger.json'),
+      JSON.stringify({
+        mission: 'Interactive multi-step build',
+        createdAt: '2026-11-28T08:21:08.302Z',
+        updatedAt: '2026-11-28T08:21:08.302Z',
+        items: [
+          { id: 'no-description', title: '(no description)', kind: 'task', status: 'done', updatedAt: '2026-11-28T08:21:08.302Z' },
+          { id: 'no-description-1', title: '(no description)', kind: 'task', status: 'pending', updatedAt: '2026-11-28T08:21:08.302Z' },
+        ],
+      })
+    );
+    // A live owner's all-placeholder sync voids the phantom ledger (pre-filter
+    // this same sync would have re-seeded phantoms and kept the gate wedged).
+    expect(syncLedgerFromTodos(dir, [{ content: '(no description)', status: 'pending' }])).toBeNull();
+    expect(loadLedger(dir)).toBeNull();
+
+    // A real plan's ledger survives both an all-placeholder glitch...
+    syncLedgerFromTodos(dir, [{ content: 'Ship the voxel pagoda', status: 'in_progress' }]);
+    expect(syncLedgerFromTodos(dir, [{ content: '(no description)', status: 'pending' }])).toBeNull();
+    const survived = loadLedger(dir)!;
+    expect(survived.items).toHaveLength(1);
+    expect(survived.items[0].title).toBe('Ship the voxel pagoda');
+    // ...and a truly empty list (a sync before the plan renders is not a withdrawal).
+    expect(syncLedgerFromTodos(dir, [])).toBeNull();
+    expect(loadLedger(dir)!.items).toHaveLength(1);
   });
 });
