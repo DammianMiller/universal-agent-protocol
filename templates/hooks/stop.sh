@@ -108,6 +108,34 @@ while IFS= read -r wt_line; do
               VERIFY_DIRS+=("$wt_path")
             fi
           fi
+          # Committed-but-unmerged round work: a worktree whose HEAD carries
+          # commits absent from the main checkout still holds the active
+          # round's artifact. Without this, a client that commits between
+          # verify rounds drops out of VERIFY_DIRS entirely and the stop gate
+          # grades the bare project root instead — measured as the false
+          # "no verifiable gates detected" fail-closed block loop on the
+          # voxel-pagoda-basalt-inkling-2 arm (2026-11-29).
+          wt_head="$(git -C "$wt_path" rev-parse HEAD 2>/dev/null || true)"
+          if [ -n "$wt_head" ] && ! git -C "$PROJECT_DIR" merge-base --is-ancestor "$wt_head" HEAD >/dev/null 2>&1; then
+            wt_ahead="$(git -C "$PROJECT_DIR" rev-list --count "HEAD..${wt_head}" 2>/dev/null || echo 0)"
+            if [ "${wt_ahead:-0}" -gt 0 ]; then
+              wt_base="$(git -C "$PROJECT_DIR" merge-base HEAD "$wt_head" 2>/dev/null || true)"
+              wt_committed=""
+              if [ -n "$wt_base" ]; then
+                wt_committed="$(git -C "$wt_path" diff --name-only "$wt_base" "$wt_head" 2>/dev/null | grep -Ev "$SCAFFOLD_RE" || true)"
+              fi
+              if [ -n "$wt_committed" ]; then
+                ALL_CHANGES=$(printf '%s\n%s\n' "$ALL_CHANGES" "$wt_committed")
+                if printf '%s\n' "$wt_committed" | grep -qE "$SOURCE_EXT_RE"; then
+                  CODE_CHANGED="true"
+                fi
+              fi
+              case " ${VERIFY_DIRS[*]-} " in
+                *" $wt_path "*) ;;
+                *) VERIFY_DIRS+=("$wt_path") ;;
+              esac
+            fi
+          fi
         fi
       fi
       ;;
@@ -138,8 +166,19 @@ if [ "$CODE_CHANGED" = "true" ]; then
   output+="## COMPLETION GATE CHECKLIST"$'\n'
   output+=""$'\n'
 
-  # Gate 1: New tests written
-  if [ "$TEST_FILES_CHANGED" = "true" ]; then
+  # npm-shaped gates (tests/dist/version-bump) only apply to npm projects.
+  # Web-artifact arms (e.g. single-file three.js rounds in a worktree) have no
+  # package.json at the graded root; warning "run npm run build / version:patch"
+  # there is noise the client cannot act on.
+  HAS_PKG="false"
+  if [ -f "$PROJECT_DIR/package.json" ] || [ -f "$(git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null)/package.json" ]; then
+    HAS_PKG="true"
+  fi
+
+  # Gate 1: New tests written (npm projects only)
+  if [ "$HAS_PKG" = "false" ]; then
+    output+="[INFO] Web-artifact round (no package.json) — npm test/build/version gates not applicable"$'\n'
+  elif [ "$TEST_FILES_CHANGED" = "true" ]; then
     output+="[PASS] New test files modified/added"$'\n'
   else
     output+="[WARN] No test files modified — completion-gate requires 2+ new tests for code changes"$'\n'
@@ -147,18 +186,20 @@ if [ "$CODE_CHANGED" = "true" ]; then
   fi
 
   # Gate 2: Build check (heuristic — check if dist/ is newer than last src change)
-  if [ -d "${PROJECT_DIR}/dist" ]; then
-    DIST_TIME=$(stat -c %Y "${PROJECT_DIR}/dist" 2>/dev/null || echo "0")
-    SRC_TIME=$(find "${PROJECT_DIR}/src" -name "*.ts" -newer "${PROJECT_DIR}/dist" -print -quit 2>/dev/null)
-    if [ -z "$SRC_TIME" ]; then
-      output+="[PASS] Build appears up-to-date (dist/ newer than src/)"$'\n'
+  if [ "$HAS_PKG" = "true" ]; then
+    if [ -d "${PROJECT_DIR}/dist" ]; then
+      DIST_TIME=$(stat -c %Y "${PROJECT_DIR}/dist" 2>/dev/null || echo "0")
+      SRC_TIME=$(find "${PROJECT_DIR}/src" -name "*.ts" -newer "${PROJECT_DIR}/dist" -print -quit 2>/dev/null)
+      if [ -z "$SRC_TIME" ]; then
+        output+="[PASS] Build appears up-to-date (dist/ newer than src/)"$'\n'
+      else
+        output+="[WARN] Build may be stale — run 'npm run build' to verify"$'\n'
+        warnings=$((warnings + 1))
+      fi
     else
-      output+="[WARN] Build may be stale — run 'npm run build' to verify"$'\n'
+      output+="[WARN] No dist/ directory — run 'npm run build'"$'\n'
       warnings=$((warnings + 1))
     fi
-  else
-    output+="[WARN] No dist/ directory — run 'npm run build'"$'\n'
-    warnings=$((warnings + 1))
   fi
 
   # Gate 3: Uncommitted changes
@@ -167,20 +208,22 @@ if [ "$CODE_CHANGED" = "true" ]; then
     warnings=$((warnings + 1))
   fi
 
-  # Gate 4: Version bump check (was package.json version changed?)
-  VERSION_BUMPED="false"
-  if echo "$ALL_CHANGES" | grep -q "package.json"; then
-    # Check if version field actually changed
-    VERSION_DIFF=$(git -C "$PROJECT_DIR" diff HEAD -- package.json 2>/dev/null | grep -E '^\+.*"version"' || true)
-    if [ -n "$VERSION_DIFF" ]; then
-      VERSION_BUMPED="true"
+  # Gate 4: Version bump check (was package.json version changed?) (npm only)
+  if [ "$HAS_PKG" = "true" ]; then
+    VERSION_BUMPED="false"
+    if echo "$ALL_CHANGES" | grep -q "package.json"; then
+      # Check if version field actually changed
+      VERSION_DIFF=$(git -C "$PROJECT_DIR" diff HEAD -- package.json 2>/dev/null | grep -E '^\+.*"version"' || true)
+      if [ -n "$VERSION_DIFF" ]; then
+        VERSION_BUMPED="true"
+      fi
     fi
-  fi
-  if [ "$VERSION_BUMPED" = "true" ]; then
-    output+="[PASS] Version bump detected in package.json"$'\n'
-  else
-    output+="[WARN] No version bump — run 'npm run version:patch/minor/major' before claiming done"$'\n'
-    warnings=$((warnings + 1))
+    if [ "$VERSION_BUMPED" = "true" ]; then
+      output+="[PASS] Version bump detected in package.json"$'\n'
+    else
+      output+="[WARN] No version bump — run 'npm run version:patch/minor/major' before claiming done"$'\n'
+      warnings=$((warnings + 1))
+    fi
   fi
 
   output+=""$'\n'
