@@ -153,6 +153,20 @@ export function judgeInteraction(
         `\n  ${listed.join('\n  ')}` +
         (coverage.uncovered.length > 8 ? `\n  …and ${coverage.uncovered.length - 8} more` : '')
     );
+    // Carry the REMEDY in the gate output (the #1001 directive pattern): a
+    // small model that fails strictCoverage otherwise reverse-engineers the
+    // fix — measured on the voxel-pagoda-basalt-inkling-2 client (2026-11-29),
+    // which spent multiple turns deriving the relink mechanism by hand.
+    if (coverageBlocks) {
+      lines.push(
+        `\n  FIX: open .uap/interaction/manifest.json and link EACH listed requirement id ` +
+          `to a probe that actually exercises it (add the id to that probe's \`requirements\`` +
+          ` array — a probe must drive real input for the requirement, not just be declared).` +
+          ` If no probe exercises a requirement yet, implement the behavior, then re-run ` +
+          `\`uap interaction mine\` to regenerate probes. Do NOT delete requirements or mark ` +
+          `them covered without a probe — that launders the gate.`
+      );
+    }
   }
 
   if (passed) {

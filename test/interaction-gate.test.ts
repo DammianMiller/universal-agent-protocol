@@ -314,6 +314,27 @@ describe('interaction verdict', () => {
     expect(strict.feedback).toContain('ESC pauses the game');
   });
 
+  it('strict verdict carries the actionable coverage remedy (gate directives)', () => {
+    // Small models otherwise reverse-engineer the relink fix by hand — measured
+    // on the voxel-pagoda-basalt-inkling-2 client (2026-11-29). The blocking
+    // verdict must name the manifest path, the link mechanism, the re-mine
+    // alternative, and forbid laundering the gate.
+    const strict = judgeInteraction(manifest(), [result()], coverageOf(manifest()), undefined, {
+      strictCoverage: true,
+    });
+    expect(strict.feedback).toContain('.uap/interaction/manifest.json');
+    expect(strict.feedback).toContain("`requirements`");
+    expect(strict.feedback).toContain('uap interaction mine');
+    expect(strict.feedback).toContain('Do NOT delete requirements');
+  });
+
+  it('lenient verdict lists uncovered requirements without the blocking remedy', () => {
+    const lenient = judgeInteraction(manifest(), [result()], coverageOf(manifest()), undefined);
+    expect(lenient.passed).toBe(true);
+    expect(lenient.feedback).toContain('have NO probe');
+    expect(lenient.feedback).not.toContain('FIX:');
+  });
+
   it('fails when the watchdog saw the loop die even though every probe passed', () => {
     const v = judgeInteraction(manifest(), [result()], coverageOf(manifest()), {
       errors: [],
