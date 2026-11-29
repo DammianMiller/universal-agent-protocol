@@ -38,6 +38,16 @@ export interface CompletionLedger {
   createdAt: string;
   updatedAt: string;
   items: LedgerItem[];
+  /**
+   * Session that owns this ledger (stamped by syncLedgerFromTodos). The
+   * TodoWrite sync only updates a ledger it owns — measured live 2026-11-29:
+   * a peer session whose harness cwd resolved to this repo replaced the
+   * monitor's real 5-item ledger with its own todo list, silently deleting
+   * every genuine item. Ownership makes the ledger session-scoped at write
+   * time; ledgers without an owner (legacy) keep the old open behavior but
+   * get stamped on their next owned sync.
+   */
+  owner?: string;
 }
 
 /** Where the ledger lives for a project. */
@@ -237,6 +247,21 @@ function mapTodoStatus(s: TodoInput['status']): LedgerStatus {
 }
 
 /**
+ * Status embedded in the todo CONTENT ("[1. [completed] Resolve ...]"). Some
+ * harnesses serialize the status into the text instead of the status field —
+ * measured live 2026-11-29: a peer's "[completed]" item synced as forever-
+ * pending because only the (absent/loose) status field was consulted. When a
+ * marker is present it is authoritative over the field.
+ */
+export function statusFromContentMarkers(content: string): LedgerStatus | null {
+  const s = content.toLowerCase();
+  if (/\[(?:completed|complete|done|x)\]/.test(s)) return 'done';
+  if (/\[(?:in[_ ]?progress|current|active)\]/.test(s)) return 'in_progress';
+  if (/\[(?:pending|todo)\]/.test(s)) return 'pending';
+  return null;
+}
+
+/**
  * Harness placeholder todo forms. Some harnesses emit TodoWrite items whose
  * content is a rendered placeholder — literally "(no description)" — when
  * their plan data has no description field. Those are not plan items; seeded
@@ -264,7 +289,8 @@ function isPlaceholderTodo(t: TodoInput): boolean {
 export function syncLedgerFromTodos(
   cwd: string,
   todos: TodoInput[],
-  mission?: string
+  mission?: string,
+  sessionId?: string
 ): CompletionLedger | null {
   const all = todos || [];
   const clean = all.filter(
@@ -291,6 +317,15 @@ export function syncLedgerFromTodos(
   }
 
   const prior = loadLedger(cwd);
+
+  // OWNERSHIP GUARD: a ledger stamped by another session is not ours to
+  // touch. Measured live 2026-11-29 — a peer session whose harness cwd
+  // resolved to this repo replaced the monitor's real ledger with its own
+  // todo list. An owner-less (legacy) ledger keeps the old open behavior.
+  if (prior?.owner && sessionId && prior.owner !== sessionId) {
+    return null;
+  }
+
   const seen = new Set<string>();
   const items: LedgerItem[] = clean.map((t, i) => {
     let id = todoSlug(t.content, i);
@@ -300,7 +335,8 @@ export function syncLedgerFromTodos(
       id,
       title: t.content.trim().slice(0, 200),
       kind: 'task' as const,
-      status: mapTodoStatus(t.status),
+      // Content-embedded status markers are authoritative when present.
+      status: statusFromContentMarkers(t.content) ?? mapTodoStatus(t.status),
       updatedAt: nowISO(),
     };
   });
@@ -310,6 +346,7 @@ export function syncLedgerFromTodos(
     createdAt: prior?.createdAt ?? nowISO(),
     updatedAt: nowISO(),
     items,
+    owner: sessionId ?? prior?.owner,
   };
   saveLedger(cwd, ledger);
   return ledger;
