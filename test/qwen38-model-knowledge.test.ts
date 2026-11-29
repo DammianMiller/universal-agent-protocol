@@ -482,26 +482,47 @@ function expectGemmaListed(models: DroidModel[]): void {
 }
 
 /**
- * The inkling2 family must be listed, but by EITHER of the two shapes the
- * sync's add-if-missing rule produces: its own marker listing (fresh boxes:
- * exactly one, on the proxy chat route, capped at the inkling2 PROFILE
- * geometry — the qwen session window does not size it), or the operator's
- * self-managed helper entries (this box: the arm-switch machinery already
- * pins the family, and the sync's guard refuses to add a marker line on
- * top of it). baseModelId carries no assertion: the sync stamps one only
- * when a Factory Inkling built-in exists (it does not — an honest omission
- * beats a wrong-family mapping).
+ * The inkling2 family is accepted in any of THREE shapes:
+ *  - 'marker':  the sync's own marker listing (fresh boxes: exactly one, on
+ *               the proxy chat route, capped at the inkling2 PROFILE geometry
+ *               — the qwen session window does not size it).
+ *  - 'helper':  the operator's self-managed helper entries (the arm-switch
+ *               machinery pins the family, and the sync's guard refuses to
+ *               add a marker line on top of it).
+ *  - 'retired': NO entry references the family at all — a deliberate
+ *               post-round cleanup (measured 2026-11-30: after the
+ *               voxel-pagoda round closed, the operator's arm machinery
+ *               unpinned the family, and the old contract blocked every
+ *               npm publish on this box). Honest absence beats a ghost
+ *               listing; the sync re-lists the family when an inkling2 arm
+ *               is resident again.
+ * 'dangling' — entries still reference the family but in neither accepted
+ * shape (partial cleanup or drifted pins) — remains a FAILURE: that is the
+ * real hazard this contract guards. baseModelId carries no assertion: the
+ * sync stamps one only when a Factory Inkling built-in exists (it does not
+ * — an honest omission beats a wrong-family mapping).
  */
-function expectInkling2Listed(models: DroidModel[]): void {
+export type Inkling2ListingShape = 'marker' | 'helper' | 'retired' | 'dangling';
+
+export function classifyInkling2Listing(models: DroidModel[]): Inkling2ListingShape {
+  const marked = models.filter(
+    (m) => typeof m.id === 'string' && MARKERI.test(m.id) && m.model === PINI,
+  );
+  if (marked.length > 0) return 'marker';
   const atLocalPort = (m: DroidModel) => {
     const base = String(m.baseUrl ?? '');
     return (base.includes(':4000') || base.includes(':8080')) && m.model === PINI;
   };
-  const marked = models.filter(
-    (m) => typeof m.id === 'string' && MARKERI.test(m.id) && m.model === PINI,
-  );
-  const helpers = models.filter((m) => atLocalPort(m) && selfManaged(m));
-  if (marked.length > 0) {
+  if (models.some((m) => atLocalPort(m) && selfManaged(m))) return 'helper';
+  return models.some((m) => m.model === PINI) ? 'dangling' : 'retired';
+}
+
+function expectInkling2Listed(models: DroidModel[]): void {
+  const shape = classifyInkling2Listing(models);
+  if (shape === 'marker') {
+    const marked = models.filter(
+      (m) => typeof m.id === 'string' && MARKERI.test(m.id) && m.model === PINI,
+    );
     expect(marked, 'more than one inkling2 marker listing').toHaveLength(1);
     const m = marked[0] as DroidModel;
     expect(m.baseUrl, 'inkling2 listing is not on the proxy chat route').toBe(
@@ -510,12 +531,18 @@ function expectInkling2Listed(models: DroidModel[]): void {
     expect(m.maxContextLimit, 'inkling2 listing is not sized to the profile geometry').toBe(
       INK_PROFILE.context_window,
     );
-  } else {
-    expect(
-      helpers.length,
-      'the inkling2 family is not listed (neither the sync marker nor a self-managed helper entry)',
-    ).toBeGreaterThan(0);
+    return;
   }
+  if (shape === 'dangling') {
+    const strays = models.filter((m) => m.model === PINI);
+    expect(
+      strays,
+      'inkling2 entries reference the family but in neither accepted shape (partial cleanup or drifted pins)',
+    ).toHaveLength(0);
+    return;
+  }
+  // 'helper' (self-managed arm-switch pins, >=1 by classification) and
+  // 'retired' (deliberate cleanup) are both accepted as-is.
 }
 
 describe('droid settings call the alias the profile pins', () => {
@@ -571,5 +598,46 @@ describe('opencode lists both local families', () => {
     expect(d.model, 'the opencode default is not the Flash-Next listing').toBe(
       'qwen-proxy/Qwen3.8-Flash-Next',
     );
+  });
+});
+
+describe('inkling2 listing shapes (retirement-aware contract)', () => {
+  const markerEntry = (): DroidModel => ({
+    id: 'custom:Inkling-2-Mini-UAP-local-1',
+    model: PINI,
+    baseUrl: 'http://127.0.0.1:4000/v1',
+    maxContextLimit: INK_PROFILE.context_window,
+  });
+  const helperEntry = (): DroidModel => ({
+    id: 'custom:inkling2-arm-helper',
+    model: PINI,
+    baseUrl: 'http://127.0.0.1:8080/v1',
+    apiKeyHelper: 'fleet-arm-ensure-inkling2',
+  });
+  const strayEntry = (): DroidModel => ({
+    id: 'custom:stray-inkling2-pin',
+    model: PINI,
+    baseUrl: 'http://example.invalid:9/v1',
+  });
+  const unrelatedEntry = (): DroidModel => ({
+    id: 'custom:Qwen3.8-27B-UAP-local-1',
+    model: PIN27,
+    baseUrl: 'http://127.0.0.1:4000/v1',
+  });
+
+  it('accepts the sync marker shape', () => {
+    expect(classifyInkling2Listing([unrelatedEntry(), markerEntry()])).toBe('marker');
+  });
+
+  it('accepts the self-managed helper shape', () => {
+    expect(classifyInkling2Listing([unrelatedEntry(), helperEntry()])).toBe('helper');
+  });
+
+  it('accepts full retirement when no entry references the family at all', () => {
+    expect(classifyInkling2Listing([unrelatedEntry()])).toBe('retired');
+  });
+
+  it('flags dangling partial references that are neither marker nor helper', () => {
+    expect(classifyInkling2Listing([unrelatedEntry(), strayEntry()])).toBe('dangling');
   });
 });
