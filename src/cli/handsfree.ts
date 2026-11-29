@@ -345,9 +345,16 @@ export async function handsfreeCommand(
       if (cfg.enabled === false) return;
       const input = await readStdin();
       let todos: TodoInput[] = [];
+      let sessionId: string | undefined;
       try {
-        const payload = JSON.parse(input) as { tool_input?: { todos?: TodoInput[] }; todos?: TodoInput[] };
+        const payload = JSON.parse(input) as {
+          tool_input?: { todos?: TodoInput[] };
+          todos?: TodoInput[];
+          session_id?: string;
+          sessionId?: string;
+        };
         todos = payload.tool_input?.todos ?? payload.todos ?? [];
+        sessionId = payload.session_id ?? payload.sessionId;
       } catch {
         return;
       }
@@ -357,7 +364,10 @@ export async function handsfreeCommand(
       const { ledgerExists } = await import('../delivery/completion-ledger.js');
       if (todos.length < minTodos && !ledgerExists(cwd)) return;
       if (todos.length === 0) return;
-      syncLedgerFromTodos(cwd, todos, options.mission);
+      // The session id binds ownership: another session's TodoWrite must never
+      // clobber this project's ledger (measured live 2026-11-29 — a peer's sync
+      // replaced the monitor's real items with its own).
+      syncLedgerFromTodos(cwd, todos, options.mission, sessionId);
       return;
     }
 
