@@ -145,10 +145,42 @@ fi
 # ─── Direct Master/Main Commit Protection ───────────────────────
 # Block git commit when on master/main AND not inside a worktree
 # (skipped when the project opted out of worktree enforcement)
-if [ "$_WT_ENFORCE" != "off" ] && echo "$CMD" | grep -qE '\bgit\s+commit\b'; then
+#
+# TARGET-AWARE (fixed 2026-11-29, client-reported on the voxel-pagoda arm):
+# the guard used to judge ONLY the harness payload cwd. Two defects fell out:
+#   1. False block: `cd .worktrees/NNN-slug && git commit ...` — the commit
+#      runs INSIDE a worktree, but the harness cwd is the project root, so
+#      the check failed the `.worktrees/` substring and blocked a legitimate
+#      commit.
+#   2. Silent bypass: `git -C <dir> commit ...` — the old trigger regex
+#      (`\bgit\s+commit\b`) requires "git" and "commit" to be adjacent, so
+#      the -C form never matched the guard at all. Direct master commits
+#      slipped through, which is exactly why clients "worked around" the
+#      false blocks with `git -C`.
+# Fix: derive the git target dir from the command itself (`git -C <dir>`
+# wins, else the last `cd <dir>` in the command), fall back to the harness
+# cwd, and match the -C form in the trigger.
+if [ "$_WT_ENFORCE" != "off" ] && printf '%s' "$CMD" | grep -qE '\bgit\s+commit( |$)|\bgit\s+-C\s+("[^"]*"|[^ |;&]+)\s+commit( |$)'; then
   PROJECT_DIR="${CLAUDE_PROJECT_DIR:-.}"
   CWD=$(echo "$INPUT" | jq -r '.cwd // empty' 2>/dev/null || true)
   CHECK_DIR="${CWD:-$PROJECT_DIR}"
+
+  # The command's own target wins over the harness cwd. `git -C <dir>` is the
+  # precise git target; otherwise the last `cd <dir>` in the command is where
+  # a chained `git commit` executes. Relative targets resolve against the
+  # harness cwd (the base the payload cwd uses); if realpath fails for a not-
+  # yet-existing dir, the raw relative string still carries `.worktrees/`.
+  # || true: grep exiting 1 (no match) must not trip the fail-open ERR
+  # trap under set -e/pipefail — that silently allowed EVERY guarded commit.
+  GIT_TARGET=$( (printf '%s' "$CMD" | grep -oE 'git +-C +("[^"]*"|[^ |;&]+)' | tail -1 | sed -E 's/^git +-C +//; s/^"(.*)"$/\1/') || true )
+  if [ -n "$GIT_TARGET" ]; then
+    CHECK_DIR=$(realpath -m "$GIT_TARGET" 2>/dev/null || printf '%s' "$GIT_TARGET")
+  else
+    CD_TARGET=$( (printf '%s' "$CMD" | grep -oE '(^|[;&|[:space:]]+)cd +("[^"]*"|[^ ;;&|]+)' | tail -1 | sed -E 's/.*cd +//; s/^"(.*)"$/\1/') || true )
+    if [ -n "$CD_TARGET" ]; then
+      CHECK_DIR=$(realpath -m "$CD_TARGET" 2>/dev/null || printf '%s' "$CD_TARGET")
+    fi
+  fi
 
   # Only block if NOT inside a worktree directory
   if ! echo "$CHECK_DIR" | grep -q '\.worktrees/'; then
