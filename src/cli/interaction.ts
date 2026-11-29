@@ -249,3 +249,36 @@ export async function interactionCommand(
 }
 
 export { interactionSummary };
+
+/**
+ * Auto-mine the interaction manifest for a web artifact WITHOUT a model —
+ * the deterministic baseline only. Verify calls this when the gate would
+ * otherwise run with no manifest and silently skip: measured live
+ * 2026-11-29 (inkling-2 arm), a client finished a round with the
+ * interaction gate SKIPPED ("no interaction manifest") and never measured
+ * interaction at all, while the SOTA rounds pass 6/6 probes. Fail-soft by
+ * design: no requirements, no web entry, or a mining failure all return
+ * null and the gate keeps its historical advisory-skip behavior. Never
+ * calls the model (executor omitted) — safe inside a verify budget.
+ */
+export async function autoMineInteractionManifest(
+  dir: string
+): Promise<{ path: string; probes: number } | null> {
+  const specText = resolveAcceptanceSpecAuto(dir) ?? '';
+  if (!specText.trim()) return null;
+  const web = findWebEntry(dir);
+  if (!web) return null;
+  try {
+    const manifest = await mineManifest({
+      projectRoot: dir,
+      kind: 'web',
+      entry: web.entry ?? 'index.html',
+      specText,
+      sourceDigest: collectSourceDigest(web.dir ?? dir),
+    });
+    const path = saveManifest(dir, manifest);
+    return { path, probes: manifest.probes.length };
+  } catch {
+    return null;
+  }
+}
