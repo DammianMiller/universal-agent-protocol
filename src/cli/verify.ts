@@ -42,7 +42,7 @@ import {
 } from '../delivery/adversarial-critic.js';
 import { createRoleExecutor, loadRoleRouting, type RoleExecutor } from '../delivery/role-router.js';
 import type { ModelCompleteOptions } from '../models/executor.js';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join as joinPath } from 'node:path';
 
 /**
@@ -344,6 +344,26 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
   const interactionWanted =
     opts.interaction !== false && (!opts.runtimeOnly || fidelity.max);
   if (ladderGreen && interactionWanted && hasEntryPages) {
+    // Auto-mine the manifest when none exists (deterministic baseline, no
+    // model): a missing manifest used to silently skip the whole interaction
+    // gate — measured live 2026-11-29 (inkling-2 arm), a client finished a
+    // round with interaction UNMEASURED while the SOTA rounds pass 6/6
+    // probes. Fail-soft: when mining returns null (no requirements, no web
+    // entry, mining failure) the gate keeps its historical advisory skip.
+    try {
+      const { manifestPath } = await import('../delivery/interaction/manifest.js');
+      if (!existsSync(manifestPath(dir))) {
+        const { autoMineInteractionManifest } = await import('./interaction.js');
+        const mined = await autoMineInteractionManifest(dir);
+        if (mined) {
+          console.log(
+            `  · interaction manifest auto-mined (${mined.probes} baseline probe(s)) → ${mined.path}`
+          );
+        }
+      }
+    } catch {
+      /* fail-soft: the gate below reports the skip as before */
+    }
     // Max fidelity runs every mode — including the soak probes that prove the
     // artifact survives sustained use, which is where "playable for many levels"
     // is actually decided.
