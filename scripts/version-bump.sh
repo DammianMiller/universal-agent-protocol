@@ -44,28 +44,48 @@ OLD_VERSION=$(node -p "require('./package.json').version")
 echo "Current version: $OLD_VERSION"
 
 # 2. Run build and tests to confirm project is healthy
-echo ""
-echo "Running build..."
-npm run build 2>&1 || {
-  echo "Error: build failed. Fix build before bumping version."
-  exit 1
-}
+# UAP_VERSION_BUMP_SKIP_CHECKS=1 skips build+test (test seam for fixture repos).
+if [[ "${UAP_VERSION_BUMP_SKIP_CHECKS:-0}" != "1" ]]; then
+  echo ""
+  echo "Running build..."
+  npm run build 2>&1 || {
+    echo "Error: build failed. Fix build before bumping version."
+    exit 1
+  }
 
-echo ""
-echo "Running tests..."
-npm test -- --run 2>&1 || {
-  echo "Error: tests failed. Fix tests before bumping version."
-  exit 1
-}
+  echo ""
+  echo "Running tests..."
+  npm test -- --run 2>&1 || {
+    echo "Error: tests failed. Fix tests before bumping version."
+    exit 1
+  }
+fi
 
 # 2b. Restore clean tree (tests may create temp files like test droids)
 git checkout -- . 2>/dev/null || true
 find .factory/droids -maxdepth 1 -type f -name 'test-droid-*' -delete 2>/dev/null || true
 
 # 3. Bump version in package.json (no git tag yet — we do it after the commit)
-npm version "$LEVEL" --no-git-tag-version > /dev/null 2>&1
+# Hardened: `npm version` has silently no-opped when chained after other npm
+# commands (observed twice this cycle: PRs #1004 and #1005 both needed standalone
+# re-runs), which ships an unversioned release without any error. The result is
+# now verified, retried once, and an unchanged version aborts loudly.
+if ! npm version "$LEVEL" --no-git-tag-version > /dev/null 2>&1; then
+  echo "Error: npm version $LEVEL failed. Re-run 'npm run version:$LEVEL' standalone and verify package.json."
+  exit 1
+fi
 
 NEW_VERSION=$(node -p "require('./package.json').version")
+if [[ "$NEW_VERSION" == "$OLD_VERSION" ]]; then
+  echo "Warning: version did not change after the first bump attempt (still $OLD_VERSION). Retrying once..."
+  npm version "$LEVEL" --no-git-tag-version > /dev/null 2>&1 || true
+  NEW_VERSION=$(node -p "require('./package.json').version")
+fi
+if [[ "$NEW_VERSION" == "$OLD_VERSION" ]]; then
+  echo "Error: version bump did not take effect (still $OLD_VERSION after retry). Aborting rather than shipping an unversioned release."
+  exit 1
+fi
+
 echo ""
 echo "Version bump: $OLD_VERSION -> $NEW_VERSION ($LEVEL)"
 
