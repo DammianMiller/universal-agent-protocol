@@ -128,6 +128,22 @@ describe('formatTierGateLine', () => {
     expect(formatTierGateLine(bad)).toContain('below tier visual-scene/t');
     expect(formatTierGateLine(bad)).toContain('worst: darkFrac');
   });
+
+  it('carries the failing axes\' directives in the same line block (plateau coaching)', () => {
+    // Measured live 2026-11-29 (inkling-2 arm): the model only ever saw the
+    // one-line summary, so it iterated ~30 rounds on levers that cannot move
+    // the failing metric. The directives must ride in the same output.
+    redTierProject();
+    const bad = runTierGate({ projectRoot: tmp, captures: [black('c.png')], mode: 'shadow' });
+    const worstReport = bad.reports.find((x) => !x.pass);
+    expect(worstReport?.directives?.length).toBeGreaterThan(0);
+    const line = formatTierGateLine(bad);
+    for (const d of worstReport?.directives ?? []) {
+      expect(line).toContain(`→ ${d}`);
+    }
+    // The directive names the LEVER, not just the metric.
+    expect(line).toMatch(/darkFrac.*→/);
+  });
 });
 
 describe('acceptance wiring: refused DONE before the judge', () => {

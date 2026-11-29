@@ -81,7 +81,14 @@ const VISUAL_AXES: Record<string, AxisSpec> = {
   edgeFrac: {
     direction: 'min',
     directives: {
-      low: 'structure density: mid-ground props and foreground silhouettes; hero framing that fills 60-85% of the frame from 35-55 degrees',
+      // Lever order matters — measured live 2026-11-29 (inkling-2 arm): a
+      // client burned ~30 iterations on camera/lighting/tone tweaks chasing
+      // edgeFrac and plateaued at 0.069 vs floor 0.0877. The metric counts
+      // structural-edge PIXELS in the rendered frame: it moves with
+      // GEOMETRY (distinct silhouettes, prop/detail density) and is
+      // actively blurred by strong bloom. Camera framing only re-slices the
+      // same geometry and can even lower the count.
+      low: 'structure density, in lever order: (1) add DISTINCT geometric structures and foreground silhouettes near the camera — individually readable pagoda tiers, railing posts, torii slats, rock/roof edges (instancing is fine, silhouette VARIETY is what registers); (2) REDUCE bloom strength — a strong UnrealBloomPass blurs edge pixels (SOTA builds run subtle bloom; GTAO over SAO for crispness); (3) sharpen material contrast at silhouette boundaries (dark rims against bright sky read as edges); (4) only then tune framing (fill 60-85% of the frame from 35-55 degrees)',
     },
   },
   glowFrac: {
