@@ -56,3 +56,32 @@ describe('create-release: version extraction is fail-loud', () => {
     expect(out).not.toBe('');
   });
 });
+
+describe('create-release: gate on RELEASE existence, not tag existence', () => {
+  const yml = readFileSync(WORKFLOW, 'utf8');
+
+  it('the release step skips only when the RELEASE already exists', () => {
+    // version:patch tags on the feature branch BEFORE the PR merges, so the
+    // tag ALWAYS exists by the time this master job runs — the old tag-only
+    // gate skipped every release of the worktree flow (measured 2026-11-29:
+    // v2.93.17/19/20/22/23 all needed hand-created releases).
+    expect(yml).toContain('if: steps.check_tag.outputs.release_exists != \'true\'');
+    expect(yml).toContain('gh release view "v${{ env.VERSION }}"');
+    // The old tag-gated condition must be gone from the release step.
+    expect(yml).not.toContain("if: steps.check_tag.outputs.exists == 'false'");
+  });
+
+  it('the check step authenticates gh (token in step env) and reports both outputs', () => {
+    // `gh release view` without a token fails = release_exists=false even
+    // when the release exists = duplicate-release attempts on every push.
+    expect(yml).toMatch(/Check tag and release state[\s\S]*?GH_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}/);
+    expect(yml).toContain('echo "release_exists=true" >> $GITHUB_OUTPUT');
+    expect(yml).toContain('echo "release_exists=false" >> $GITHUB_OUTPUT');
+  });
+
+  it('still asks the remote (ls-remote) for tag existence — no shallow-checkout rev-parse', () => {
+    // Regression guard for the v2.41.0 class: the shallow checkout mis-
+    // resolved a bare version string and skipped the release.
+    expect(yml).toContain('git ls-remote --tags origin');
+  });
+});

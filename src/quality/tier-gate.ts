@@ -31,6 +31,15 @@ export interface TierGateTierResult {
   axes: number;
   worst: string | null;
   capture: string;
+  /**
+   * Worst-first metric→lever directives for the failing axes (max 3).
+   * Measured live 2026-11-29 (inkling-2 arm): the client saw only the
+   * one-line "below tier — worst: edgeFrac" summary in its verify output,
+   * iterated ~30 rounds on camera/lighting levers that CANNOT move
+   * edgeFrac, and plateaued — the directives existed but never reached the
+   * log line the model actually reads. Thread them into the summary.
+   */
+  directives?: string[];
 }
 
 export interface TierGateResult {
@@ -59,7 +68,14 @@ export function formatTierGateLine(r: TierGateResult): string {
   const worst = r.reports.find((x) => !x.pass);
   if (!worst) return `tier gate: ✓ ${r.reports.length} measurement(s) at tier`;
   const label = r.escalated ? 'tier gate (max-fidelity prior escalation)' : 'tier gate';
-  return `${label}: ✗ below tier ${worst.tier} — ${worst.failing}/${worst.axes} axes failing (worst: ${worst.worst})`;
+  const line = `${label}: ✗ below tier ${worst.tier} — ${worst.failing}/${worst.axes} axes failing (worst: ${worst.worst})`;
+  // Carry the metric→lever directives in the SAME line block the model
+  // reads — a failing axis without its lever is how a client burns thirty
+  // iterations on levers that cannot move the metric (measured live
+  // 2026-11-29, inkling-2 arm: edgeFrac plateaued on camera/lighting tweaks).
+  const directives = worst.directives ?? [];
+  if (directives.length === 0) return line;
+  return [line, ...directives.map((d) => `  → ${d}`)].join('\n');
 }
 
 /** The threshold range in human form (>= min / <= max / between). */
@@ -129,6 +145,14 @@ export function runTierGate(opts: {
         axes: report.axes.length,
         worst: report.worst,
         capture,
+        ...(report.pass
+          ? {}
+          : {
+              directives: report.axes
+                .filter((a) => a.status === 'fail' && a.directive)
+                .slice(0, 3)
+                .map((a) => `${a.axis} ${a.value} (tier ${thresholdText(a.threshold)}) → ${a.directive}`),
+            }),
       });
       if (!report.pass) gaps.push({ tier: key, report });
     }
