@@ -6,20 +6,14 @@
  */
 
 import { readFileSync, existsSync } from 'fs';
-import { dirname, join, resolve } from 'path';
-import { fileURLToPath } from 'url';
+import { join } from 'path';
 import { AdaptiveCache } from '../utils/adaptive-cache.js';
+import { shippedPatternsIndexPath } from '../utils/shipped-assets.js';
 import { getAdaptivePatternEngine } from './adaptive-patterns.js';
 
-/**
- * The pattern set SHIPPED with this package (its own .factory/patterns).
- * dist/coordination/pattern-router.js sits two levels below the package root;
- * running from a checkout, the same relative walk lands on that checkout.
- */
-export function shippedPatternsIndexPath(): string {
-  const here = dirname(fileURLToPath(import.meta.url));
-  return resolve(here, '..', '..', '.factory', 'patterns', 'index.json');
-}
+// Re-exported for callers that locate the shipped pattern set through the
+// router module (tests, diagnostics).
+export { shippedPatternsIndexPath };
 
 export interface PatternDefinition {
   id: string | number;
