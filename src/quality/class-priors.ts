@@ -65,10 +65,17 @@ const VISUAL_SCENE_PRIOR: TierProfile = {
   tolerance: PRIOR_TOLERANCE,
   builtin: true,
   thresholds: {
-    // palette vocabulary: floor 1182 x 0.75
-    colors12: { min: 886.5 },
-    // structure density: floor 0.11702 x 0.75
-    edgeFrac: { min: 0.08777 },
+    // palette vocabulary — RECALIBRATED 2026-11-29 to the measured SOTA
+    // regime: the qwen3.8-flash-next arm ran colors12 998-1076 across two
+    // green seeds, and the envelope-floor x 0.75 derivation (886.5) admitted
+    // outcomes ~15% below that bar as "passing" (measured live on the
+    // inkling-2 arm: 941 passed the old floor while reading as visibly
+    // thinner than the frontier exemplars). 998 = the measured SOTA minimum.
+    colors12: { min: 998 },
+    // structure density — same recalibration: the SOTA arm measured
+    // 0.1006-0.1033 across both seeds (envelope floor 0.11702; the x0.75
+    // derivation admitted 0.0878). 0.10 = the measured SOTA minimum.
+    edgeFrac: { min: 0.1 },
     // emissive presence: envelope band [0.00614 x 0.75, 0.25665 / 0.75] —
     // the low side fails dead scenes, the high side fails luminous washes
     glowFrac: { min: 0.00461, max: 0.3422 },
