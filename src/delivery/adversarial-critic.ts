@@ -66,6 +66,8 @@ export interface RunAdversarialCriticOptions {
   evidence?: string;
   /** Minimum score required on EVERY axis to pass (default 8). */
   minScore?: number;
+  /** Prescriptions from earlier review passes of the same artifact (anti-reversal ledger). */
+  priorVerdicts?: PriorCriticPrescription[];
 }
 
 const DEFAULT_MIN_SCORE = 8;
@@ -73,6 +75,49 @@ const DEFAULT_MAX_PASSES = 2;
 const MAX_TICKETS = 8;
 const MAX_SCREENSHOTS = 4;
 const SEVERITY_RANK: Record<AdversarialSeverity, number> = { blocker: 0, major: 1, polish: 2 };
+
+/**
+ * Binding environment-realism rule injected when rendered evidence comes from
+ * the review raster (headless/software WebGL). Without it, a clean-context
+ * critic applies hardware-grade frame-rate priors to software-rendered
+ * captures and churns a green-gated artifact chasing an unreproducible number
+ * (measured: the critic's constant "55+ FPS" demand against ~5.5-7.25 FPS
+ * SwiftShader captures drove several wasted convergence cycles).
+ */
+export const REVIEW_ENVIRONMENT_CLAUSE = [
+  '=== REVIEW ENVIRONMENT REALISM (BINDING) ===',
+  'The attached renders were captured in this review environment: headless Chromium software rasterization (SwiftShader-class CPU WebGL).',
+  'Absolute frame rates measured here (typically 2-15 FPS) understate consumer-GPU performance by roughly 5-10x and are NOT attributable to the artifact.',
+  'Do NOT score down runtimeIntegrity, craftDensity, or cohesionPolish for absolute FPS measured in this environment, and do NOT demand a hardware-grade',
+  'frame-rate number from review captures — that demand is unreproducible here and counts as a critic defect.',
+  'Judge runtime performance by what IS observable: the render loop progressing (liveness), adaptive quality tiers engaging, draw-call/geometry budgets,',
+  'and the artifact\'s own reported telemetry matching observed behavior.',
+].join('\n');
+
+export interface PriorCriticPrescription {
+  tickets: AdversarialTicket[];
+  nextFocus: string;
+}
+
+/** Render the anti-reversal ledger block for prescriptions issued by earlier review passes. */
+export function buildPriorPrescriptionsBlock(priors: PriorCriticPrescription[]): string {
+  const lines: string[] = [
+    '=== PRIOR REVIEW PRESCRIPTIONS (ANTI-REVERSAL LEDGER) ===',
+    'Earlier passes of this review issued the prescriptions below. They are binding context for this pass.',
+  ];
+  for (const prior of priors) {
+    for (const t of prior.tickets) {
+      lines.push(`- [${t.severity.toUpperCase()}/${t.axis}] ${t.target}: ${t.defect} -> FIX: ${t.fix}`);
+    }
+    if (prior.nextFocus) lines.push(`- prior nextFocus: ${prior.nextFocus}`);
+  }
+  lines.push(
+    'If your verdict now contradicts a prior prescription, you must EXPLICITLY supersede it: name the prescription',
+    'and state the concrete observed reason it was wrong or already completed. Silently reversing a prior',
+    'prescription (e.g., demanding the opposite of an earlier fix) is a critic defect and invalidates this pass.'
+  );
+  return lines.join('\n');
+}
 
 interface RawAdversarialPayload {
   axes?: Record<string, number | string | undefined>;
@@ -184,6 +229,8 @@ export function buildAdversarialCriticPrompt(opts: {
   evidence: string;
   hasScreenshots: boolean;
   minScore: number;
+  /** Prescriptions from earlier review passes (anti-reversal ledger). */
+  priorVerdicts?: PriorCriticPrescription[];
 }): string {
   const bpBlock = opts.blueprint
     ? [
@@ -230,6 +277,9 @@ export function buildAdversarialCriticPrompt(opts: {
     'STRICT ANTI-DITHERING RULE: Do NOT emit "polish" cosmetic tweaks while ANY "blocker" or "major" defect exists or ANY axis is below 7.',
     'Every ticket must cite a concrete file/subsystem target, the observed defect, and an actionable fix.',
     opts.hasScreenshots ? 'Rendered screenshots are attached — inspect them critically alongside the source code.' : '',
+    '',
+    opts.hasScreenshots ? REVIEW_ENVIRONMENT_CLAUSE : '',
+    opts.priorVerdicts && opts.priorVerdicts.length > 0 ? buildPriorPrescriptionsBlock(opts.priorVerdicts) : '',
     '',
     '=== ORIGINAL SPECIFICATION ===',
     opts.spec.slice(0, 6000),
@@ -298,6 +348,7 @@ export async function runAdversarialCritic(
     evidence,
     hasScreenshots: images.length > 0,
     minScore,
+    priorVerdicts: opts.priorVerdicts,
   });
 
   let raw: string;
@@ -434,6 +485,16 @@ export interface BoundedUpgradeInput {
 }
 
 /**
+ * Last parsed critique per root (bounded to one entry each). Feeds the
+ * anti-reversal ledger: a second upgrade pass for the same root sees the
+ * first pass's prescriptions and must explicitly supersede them instead of
+ * silently reversing (measured failure mode: pass 17 demanded "raise the
+ * dragon", pass 20 demanded "shrink it" — clean-context passes had no
+ * memory of their own prior prescriptions).
+ */
+const lastCritiqueByRoot = new Map<string, PriorCriticPrescription[]>();
+
+/**
  * Run a bounded clean-context thinking-ON adversarial critique ONLY after
  * objective/acceptance gates pass. Returns prioritized blocker/major feedback
  * while upgrade passes remain, or passes through the finalized verdict.
@@ -455,6 +516,7 @@ export async function maybeRunAdversarialUpgrade(
   }
   if (!ctrl.canRequestUpgrade(root)) return verdict;
   const run = input.runner ?? runAdversarialCritic;
+  const priorVerdicts = lastCritiqueByRoot.get(root);
   const critique = await run({
     spec: input.spec,
     projectRoot: root,
@@ -463,7 +525,11 @@ export async function maybeRunAdversarialUpgrade(
     visualNote: input.visualNote,
     screenshotPaths: input.screenshotPaths,
     minScore,
+    priorVerdicts,
   });
+  if (!critique.parseError) {
+    lastCritiqueByRoot.set(root, [{ tickets: critique.tickets, nextFocus: critique.nextFocus }]);
+  }
   if (critique.pass || critique.parseError) return verdict;
   const used = ctrl.recordUpgrade(root);
   input.note(
