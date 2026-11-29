@@ -1,6 +1,13 @@
 import chalk from 'chalk';
 import ora from 'ora';
-import { existsSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, chmodSync } from 'fs';
+import {
+  existsSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  copyFileSync,
+  chmodSync,
+} from 'fs';
 import { spawnSync } from 'child_process';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -438,6 +445,24 @@ export async function initCommand(options: InitOptions): Promise<void> {
       platformSpinner.fail(`Failed to set up ${platform}`);
       console.error(chalk.red(error));
     }
+  }
+
+  // Seed the shipped .factory assets so the pattern router / reactor and the
+  // skill layer have LOCAL content from day one. Measured live 2026-11-29:
+  // arms scaffolded without this routed ZERO patterns and listed ZERO skills —
+  // the reactor injected experts and deliver guidance but never a pattern,
+  // and `uap skill list` was empty fleet-wide. Fail-soft, never blocks init.
+  const seedSpinner = ora('Seeding pattern library + skill roster...').start();
+  try {
+    const { seedShippedAssets } = await import('./seed-assets.js');
+    const seed = seedShippedAssets(cwd);
+    if (seed.patternsSeeded || seed.skillsSeeded) {
+      seedSpinner.succeed(seed.notes.join('; '));
+    } else {
+      seedSpinner.info(seed.notes.join('; '));
+    }
+  } catch (err) {
+    seedSpinner.warn('Asset seeding skipped: ' + err);
   }
 
   // Enable delivery-enforcement by default + wire the deliver MCP tool, so coding
