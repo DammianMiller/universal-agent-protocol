@@ -108,6 +108,7 @@ Return ONLY a JSON object of this shape, with no prose and no code fence:
         {"do":"click","x":640,"y":400}, {"do":"wait","ms":800},
         {"do":"move","x":640,"y":560}, {"do":"down"}, {"do":"up"},
         {"do":"key","key":"Escape"},
+        {"do":"wheel","deltaY":-480},
         {"do":"repeat","times":20,"steps":[...]},
         {"do":"inject","expr":"<mutates state — ACCELERATED PROBES ONLY>"}
       ],
@@ -116,6 +117,7 @@ Return ONLY a JSON object of this shape, with no prose and no code fence:
         {"expect":"gte","expr":"<expr>","value":1},
         {"expect":"increases","expr":"<expr>","overMs":12000,"by":1},
         {"expect":"changes","expr":"<expr>","overMs":8000},
+        {"expect":"frameChanges","overMs":8000},
         {"expect":"noErrors"}
       ]
     }
@@ -128,6 +130,17 @@ RULES
   functions does not expose its internal arrays — do not invent members.
 - Top-level \`const\`/\`let\` in a classic script are NOT properties of window;
   reference them bare (\`gameState\`), not as \`window.gameState\`.
+- Expressions must be DOM-OBSERVABLE or PROVEN by the source listing. Prefer
+  reading the document (element counts, text content, attributes, dataset,
+  getBoundingClientRect) — those exist by construction. NEVER reference
+  app-internal handles (camera, controls, renderer, fps counters) unless the
+  listing shows them attached to window/document; the miner cannot run the page,
+  so an invented global reads as unresolvable and wastes the probe.
+- If an input's effect cannot be observed in the DOM (a WebGL scene, a canvas
+  game), assert \`frameChanges\` and let the harness observe the rendered frame —
+  do not guess an internal variable. \`frameChanges\` takes \`overMs\` and NO expr.
+- Zoom/scroll-class requirements need the \`wheel\` step; keyboard keys are not a
+  substitute (wheel-listening controls ignore them).
 - NEVER inject the state you then assert. Injection exists only to REACH a
   hard-to-reach path in an "accelerated" probe; the assertion must still be
   about what the artifact does next.

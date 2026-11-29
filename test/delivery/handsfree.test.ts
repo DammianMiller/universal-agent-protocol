@@ -148,14 +148,20 @@ describe('stop-check decision (A + anti-spin)', () => {
     }
   });
 
-  it('Fix C: no ledger + driven model => nudges once, then gives up (never wedges)', () => {
+  it('Fix C: no ledger + driven model => nudges up to 3 times, then gives up (never wedges)', () => {
     // executor is qwen35-a3b (aggressive/injectAutonomy) per beforeEach.
     const first = decideStopCheck(dir, false);
     expect(first.block).toBe(true);
     expect(first.message).toMatch(/no build plan exists yet|TodoWrite/);
+    // Small local models often spend the first nudge still orienting; the cap
+    // is 3 so a slow starter is not abandoned at the first turn boundary.
     const second = decideStopCheck(dir, false);
-    expect(second.block).toBe(false); // bounded by PRE_LEDGER_MAX (default 1)
-    expect(second.giveUp).toBe(true);
+    expect(second.block).toBe(true);
+    const third = decideStopCheck(dir, false);
+    expect(third.block).toBe(true);
+    const fourth = decideStopCheck(dir, false);
+    expect(fourth.block).toBe(false); // bounded by PRE_LEDGER_MAX (default 3)
+    expect(fourth.giveUp).toBe(true);
   });
 
   it('Fix C: pre-ledger nudge honors stop_hook_active (never re-blocks)', () => {

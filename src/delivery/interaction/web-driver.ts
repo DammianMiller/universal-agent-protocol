@@ -212,6 +212,25 @@ export class WebInteractionDriver implements InteractionDriver {
       case 'key':
         await b.press(step.key);
         return;
+      case 'wheel': {
+        // Synthetic WheelEvent at the current pointer position. The browser
+        // wrapper exposes no native wheel verb, but DOM wheel listeners
+        // (OrbitControls-class) accept untrusted synthetic events, so a
+        // page-level dispatch IS a faithful zoom input. Keyboard zoom was
+        // measured to produce no view change against wheel-listening controls
+        // (2026-11-29, three.js artifact), which is why this verb exists.
+        const dx = Number.isFinite(step.deltaX) ? (step.deltaX as number) : 0;
+        const dy = Number.isFinite(step.deltaY) ? step.deltaY : 0;
+        await b.evaluate(`(() => {
+          const el = document.elementFromPoint(${this.pointer.x}, ${this.pointer.y}) || document.body || document;
+          el.dispatchEvent(new WheelEvent('wheel', {
+            deltaX: ${dx}, deltaY: ${dy},
+            clientX: ${this.pointer.x}, clientY: ${this.pointer.y},
+            bubbles: true, cancelable: true
+          }));
+        })()`);
+        return;
+      }
       case 'eval':
         await this.read(step.expr);
         return;

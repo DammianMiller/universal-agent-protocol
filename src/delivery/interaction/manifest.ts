@@ -164,6 +164,28 @@ export function validateManifest(m: unknown): string[] {
         if (why) problems.push(`probe ${p.id}: eval expression ${why} — observations must not mutate`);
       }
     }
+    // Wheel is an input verb, so its magnitude is validated everywhere, not
+    // just in one probe mode: a `wheel` without a finite deltaY drives nothing.
+    for (const s of steps) {
+      if (s.do !== 'wheel') continue;
+      const dy = (s as { deltaY?: unknown }).deltaY;
+      if (typeof dy !== 'number' || !Number.isFinite(dy)) {
+        problems.push(`probe ${p.id}: wheel step needs a finite deltaY`);
+      }
+    }
+    // frameChanges is observed by the HARNESS (driver.capture), never by a
+    // page expression, so a stray `expr` on it is a misunderstanding to catch
+    // early — and a missing overMs would make the deadline loop meaningless.
+    for (const a of p.asserts ?? []) {
+      if ((a as { expect?: string }).expect !== 'frameChanges') continue;
+      const over = (a as { overMs?: unknown }).overMs;
+      if (typeof over !== 'number' || !Number.isFinite(over) || over <= 0) {
+        problems.push(`probe ${p.id}: frameChanges needs a positive overMs`);
+      }
+      if ('expr' in a) {
+        problems.push(`probe ${p.id}: frameChanges is harness-observed — remove expr`);
+      }
+    }
     for (const a of p.asserts ?? []) {
       if (!('expr' in a) || typeof a.expr !== 'string') continue;
       const why = expressionMutates(a.expr);
