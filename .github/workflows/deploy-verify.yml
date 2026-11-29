@@ -266,10 +266,11 @@ jobs:
             exit 1
           fi
           echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
-      - name: Check if tag exists
+      - name: Check tag and release state
         id: check_tag
         env:
           VERSION: ${{ steps.get_version.outputs.VERSION }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # Ask the REMOTE, not the shallow checkout: actions/checkout fetches
           # with --no-tags, but its rev-parse can still mis-resolve a bare
@@ -283,8 +284,23 @@ jobs:
             echo "exists=false" >> $GITHUB_OUTPUT
             echo "Creating tag for first release of version..."
           fi
+          # RELEASE existence is the skip condition — NOT tag existence.
+          # `npm run version:patch` tags on the feature branch BEFORE the PR
+          # merges, so by the time this master job runs the tag ALWAYS exists
+          # and the old tag-only gate skipped EVERY release of the worktree
+          # flow (measured 2026-11-29: v2.93.17/19/20/22/23 all needed
+          # hand-created releases). Gate on the release instead; the publish
+          # step below attaches to the pre-existing tag (softprops resolves
+          # tag_name and only creates the tag when it is missing).
+          if gh release view "v${{ env.VERSION }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release_exists=true" >> $GITHUB_OUTPUT
+            echo "Release v$VERSION already exists — nothing to do"
+          else
+            echo "release_exists=false" >> $GITHUB_OUTPUT
+            echo "Release v$VERSION missing — will create (attaching to the tag if present)"
+          fi
       - name: Create GitHub Release
-        if: steps.check_tag.outputs.exists == 'false'
+        if: steps.check_tag.outputs.release_exists != 'true'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ steps.get_version.outputs.VERSION }}
