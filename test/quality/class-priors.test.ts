@@ -178,10 +178,23 @@ describe('prior separation (the generalization claim)', () => {
     const lines = priorFidelityTargets('visual-scene');
     expect(lines).toHaveLength(7);
     const joined = lines.join('\n');
-    expect(joined).toContain('edgeFrac >= 0.08777');
+    // Floors recalibrated 2026-11-29 to the measured SOTA regime — see the
+    // prior thresholds' provenance comment.
+    expect(joined).toContain('edgeFrac >= 0.1');
+    expect(joined).toContain('colors12 >= 998');
     expect(joined).toContain('darkFrac <= 0.02085');
     expect(joined).toContain('no reference media');
     expect(priorFidelityTargets('bench-score')).toEqual([]);
+  });
+
+  it('the prior floors equal the measured SOTA regime, not the x0.75 envelope derivation', () => {
+    // Measured live: the qwen3.8-flash-next arm ran colors12 998-1076 and
+    // edgeFrac 0.1006-0.1033 across two green seeds, while the old x0.75
+    // floors (886.5 / 0.08777) admitted visibly thinner outcomes (941 /
+    // 0.069) as passing on a weaker arm. The floors ARE the SOTA minimums.
+    const prior = priorTierForClass('visual-scene');
+    expect(prior?.thresholds.colors12?.min).toBe(998);
+    expect(prior?.thresholds.edgeFrac?.min).toBe(0.1);
   });
 });
 
