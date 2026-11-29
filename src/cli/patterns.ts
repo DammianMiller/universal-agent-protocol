@@ -1,6 +1,6 @@
 import chalk from 'chalk';
 import ora from 'ora';
-import { existsSync, writeFileSync, mkdirSync } from 'fs';
+import { existsSync, writeFileSync, mkdirSync, rmSync } from 'fs';
 import { join, dirname } from 'path';
 import { execSync, execFileSync } from 'child_process';
 // QdrantClient lazy-loaded via shared utility (saves ~100ms startup)
@@ -118,9 +118,36 @@ export function ensurePythonVenv(cwd: string): string | null {
   if (!systemPython) return null;
 
   try {
-    // Create venv if it doesn't exist
+    // Create venv if it doesn't exist.
     if (!existsSync(venvPython)) {
-      execSync(`${systemPython} -m venv ${venvDir}`, { cwd, stdio: 'pipe', timeout: 30000 });
+      // PROBE BEFORE CREATING: pythons without ensurepip (python3.14 tarballs
+      // and some distro builds) fail `python -m venv` partway through, leaving
+      // a stub `agents/.venv` with a bin/ but no pip. That stub then poisons
+      // findPython's first candidate on every later call — each one sees a
+      // python that exists but cannot import the deps. Skipping creation when
+      // ensurepip is absent leaves no stub; the operator (or a uv-built shared
+      // venv symlink) can supply agents/.venv instead.
+      try {
+        execSync(`${systemPython} -c "import ensurepip"`, { cwd, stdio: 'pipe', timeout: 10000 });
+      } catch {
+        return null;
+      }
+      const stubExisted = existsSync(venvDir);
+      try {
+        execSync(`${systemPython} -m venv ${venvDir}`, { cwd, stdio: 'pipe', timeout: 30000 });
+      } catch (e) {
+        // Creation failed partway: remove the half-built dir UNLESS it predates
+        // us (a pre-existing venv is the operator's — never delete that).
+        if (!stubExisted) {
+          try {
+            rmSync(venvDir, { recursive: true, force: true });
+          } catch {
+            // best-effort; the dir may be partially created but findPython
+            // falls through to the system candidates either way
+          }
+        }
+        throw e;
+      }
     }
     // Install deps (uses hardcoded package names, no user input)
     execSync(`${venvPython} -m pip install --quiet sentence-transformers qdrant-client`, {

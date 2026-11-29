@@ -64,8 +64,18 @@ interface AntiSpinState {
   preLedgerBlocks?: number;
 }
 
-/** Fix C: hard cap on pre-ledger nudges so a planning stall can never wedge. */
-const PRE_LEDGER_MAX = Math.max(0, Number(process.env.UAP_HANDSFREE_PRELEDGER_MAX ?? 1));
+/**
+ * Fix C: hard cap on pre-ledger nudges so a planning stall can never wedge.
+ *
+ * 3, not 1: small local models routinely spend their first nudge still
+ * orienting (reading the task, listing files) and write the ledger on the
+ * second or third prompt. A cap of 1 cut those sessions off at a turn
+ * boundary with no ledger and no further nudges — observed 2026-11-29 on a
+ * benchmark arm that stopped mid-plan exactly this way. Three prompts is
+ * still a bounded wedge: the cap exists so a genuinely wedged loop gives
+ * up, not so a slow starter is abandoned.
+ */
+const PRE_LEDGER_MAX = Math.max(0, Number(process.env.UAP_HANDSFREE_PRELEDGER_MAX ?? 3));
 
 function statePath(cwd: string): string {
   return join(cwd, '.uap', 'handsfree-state.json');

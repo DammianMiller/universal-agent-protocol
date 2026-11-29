@@ -7,6 +7,9 @@
  * the input stops would measure a game that is no longer being played.
  */
 
+import { readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { flattenSteps } from './manifest.js';
 import type { InteractionDriver, ReadResult } from './driver.js';
 import { delay } from './driver.js';
@@ -53,6 +56,8 @@ function label(a: Assertion, index: number): string {
       return `${a.expr} increases${a.by ? ` by >= ${a.by}` : ''}`;
     case 'changes':
       return `${a.expr} changes`;
+    case 'frameChanges':
+      return 'rendered frame changes';
     default:
       return `assertion #${index + 1}`;
   }
@@ -70,8 +75,10 @@ function show(v: unknown): string {
 }
 
 /** True when the assertion needs a reading taken before the input runs. */
-export function needsBaseline(a: Assertion): a is Extract<Assertion, { expect: 'increases' | 'changes' }> {
-  return a.expect === 'increases' || a.expect === 'changes';
+export function needsBaseline(
+  a: Assertion
+): a is Extract<Assertion, { expect: 'increases' | 'changes' | 'frameChanges' }> {
+  return a.expect === 'increases' || a.expect === 'changes' || a.expect === 'frameChanges';
 }
 
 /**
@@ -165,6 +172,24 @@ export function judgeAssertion(
         observed: `${show(observed.baseline)} → ${show(observed.value)}`,
       };
     }
+    case 'frameChanges': {
+      // Byte-compare the two captures. Page-side canvas readback cannot back
+      // this claim (WebGL clears the drawing buffer, so every toDataURL reads
+      // blank), which is exactly why the harness observes the frame itself.
+      const start = observed.baseline;
+      const end = observed.value;
+      const both = start instanceof Uint8Array && end instanceof Uint8Array;
+      const same =
+        both && start.length === end.length && start.every((byte, idx) => byte === end[idx]);
+      return {
+        label: name,
+        passed: both && !same,
+        expected: `a different rendered frame within ${a.overMs}ms`,
+        observed: both
+          ? `${start.length}B → ${end.length}B${same ? ' (identical bytes)' : ''}`
+          : 'no captured frame to compare',
+      };
+    }
     default:
       return {
         label: name,
@@ -250,6 +275,35 @@ async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
 }
 
 /**
+ * Capture one frame as raw bytes for `frameChanges` — the harness-observed
+ * effect assertion. Returns null when the driver cannot capture (no `capture`
+ * method, or the capture itself threw): the caller reports that as an
+ * unresolved observation rather than letting a missing frame read as a pass.
+ */
+async function captureFrame(
+  driver: Pick<InteractionDriver, 'capture'>,
+  tag: string
+): Promise<Uint8Array | null> {
+  if (!driver.capture) return null;
+  const path = join(
+    tmpdir(),
+    `uap-frame-${tag}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.png`
+  );
+  try {
+    await driver.capture(path);
+    return new Uint8Array(readFileSync(path));
+  } catch {
+    return null;
+  } finally {
+    try {
+      rmSync(path, { force: true });
+    } catch {
+      // best-effort scratch cleanup in a tmpfs
+    }
+  }
+}
+
+/**
  * Run one probe end to end. Never throws: a driver failure becomes a FAILING
  * result rather than an exception, because an interaction gate that crashes is
  * indistinguishable from one that passed.
@@ -305,7 +359,11 @@ export async function runProbe(
     // Baselines first — before any input runs.
     for (let i = 0; i < probe.asserts.length; i++) {
       const a = probe.asserts[i];
-      if (needsBaseline(a)) baselines.set(i, (await readDetailed(a.expr)).value);
+      if (a.expect === 'frameChanges') {
+        baselines.set(i, await captureFrame(driver, `${probe.id}-${i}-base`));
+      } else if (needsBaseline(a)) {
+        baselines.set(i, (await readDetailed(a.expr)).value);
+      }
     }
 
     const budget = probe.timeoutMs ?? opts.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
@@ -364,7 +422,18 @@ export async function runProbe(
         if (at > elapsed) await delay(at - elapsed);
       }
       newErrors = newErrorsSince(driver, errorsBefore);
-      const read = a.expect === 'noErrors' ? { ok: true } : await readDetailed(a.expr);
+      // frameChanges observes the frame through the harness (driver.capture),
+      // not through a page expression — see captureFrame.
+      let read: ReadResult;
+      if (a.expect === 'noErrors') read = { ok: true };
+      else if (a.expect === 'frameChanges') {
+        const frame = await captureFrame(driver, `${probe.id}-${i}-post`);
+        read = frame
+          ? { ok: true, value: frame }
+          : { ok: false, error: 'driver cannot capture frames (frameChanges needs capture support)' };
+      } else {
+        read = await readDetailed(a.expr);
+      }
       results.set(
         i,
         judgeAssertion(a, i, {

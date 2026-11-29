@@ -60,6 +60,14 @@ export type Step =
   | { do: 'eval'; expr: string }
   /** Mutates artifact state to reach a hard-to-reach path. `accelerated` only. */
   | { do: 'inject'; expr: string }
+  /**
+   * Scroll wheel / pinch input at the current pointer position. Zoom-class
+   * requirements need this: keyboard emulation is ignored by wheel-listening
+   * controls (measured 2026-11-29 on a three.js OrbitControls artifact —
+   * PageUp/PageDown produced no view change), and a page-side synthetic
+   * WheelEvent IS caught by DOM wheel listeners.
+   */
+  | { do: 'wheel'; deltaY: number; deltaX?: number }
   /** Repeat a step block N times — keeps soak probes small to express. */
   | { do: 'repeat'; times: number; steps: Step[] };
 
@@ -76,6 +84,14 @@ export type Assertion =
   | { expect: 'increases'; expr: string; overMs: number; by?: number; label?: string }
   /** Value must differ from its starting value within `overMs`. */
   | { expect: 'changes'; expr: string; overMs: number; label?: string }
+  /**
+   * The RENDERED FRAME must differ within `overMs` — harness-observed via the
+   * driver's capture, no page expression. Page-side canvas readback is dead for
+   * WebGL (both toDataURL and drawImage-compositing read the cleared drawing
+   * buffer, so an animating scene reads as a constant blank PNG — measured
+   * 2026-11-29), which is exactly why interaction effects need this verb.
+   */
+  | { expect: 'frameChanges'; overMs: number; label?: string }
   /** No uncaught errors, console errors or failed requests during the probe. */
   | { expect: 'noErrors'; label?: string };
 

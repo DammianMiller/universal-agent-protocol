@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { writeFileSync } from 'node:fs';
 import {
   coverageOf,
   flattenSteps,
@@ -418,5 +419,163 @@ describe('probe runner', () => {
     });
     expect(r.passed).toBe(false);
     expect(r.errors.join()).toContain('browser died');
+  });
+});
+
+describe('wheel + frameChanges (harness-observed effects)', () => {
+  class CaptureDriver implements InteractionDriver {
+    steps: Step[] = [];
+    private calls = 0;
+    private frames: Uint8Array[];
+    constructor(frames?: Uint8Array[]) {
+      this.frames = frames ?? [new Uint8Array([1, 2, 3, 4]), new Uint8Array([1, 2, 3, 9])];
+    }
+    async start(): Promise<void> {}
+    async runStep(step: Step): Promise<void> {
+      this.steps.push(step);
+    }
+    async read(): Promise<unknown> {
+      return undefined;
+    }
+    async readDetailed(): Promise<ReadResult> {
+      return { ok: false, error: 'no exprs in this fixture' };
+    }
+    async inject(): Promise<void> {}
+    async capture(path: string): Promise<void> {
+      const frame = this.frames[Math.min(this.calls, this.frames.length - 1)];
+      this.calls++;
+      writeFileSync(path, frame);
+    }
+    errors(): string[] {
+      return [];
+    }
+    async stop(): Promise<void> {}
+  }
+
+  it('frameChanges passes when the harness captures two different frames', async () => {
+    const r = await runProbe(new CaptureDriver(), {
+      id: 'P-frame',
+      requirementIds: ['R1'],
+      mode: 'core',
+      description: 'zoom changes the rendered view',
+      steps: [{ do: 'wheel', deltaY: -480 }],
+      asserts: [{ expect: 'frameChanges', overMs: 10 }],
+    });
+    expect(r.passed).toBe(true);
+    expect(r.assertions[0].observed).toBe('4B → 4B');
+  });
+
+  it('frameChanges fails on an identical frame (a frozen scene cannot pass)', async () => {
+    const frozen = new Uint8Array([9, 9, 9]);
+    const r = await runProbe(new CaptureDriver([frozen, frozen]), {
+      id: 'P-frozen',
+      requirementIds: ['R1'],
+      mode: 'core',
+      description: 'frozen scene reads as no frame change',
+      steps: [{ do: 'wheel', deltaY: -480 }],
+      asserts: [{ expect: 'frameChanges', overMs: 10 }],
+    });
+    expect(r.passed).toBe(false);
+    expect(r.assertions[0].observed).toContain('identical bytes');
+  });
+
+  it('frameChanges is unresolved when the driver cannot capture', async () => {
+    const noCapture: InteractionDriver = {
+      start: async () => {},
+      runStep: async () => {},
+      read: async () => undefined,
+      inject: async () => {},
+      errors: () => [],
+      stop: async () => {},
+    };
+    const r = await runProbe(noCapture, {
+      id: 'P-nocap',
+      requirementIds: ['R1'],
+      mode: 'core',
+      description: 'driver without capture support',
+      steps: [{ do: 'wheel', deltaY: -480 }],
+      asserts: [{ expect: 'frameChanges', overMs: 10 }],
+    });
+    expect(r.passed).toBe(false);
+    expect(r.assertions[0].unresolved).toBe(true);
+    expect(r.assertions[0].observed).toContain('capture');
+  });
+
+  it('needsBaseline covers frameChanges and judgement compares frame bytes', () => {
+    expect(needsBaseline({ expect: 'frameChanges', overMs: 100 })).toBe(true);
+    const same = judgeAssertion({ expect: 'frameChanges', overMs: 100 }, 0, {
+      baseline: new Uint8Array([1, 2]),
+      value: new Uint8Array([1, 2]),
+    });
+    expect(same.passed).toBe(false);
+    const diff = judgeAssertion({ expect: 'frameChanges', overMs: 100 }, 0, {
+      baseline: new Uint8Array([1, 2]),
+      value: new Uint8Array([1, 3]),
+    });
+    expect(diff.passed).toBe(true);
+  });
+
+  it('wheel steps dispatch through the runner to the driver', async () => {
+    const d = new CaptureDriver();
+    await runProbe(d, {
+      id: 'P-wheel',
+      requirementIds: ['R1'],
+      mode: 'core',
+      description: 'zoom input reaches the driver',
+      steps: [
+        { do: 'wheel', deltaY: -240 },
+        { do: 'wheel', deltaY: 120, deltaX: 5 },
+      ],
+      asserts: [{ expect: 'frameChanges', overMs: 5 }],
+    });
+    expect(d.steps.map((s) => s.do)).toEqual(['wheel', 'wheel']);
+  });
+
+  it('validateManifest rejects malformed wheel and frameChanges forms', () => {
+    const bad = {
+      ...manifest(),
+      probes: [
+        {
+          id: 'P-bad',
+          requirementIds: ['R1'],
+          mode: 'core',
+          description: 'malformed',
+          steps: [{ do: 'wheel' }],
+          asserts: [{ expect: 'frameChanges' }],
+        },
+      ],
+    };
+    const problems = validateManifest(bad);
+    expect(problems.join()).toContain('wheel step needs a finite deltaY');
+    expect(problems.join()).toContain('frameChanges needs a positive overMs');
+
+    const strayExpr = {
+      ...manifest(),
+      probes: [
+        {
+          id: 'P-expr',
+          requirementIds: ['R1'],
+          mode: 'core',
+          description: 'stray expr',
+          steps: [{ do: 'wheel', deltaY: -100 }],
+          asserts: [{ expect: 'frameChanges', overMs: 100, expr: 'camera.position' }],
+        },
+      ],
+    };
+    expect(validateManifest(strayExpr).join()).toContain('harness-observed');
+
+    const good = manifest({
+      probes: [
+        {
+          id: 'P-good',
+          requirementIds: ['R1'],
+          mode: 'core',
+          description: 'well-formed zoom probe',
+          steps: [{ do: 'wheel', deltaY: -480 }],
+          asserts: [{ expect: 'frameChanges', overMs: 8000 }],
+        },
+      ],
+    });
+    expect(validateManifest(good)).toEqual([]);
   });
 });
