@@ -39,13 +39,10 @@ export interface CompletionLedger {
   updatedAt: string;
   items: LedgerItem[];
   /**
-   * Session that owns this ledger (stamped by syncLedgerFromTodos). The
-   * TodoWrite sync only updates a ledger it owns — measured live 2026-11-29:
-   * a peer session whose harness cwd resolved to this repo replaced the
-   * monitor's real 5-item ledger with its own todo list, silently deleting
-   * every genuine item. Ownership makes the ledger session-scoped at write
-   * time; ledgers without an owner (legacy) keep the old open behavior but
-   * get stamped on their next owned sync.
+   * Who owns this ledger: the seeding session's id, or the deliver mission
+   * that initLedger'd it. The todo-sync hook runs in EVERY session sharing a
+   * repo, so a foreign session's TodoWrite must not replace the live
+   * build's items — see the ownership guard in syncLedgerFromTodos.
    */
   owner?: string;
 }
@@ -145,6 +142,9 @@ export function initLedger(
     : new Map<string, LedgerItem>();
   const ledger: CompletionLedger = {
     mission: mission.slice(0, 500),
+    // A structurally-initialized ledger belongs to its mission: foreign
+    // sessions' TodoWrite syncs must not replace it (syncLedgerFromTodos).
+    owner: mission.slice(0, 500),
     // A fresh run's ledger is a new ledger, so it is not backdated to the one
     // it replaced — `createdAt` reads as "when this build started".
     createdAt: (carry ? prior?.createdAt : undefined) ?? nowISO(),
@@ -230,6 +230,39 @@ export interface TodoInput {
   status?: 'pending' | 'in_progress' | 'completed';
 }
 
+/** The mission default when a todo sync carries no mission of its own. */
+const DEFAULT_MISSION = 'Interactive multi-step build';
+
+/**
+ * Coerce the shapes TodoWrite actually arrives in. Some harnesses send the
+ * list as ONE rendered string ("1. [pending] a\n2. [completed] b"), some as
+ * an array of rendered lines, and only some as structured objects. Callers
+ * get a uniform TodoInput[] — real items, not characters (a raw string's
+ * `.length` used to count CHARS against the min-todos gate) — so the sync
+ * seam can parse the rendered markers instead of seeding them as titles.
+ */
+export function coerceTodoList(
+  todos: string | (string | TodoInput)[] | null | undefined
+): TodoInput[] {
+  if (!todos) return [];
+  if (typeof todos === 'string') {
+    return todos.split(/\r?\n/).flatMap((l) => {
+      const c = l.trim();
+      return c ? [{ content: c }] : [];
+    });
+  }
+  const out: TodoInput[] = [];
+  for (const t of todos) {
+    if (typeof t === 'string') {
+      const c = t.trim();
+      if (c) out.push({ content: c });
+    } else if (t && typeof t.content === 'string') {
+      out.push(t);
+    }
+  }
+  return out;
+}
+
 /** Slugify a todo's content into a stable ledger id. */
 function todoSlug(content: string, index: number): string {
   const base = content
@@ -244,21 +277,6 @@ function mapTodoStatus(s: TodoInput['status']): LedgerStatus {
   if (s === 'completed') return 'done';
   if (s === 'in_progress') return 'in_progress';
   return 'pending';
-}
-
-/**
- * Status embedded in the todo CONTENT ("[1. [completed] Resolve ...]"). Some
- * harnesses serialize the status into the text instead of the status field —
- * measured live 2026-11-29: a peer's "[completed]" item synced as forever-
- * pending because only the (absent/loose) status field was consulted. When a
- * marker is present it is authoritative over the field.
- */
-export function statusFromContentMarkers(content: string): LedgerStatus | null {
-  const s = content.toLowerCase();
-  if (/\[(?:completed|complete|done|x)\]/.test(s)) return 'done';
-  if (/\[(?:in[_ ]?progress|current|active)\]/.test(s)) return 'in_progress';
-  if (/\[(?:pending|todo)\]/.test(s)) return 'pending';
-  return null;
 }
 
 /**
@@ -279,23 +297,65 @@ function isPlaceholderTodo(t: TodoInput): boolean {
 }
 
 /**
+ * Rendered-list marker forms: a line (or a bracket-wrapped line) carrying
+ * the todo's status marker inside its content, e.g. "1. [completed] Ship
+ * the guard" or "[2. [in_progress] Write tests]". Harnesses that stringify
+ * the rendered list lose the structured status field, so seeded raw these
+ * become phantom-PENDING items titled with their own markers for work that
+ * is already done (observed 2026-11-29: a finished 8-item plan landed as
+ * pending phantoms and wedged the Stop gate). The bracketed status is the
+ * rendered truth of the same call — parse it back out.
+ */
+const TODO_MARKER_RE =
+  /^\s*\[?\s*(?:\d+[.)]\s*)?\[\s*(pending|in[-_ ]?progress|completed|done|failed)\s*\]\s*(.*?)\s*\]?$/i;
+
+function normalizeTodoInput(t: TodoInput): TodoInput | null {
+  const content = typeof t.content === 'string' ? t.content.trim() : '';
+  if (!content) return null;
+  const m = TODO_MARKER_RE.exec(content);
+  if (!m) return { content, status: t.status };
+  const title = m[2].trim();
+  if (!title || isPlaceholderText(title)) return null;
+  const marker = m[1].toLowerCase().replace(/[-_ ]/g, '');
+  const status: TodoInput['status'] =
+    marker === 'completed' || marker === 'done'
+      ? 'completed'
+      : marker === 'inprogress'
+        ? 'in_progress'
+        : 'pending'; // pending / failed stay visible as open work
+  return { content: title, status };
+}
+
+/**
  * Mirror a model's plan (Claude Code TodoWrite list) into the completion
  * ledger — the auto-seed for interactive multi-step builds. The todo list IS
  * the plan-in-progress, with authoritative statuses, so the ledger simply
  * tracks it: created on first sync, statuses updated on every sync, and the
  * mission/createdAt preserved across syncs. Duplicate slugs are de-collided.
  * Returns the resulting ledger, or null when there is nothing to seed.
+ *
+ * OWNERSHIP GUARD (2026-11-29): the todo hook runs in EVERY session sharing a
+ * repo, and a foreign session's todos describe a DIFFERENT task in the same
+ * checkout. Letting them replace the ledger loses the live build's real items
+ * (observed live: an unrelated fleet session's finished plan replaced a
+ * monitor build's ledger). The ledger belongs to its seeding session id (or
+ * its init mission — a legacy non-default mission tag counts too); a foreign
+ * session, or an identity-less sync against an owned ledger, leaves it
+ * untouched. Unowned legacy ledgers keep the fail-open behavior.
+ *
+ * `todos` may be the rendered string form or an array of marker lines; both
+ * are coerced and parsed (see coerceTodoList / normalizeTodoInput).
  */
 export function syncLedgerFromTodos(
   cwd: string,
-  todos: TodoInput[],
+  todos: string | (string | TodoInput)[],
   mission?: string,
-  sessionId?: string
+  session?: string
 ): CompletionLedger | null {
-  const all = todos || [];
-  const clean = all.filter(
-    (t) => t && typeof t.content === 'string' && t.content.trim() && !isPlaceholderTodo(t)
-  );
+  const all = coerceTodoList(todos);
+  const clean = all
+    .map(normalizeTodoInput)
+    .filter((t): t is TodoInput => t !== null && !isPlaceholderTodo(t));
   if (clean.length === 0) {
     // A non-empty plan that is ALL placeholders means the harness has no
     // describable plan items. If the existing ledger was itself seeded from
@@ -317,13 +377,15 @@ export function syncLedgerFromTodos(
   }
 
   const prior = loadLedger(cwd);
-
-  // OWNERSHIP GUARD: a ledger stamped by another session is not ours to
-  // touch. Measured live 2026-11-29 — a peer session whose harness cwd
-  // resolved to this repo replaced the monitor's real ledger with its own
-  // todo list. An owner-less (legacy) ledger keeps the old open behavior.
-  if (prior?.owner && sessionId && prior.owner !== sessionId) {
-    return null;
+  // The effective owner: the explicit owner field, or (legacy) a real —
+  // non-default — mission tag standing in for one.
+  const priorOwner =
+    prior?.owner ??
+    (prior && prior.mission && prior.mission !== DEFAULT_MISSION ? prior.mission : undefined);
+  const syncOwner = (session || mission || '').trim() || undefined;
+  if (prior && priorOwner && syncOwner !== priorOwner) {
+    // Foreign or identity-less sync against an owned ledger: leave it be.
+    return prior;
   }
 
   const seen = new Set<string>();
@@ -335,18 +397,17 @@ export function syncLedgerFromTodos(
       id,
       title: t.content.trim().slice(0, 200),
       kind: 'task' as const,
-      // Content-embedded status markers are authoritative when present.
-      status: statusFromContentMarkers(t.content) ?? mapTodoStatus(t.status),
+      status: mapTodoStatus(t.status),
       updatedAt: nowISO(),
     };
   });
 
   const ledger: CompletionLedger = {
-    mission: (prior?.mission || mission || 'Interactive multi-step build').slice(0, 500),
+    mission: (prior?.mission || mission || DEFAULT_MISSION).slice(0, 500),
+    owner: syncOwner ?? prior?.owner,
     createdAt: prior?.createdAt ?? nowISO(),
     updatedAt: nowISO(),
     items,
-    owner: sessionId ?? prior?.owner,
   };
   saveLedger(cwd, ledger);
   return ledger;

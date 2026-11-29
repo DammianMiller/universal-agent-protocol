@@ -67,6 +67,24 @@ describe('completion ledger (B)', () => {
     expect(l.items.find((i) => i.id === 'e1')!.status).toBe('done');
     expect(l.items).toHaveLength(4);
   });
+
+  /**
+   * Structured (deliver-run) ledgers are owned by their mission: the
+   * todo-sync hook runs in every session sharing the repo, and a foreign
+   * session's TodoWrite must not replace the run's ledger (2026-11-29
+   * defect class).
+   */
+  it('init stamps the mission as owner; foreign todo syncs cannot replace it', () => {
+    const l = initLedger(dir, 'My deliver mission', items);
+    expect(l.owner).toBe('My deliver mission');
+    const blocked = syncLedgerFromTodos(
+      dir,
+      [{ content: 'Unrelated session todo' }],
+      undefined,
+      'session-X'
+    )!;
+    expect(blocked.items.map((i) => i.title)).toEqual(['Design', 'Build', 'Ship']);
+  });
 });
 
 describe('persistence profile (C)', () => {
@@ -390,5 +408,100 @@ describe('auto-seed from todos (full automation)', () => {
     // ...and a truly empty list (a sync before the plan renders is not a withdrawal).
     expect(syncLedgerFromTodos(dir, [])).toBeNull();
     expect(loadLedger(dir)!.items).toHaveLength(1);
+  });
+
+  /**
+   * The "rendered marker line" class (observed 2026-11-29, live): a harness
+   * stringifies the rendered todo list, so each item's content IS a marker
+   * line ("1. [completed] Stop the server" / "[2. [in_progress] ...]") and
+   * the structured status is lost. Seeded raw, a FINISHED plan lands as
+   * pending phantoms titled with their own markers and wedges the Stop gate.
+   * The sync seam must parse the marker back out: status from the bracket,
+   * title from the remainder.
+   */
+  it('parses rendered marker lines into statuses and clean titles', () => {
+    const l = syncLedgerFromTodos(dir, [
+      { content: '1. [completed] Stop the server' },
+      { content: '[2. [in_progress] Write the guard tests]' },
+      { content: '3. [pending] Review the diff' },
+    ])!;
+    expect(l.items.map((i) => [i.title, i.status])).toEqual([
+      ['Stop the server', 'done'],
+      ['Write the guard tests', 'in_progress'],
+      ['Review the diff', 'pending'],
+    ]);
+  });
+
+  it('coerces a whole-list string (the rendered TodoWrite payload form)', () => {
+    const l = syncLedgerFromTodos(
+      dir,
+      '1. [completed] Plan the fix\n2. [in_progress] Implement\n3. [pending] Validate'
+    )!;
+    expect(l.items).toHaveLength(3);
+    expect(l.items[0]).toMatchObject({ title: 'Plan the fix', status: 'done' });
+    expect(l.items[2]).toMatchObject({ title: 'Validate', status: 'pending' });
+  });
+
+  /**
+   * The ownership defect (observed live 2026-11-29): the todo hook runs in
+   * EVERY session sharing a repo, and an unrelated session's TodoWrite
+   * REPLACED the resident build's ledger — its real items were lost. The
+   * ledger belongs to its seeding session: a foreign session must leave it
+   * untouched, and the same session must still be able to update statuses.
+   */
+  it('does not let a foreign session replace the seeded ledger', () => {
+    const mine = syncLedgerFromTodos(
+      dir,
+      [{ content: 'Real build item A' }, { content: 'Real build item B' }],
+      undefined,
+      'session-A'
+    )!;
+    expect(mine.owner).toBe('session-A');
+    const foreign = syncLedgerFromTodos(dir, [{ content: 'Unrelated fleet work' }], undefined, 'session-B')!;
+    expect(foreign.items.map((i) => i.title)).toEqual(['Real build item A', 'Real build item B']);
+    expect(foreign.owner).toBe('session-A');
+    expect(loadLedger(dir)!.items.map((i) => i.title)).toEqual(['Real build item A', 'Real build item B']);
+  });
+
+  it('same-session re-sync still updates statuses', () => {
+    syncLedgerFromTodos(dir, [{ content: 'Item A', status: 'pending' }], undefined, 'session-A');
+    const again = syncLedgerFromTodos(dir, [{ content: 'Item A', status: 'completed' }], undefined, 'session-A')!;
+    expect(again.items[0].status).toBe('done');
+  });
+
+  it('blocks an identity-less sync against an owned ledger; unowned legacy ledgers stay fail-open', () => {
+    syncLedgerFromTodos(dir, [{ content: 'Owned item' }], undefined, 'session-A');
+    const ghost = syncLedgerFromTodos(dir, [{ content: 'Ghost item' }])!;
+    expect(ghost.items.map((i) => i.title)).toEqual(['Owned item']);
+    // Unowned (legacy, pre-guard) ledgers keep today's fail-open behavior:
+    // a later identity-less sync in the SAME interactive build still works.
+    const other = mkdtempSync(join(tmpdir(), 'uap-todos-'));
+    try {
+      syncLedgerFromTodos(other, [{ content: 'Legacy seed' }]);
+      const updated = syncLedgerFromTodos(other, [{ content: 'Legacy item two' }])!;
+      expect(updated.items.map((i) => i.title)).toEqual(['Legacy item two']);
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * Legacy protection for deliver-run ledgers seeded BEFORE the owner field
+   * existed: a real (non-default) mission tag owns the ledger just like an
+   * explicit owner would, so foreign sessions cannot replace it either.
+   */
+  it('treats a legacy deliver-mission ledger as owned', () => {
+    mkdirSync(join(dir, '.uap'), { recursive: true });
+    writeFileSync(
+      join(dir, '.uap', 'completion-ledger.json'),
+      JSON.stringify({
+        mission: 'Real deliver mission',
+        createdAt: '2026-11-29T00:00:00.000Z',
+        updatedAt: '2026-11-29T00:00:00.000Z',
+        items: [{ id: 'build-item', title: 'The real build item', kind: 'task', status: 'pending' }],
+      })
+    );
+    const blocked = syncLedgerFromTodos(dir, [{ content: 'Unrelated session work' }], undefined, 'session-B')!;
+    expect(blocked.items.map((i) => i.title)).toEqual(['The real build item']);
   });
 });

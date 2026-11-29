@@ -29,6 +29,7 @@ import {
   formatRemaining,
   progress,
   syncLedgerFromTodos,
+  coerceTodoList,
   type NewItem,
   type TodoInput,
 } from '../delivery/completion-ledger.js';
@@ -348,13 +349,15 @@ export async function handsfreeCommand(
       let sessionId: string | undefined;
       try {
         const payload = JSON.parse(input) as {
-          tool_input?: { todos?: TodoInput[] };
-          todos?: TodoInput[];
+          tool_input?: { todos?: string | (string | TodoInput)[] };
+          todos?: string | (string | TodoInput)[];
           session_id?: string;
-          sessionId?: string;
         };
-        todos = payload.tool_input?.todos ?? payload.todos ?? [];
-        sessionId = payload.session_id ?? payload.sessionId;
+        // Coerce FIRST: some harnesses send the list as one rendered string
+        // (or an array of marker lines); the min-todos gate must count real
+        // items, not string characters, and the sync seam parses the markers.
+        todos = coerceTodoList(payload.tool_input?.todos ?? payload.todos ?? []);
+        sessionId = typeof payload.session_id === 'string' ? payload.session_id : undefined;
       } catch {
         return;
       }
@@ -364,9 +367,6 @@ export async function handsfreeCommand(
       const { ledgerExists } = await import('../delivery/completion-ledger.js');
       if (todos.length < minTodos && !ledgerExists(cwd)) return;
       if (todos.length === 0) return;
-      // The session id binds ownership: another session's TodoWrite must never
-      // clobber this project's ledger (measured live 2026-11-29 — a peer's sync
-      // replaced the monitor's real items with its own).
       syncLedgerFromTodos(cwd, todos, options.mission, sessionId);
       return;
     }
