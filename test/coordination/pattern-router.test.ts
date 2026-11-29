@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { PatternRouter, resetPatternRouter } from '../../src/coordination/pattern-router.js';
+import { PatternRouter, resetPatternRouter, shippedPatternsIndexPath } from '../../src/coordination/pattern-router.js';
 import { join } from 'path';
 import { existsSync } from 'fs';
 
@@ -14,8 +14,13 @@ describe('PatternRouter', () => {
   });
 
   describe('loadPatterns', () => {
-    it('should return false for directory without patterns', () => {
-      expect(router.loadPatterns('/nonexistent')).toBe(false);
+    it('falls back to the shipped set for a directory without patterns', () => {
+      // Pre-fallback contract returned false here, which left every project
+      // without .factory/patterns routing ZERO patterns (measured live on the
+      // benchmark arms 2026-11-29). The shipped set now backs unseeded dirs.
+      expect(router.loadPatterns('/nonexistent')).toBe(true);
+      expect(router.getPatterns().length).toBeGreaterThan(0);
+      expect(router.getLoadedPath()).toBe(shippedPatternsIndexPath());
     });
 
     it.skipIf(!hasPatterns)('should load patterns from current project', () => {

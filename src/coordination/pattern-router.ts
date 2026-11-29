@@ -6,9 +6,20 @@
  */
 
 import { readFileSync, existsSync } from 'fs';
-import { join } from 'path';
+import { dirname, join, resolve } from 'path';
+import { fileURLToPath } from 'url';
 import { AdaptiveCache } from '../utils/adaptive-cache.js';
 import { getAdaptivePatternEngine } from './adaptive-patterns.js';
+
+/**
+ * The pattern set SHIPPED with this package (its own .factory/patterns).
+ * dist/coordination/pattern-router.js sits two levels below the package root;
+ * running from a checkout, the same relative walk lands on that checkout.
+ */
+export function shippedPatternsIndexPath(): string {
+  const here = dirname(fileURLToPath(import.meta.url));
+  return resolve(here, '..', '..', '.factory', 'patterns', 'index.json');
+}
 
 export interface PatternDefinition {
   id: string | number;
@@ -37,10 +48,26 @@ export class PatternRouter {
 
   /**
    * Load pattern definitions from index.json
+   *
+   * Project index first; SHIPPED index as fallback. Projects scaffolded
+   * before pattern seeding (and non-UAP-repo projects) have no
+   * .factory/patterns at all — measured live 2026-11-29: every benchmark arm
+   * routed ZERO patterns, so the reactor's expert/pattern injection was
+   * structurally dead exactly where autonomous agents run. Falling back to
+   * the package's own shipped set makes routing work everywhere without a
+   * re-init, while a project that HAS its own index keeps full ownership.
    */
   loadPatterns(projectDir: string): boolean {
     const indexPath = join(projectDir, '.factory/patterns/index.json');
 
+    if (this.tryLoadIndex(indexPath)) {
+      return true;
+    }
+
+    return this.tryLoadIndex(shippedPatternsIndexPath());
+  }
+
+  private tryLoadIndex(indexPath: string): boolean {
     if (!existsSync(indexPath)) {
       return false;
     }
@@ -170,11 +197,9 @@ export function getPatternRouter(): PatternRouter {
   if (!router) {
     router = new PatternRouter();
 
-    // Try to load patterns from current project
-    const cwd = process.cwd();
-    if (existsSync(join(cwd, '.factory/patterns/index.json'))) {
-      router.loadPatterns(cwd);
-    }
+    // Project index when present; loadPatterns falls back to the shipped set
+    // otherwise, so routing works on projects that never seeded .factory.
+    router.loadPatterns(process.cwd());
   }
 
   return router;

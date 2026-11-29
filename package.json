@@ -120,6 +120,7 @@
     "examples",
     "config",
     "templates",
+    ".factory/patterns",
     "src/policies/schemas/policies",
     "src/policies/enforcers",
     "tools/agents",

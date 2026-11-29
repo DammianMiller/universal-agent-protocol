@@ -1,9 +1,18 @@
 import chalk from 'chalk';
 import ora from 'ora';
-import { existsSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, chmodSync } from 'fs';
+import {
+  existsSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  copyFileSync,
+  chmodSync,
+  cpSync,
+} from 'fs';
 import { spawnSync } from 'child_process';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { shippedPatternsIndexPath } from '../coordination/pattern-router.js';
 
 const __filename_init = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename_init);
@@ -438,6 +447,32 @@ export async function initCommand(options: InitOptions): Promise<void> {
       platformSpinner.fail(`Failed to set up ${platform}`);
       console.error(chalk.red(error));
     }
+  }
+
+  // Seed the pattern library so the pattern router (and the reactor's
+  // expert/pattern injection) has a LOCAL index from day one. The runtime
+  // fallback in pattern-router.ts covers unseeded projects, but an owned copy
+  // is what the operator curates. Measured live 2026-11-29: arms scaffolded
+  // without this routed ZERO patterns — the reactor injected experts and
+  // deliver guidance but never a pattern. Fail-soft, never blocks init.
+  const patternSpinner = ora('Seeding pattern library...').start();
+  try {
+    const projectPatternIndex = join(cwd, '.factory', 'patterns', 'index.json');
+    if (!existsSync(projectPatternIndex)) {
+      const shippedIndexPath = shippedPatternsIndexPath();
+      if (existsSync(shippedIndexPath)) {
+        const shippedDir = dirname(dirname(shippedIndexPath)); // .../.factory/patterns
+        mkdirSync(join(cwd, '.factory', 'patterns'), { recursive: true });
+        cpSync(shippedDir, join(cwd, '.factory', 'patterns'), { recursive: true, force: false });
+        patternSpinner.succeed('Pattern library seeded (.factory/patterns)');
+      } else {
+        patternSpinner.warn('Pattern library not found in the installed package — skipped');
+      }
+    } else {
+      patternSpinner.succeed('Pattern library already present');
+    }
+  } catch (err) {
+    patternSpinner.warn('Pattern library seeding skipped: ' + err);
   }
 
   // Enable delivery-enforcement by default + wire the deliver MCP tool, so coding
