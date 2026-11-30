@@ -66,7 +66,7 @@ logged, never silent).
 
 Cross-cutting through every station: **policy gates** are the executable rules
 posted at each station, the **MCP Router** keeps the context lean so the belt
-never jams, and UAP runs across **9 harnesses** so the same floor plan applies
+never jams, and UAP runs across **10 harnesses** so the same floor plan applies
 wherever your agent works.
 
 ---

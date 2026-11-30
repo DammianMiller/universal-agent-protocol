@@ -9,7 +9,7 @@
 [![Tests](https://img.shields.io/badge/tests-500%2B_suites-brightgreen)](#testing)
 [![License](https://img.shields.io/badge/license-MIT-black)](LICENSE)
 
-454 TypeScript modules across 35 subsystems · 548 vitest suites (~6,450 tests) plus a 1,490-test Python enforcer and proxy suite · 9 agent harnesses
+454 TypeScript modules across 35 subsystems · 548 vitest suites (~6,450 tests) plus a 1,490-test Python enforcer and proxy suite · 10 agent harnesses
 
 [Quickstart](#quickstart) · [Why UAP?](#why-uap) · [Origin & principle](#origin--principle) · [The delivery pipeline](docs/guides/DELIVERY_PIPELINE.md) · [`uap deliver`](#the-deliver-harness) · [Docs](docs/INDEX.md)
 
@@ -184,6 +184,7 @@ Same line, whichever floor you code on.
 | ForgeCode | ✅ | ✅ | ✅ |
 | Oh-My-Pi | ✅ | ✅ | ✅ |
 | Hermes (global) | ✅ | ✅ | ✅ |
+| Pi (global) | — | ✅ | ✅ (MCP-routed) |
 
 Install into every detected harness with `uap hooks install`. Audit coverage with `uap hooks doctor`. Matrix: [docs/reference/PLATFORMS.md](docs/reference/PLATFORMS.md).
 

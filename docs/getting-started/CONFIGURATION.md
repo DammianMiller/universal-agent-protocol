@@ -233,6 +233,7 @@ full set for when you want to override something.
 | `UAP_AGENT_ID` | Stable agent identifier used by the coordination layer. |
 | `NODE_ENV` / `UAP_ENV` | Environment detection for hybrid serverless mode (`UAP_ENV=production` selects the prod backend). |
 | `HERMES_HOME` | Hermes config home (default `~/.hermes`). |
+| `PI_CODING_AGENT_DIR` | Pi coding agent config dir (default `~/.pi/agent`) — where the UAP models list and `mcp.json` land. |
 
 ### Provider credentials
 
@@ -251,6 +252,7 @@ is configured.
 | `.claude/settings.local.json` / `.factory/settings.local.json` | `src/cli/hooks.ts` | Hook registration (Claude / Factory / VSCode). |
 | `.cursor/hooks.json` | `src/cli/hooks.ts` | Cursor hook definitions. |
 | `~/.hermes/config.yaml` | `src/cli/hooks.ts` | Hermes (global) hooks + `mcp_servers.uap` + skills bridge. |
+| `~/.pi/agent/models.json` + `~/.pi/agent/mcp.json` | `src/cli/pi-models.ts` + `src/cli/hooks.ts` | Pi (global) UAP models list (`uap` provider) + MCP router. |
 | `.uap/omp/settings.json` | `src/cli/hooks.ts` | Oh-My-Pi integration settings. |
 | `llama-server.conf` | `src/bin/llama-server-optimize.ts` | Generated llama-server config. |
 

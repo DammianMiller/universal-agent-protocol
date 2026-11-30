@@ -2492,18 +2492,18 @@ program
 program
   .command('hooks')
   .description(
-    'Manage session hooks for Claude Code, Factory.AI, Cursor, VSCode, OpenCode, Codex, ForgeCode, Oh-My-Pi, Hermes'
+    'Manage session hooks for Claude Code, Factory.AI, Cursor, VSCode, OpenCode, Codex, ForgeCode, Oh-My-Pi, Hermes, Pi'
   )
   .addCommand(
     new Command('install')
       .description('Install UAP session hooks')
       .option(
         '-t, --target <target>',
-        'Target platform: claude, factory, cursor, vscode, opencode, codex, forgecode, omp, hermes (default: all)'
+        'Target platform: claude, factory, cursor, vscode, opencode, codex, forgecode, omp, hermes, pi (default: all)'
       )
       .option(
         '-p, --platform <platform>',
-        'Alias for --target (claude, factory, cursor, vscode, opencode, codex, forgecode, omp, hermes)'
+        'Alias for --target (claude, factory, cursor, vscode, opencode, codex, forgecode, omp, hermes, pi)'
       )
       .action((options) =>
         lazy

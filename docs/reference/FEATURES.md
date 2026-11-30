@@ -49,7 +49,7 @@ Every feature in this catalog serves one of eight stations. When your agent
 Two things run *across* every station: **policy gates** turn your rules into
 executable checks enforced at each bench (not prose in a README), and the **MCP
 router** keeps the context window lean so the line stays fast. It all works
-across 9 agent harnesses.
+across 10 agent harnesses.
 
 ## Memory (`src/memory/`), Intake & Feedback
 

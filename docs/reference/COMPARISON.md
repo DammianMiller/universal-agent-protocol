@@ -38,8 +38,8 @@ loses.
 
 UAP installs hooks into the harness and mediates its tool calls; it does not
 replace the model, the UI, or the session runtime. It currently supports
-[9 harnesses](PLATFORMS.md), Claude Code, Factory, Cursor, VSCode, OpenCode,
-Codex, ForgeCode, Oh-My-Pi, Hermes.
+[10 harnesses](PLATFORMS.md), Claude Code, Factory, Cursor, VSCode, OpenCode,
+Codex, ForgeCode, Oh-My-Pi, Hermes, Pi.
 
 | Harness | Layer | Memory | Extensibility | Verification gate | Multi-agent | Models | License |
 |---|---|---|---|---|---|---|---|
@@ -93,7 +93,7 @@ UAP is not the thing to install first.
 | **Context7** | MCP server | None, doc injection, not memory | Server-side curation | MCP | None published | OSS + freemium |
 | **LLMLingua line** | Library | None, prompt compression | N/A | pip | 20× compression (EMNLP'23) | MIT; stable, low momentum |
 | **LangMem / LlamaIndex memory** | Framework modules | Semantic/episodic/procedural | Configurable extractors | SDK | None public | OSS |
-| **UAP memory** | Built into the discipline layer | **4 tiers**: working (SQLite FTS5) → session → semantic (Qdrant, 768-dim) → knowledge graph | Score-gated writes + consolidation + promotion; dedup by hash + embedding similarity | CLI + hook injection into 9 harnesses | Not independently benchmarked on LoCoMo/LongMemEval | MIT |
+| **UAP memory** | Built into the discipline layer | **4 tiers**: working (SQLite FTS5) → session → semantic (Qdrant, 768-dim) → knowledge graph | Score-gated writes + consolidation + promotion; dedup by hash + embedding similarity | CLI + hook injection into 10 harnesses | Not independently benchmarked on LoCoMo/LongMemEval | MIT |
 
 ### Where the specialists win
 
@@ -112,7 +112,7 @@ its distinguishing feature is the feedback loop, lessons graduate from
 session notes to long-term memory only through a quality write-gate, and
 patterns that stop paying off fade (pattern reinforcement). It is also the
 only option in the table that arrives pre-wired into the agent's session
-lifecycle (injected at session start, recorded per turn) across nine harnesses
+lifecycle (injected at session start, recorded per turn) across ten harnesses
 with zero application code. Context7-style doc injection and LLMLingua-style
 compression have their UAP analogues in the MCP Router (tool hiding + FTS5
 BM25 output compression, ~98% smaller big-tool payloads), again, hook-native

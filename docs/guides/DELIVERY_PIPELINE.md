@@ -19,7 +19,7 @@ Here's the whole floor at a glance, then a walk through each station.
 | 7 | **Shipping** | Regresses on merge, breaks CI, skips the version bump, force-pushes over history | Clean PRs, correct versioning, CI-verified merges |
 | 8 | **Feedback** | Makes the same mistake next session, and the one after | The floor gets a little better every run |
 
-Two things run the length of the whole line: **policy gates** (the rules are *executable hooks that block*, not prose an agent can ignore) and the **MCP Router** (keeps the context window lean so the agent can think). And all of it works across [9 agent harnesses](../reference/PLATFORMS.md), same line, whichever floor you're standing on.
+Two things run the length of the whole line: **policy gates** (the rules are *executable hooks that block*, not prose an agent can ignore) and the **MCP Router** (keeps the context window lean so the agent can think). And all of it works across [10 agent harnesses](../reference/PLATFORMS.md), same line, whichever floor you're standing on.
 
 ---
 

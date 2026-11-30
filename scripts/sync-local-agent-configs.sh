@@ -12,7 +12,8 @@
 #            id, family vision dynamic on the basalt arm / none on the squid
 #            arm) is listed in every agent surface that can reach it:
 #            opencode (own provider + own profile), droid pickers (family
-#            listing), claude-local-inkling2. NOT codex: codex speaks the
+#            listing), claude-local-inkling2, pi (own provider in
+#            ~/.pi/agent/models.json). NOT codex: codex speaks the
 #            Responses API only and neither arm serves /v1/responses (and the
 #            proxy has no /v1/responses adapter yet).
 #   Profile: config/model-profiles/inkling2.json (per-session window 262144)
@@ -840,7 +841,7 @@ except Exception:
 fi
 
 # ===========================================================================
-say "1/6  Proxy env — use both rails"
+say "1/7  Proxy env — use both rails"
 [ -f "$PROXY_ENV" ] || die "missing $PROXY_ENV — the whole point of this script is the concurrency change; refusing to continue and report success"
 backup "$PROXY_ENV"
 set_kv() { # <key> <value>
@@ -883,7 +884,7 @@ set_kv PROXY_SESSION_ADMISSION_LIMIT "4"
 set_kv PROXY_CONTEXT_WINDOW "$CTX_SESSION"
 
 # ===========================================================================
-say "2/6  opencode (global)"
+say "2/7  opencode (global)"
 backup "$OC_GLOBAL"
 if [ "$DRY_RUN" != "1" ]; then
   mkdir -p "$(dirname "$OC_GLOBAL")"
@@ -1033,7 +1034,7 @@ else
 fi
 
 # ===========================================================================
-say "3/6  factory / droid"
+say "3/7  factory / droid"
 # Three Droid targets: the legacy config.json, the user settings.json, and the
 # repo-level .factory/settings.json (every Droid instance opened on this
 # checkout reads that one too). All converge under the shared lock.
@@ -1050,7 +1051,7 @@ note "      session cap client-side instead. Keep factory to one local"
 note "      session at a time."
 
 # ===========================================================================
-say "4/6  codex — local profile (cloud default untouched)"
+say "4/7  codex — local profile (cloud default untouched)"
 if [ -f "$CODEX_CFG" ]; then
   backup "$CODEX_CFG"
   if [ "$DRY_RUN" = "1" ]; then
@@ -1133,7 +1134,7 @@ else
 fi
 
 # ===========================================================================
-say "5/6  claude-local wrappers"
+say "5/7  claude-local wrappers"
 # Two wrappers: the qwen default (claude-local) and the inkling2 family
 # (claude-local-inkling2). Both ride the guardrail proxy with their OWN
 # model profile — the profile header is what caps the session, and the
@@ -1199,7 +1200,124 @@ write_claude_local "$CLAUDE_LOCAL" "$MODEL_ALIAS" "$PROFILE_NAME" "$CTX_SESSION"
 write_claude_local "$CLAUDE_LOCAL-inkling2" "$DROID_LOCAL_INKLING2_PIN" "inkling2" "$INK_CTX" "$INK_OUT" "Inkling 2 Mini"
 
 # ===========================================================================
-say "6/6  restart proxy + verify"
+say "6/7  pi coding agent — UAP models list (agent-dir models.json)"
+# Pi (earendil-works/pi-coding-agent) keeps compatible endpoints in
+# <agent-dir>/models.json — GLOBAL, like the Hermes config, so the same
+# opt-in rule applies: this converges the `uap` provider ONLY when the
+# agent dir already exists (pi installed); a machine without pi is noted
+# and skipped, never written blind. Foreign providers are preserved; our
+# entry is rebuilt wholesale each run (idempotent — no change leaves the
+# file byte-identical), so arm swaps and retired ids converge exactly like
+# the Droid pickers. The wire is the guardrail proxy's Anthropic Messages
+# surface (pi posts {baseUrl}/v1/messages on a ROOT baseUrl — verified
+# live 2026-11-30; a /v1 suffix 404s), per-model profile headers cap each
+# session server-side, and the MCP router rides mcp.json the same way.
+# Contract twin: src/cli/pi-models.ts (the `uap hooks install -t pi`
+# builder) — test/cli/pi-models-list.test.ts pins the two against each
+# other; change both together or not at all.
+PI_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+PI_MODELS="$PI_DIR/models.json"
+PI_MCP="$PI_DIR/mcp.json"
+if [ -d "$PI_DIR" ]; then
+  if [ "$DRY_RUN" = "1" ]; then
+    note "DRY: would converge the uap provider in $PI_MODELS + $PI_MCP"
+  else
+    UAP_SYNC_BACKUP="$BACKUP_DIR" UAP_SYNC_REPO_ROOT="$REPO_ROOT" \
+    python3 - "$PI_MODELS" "$PI_MCP" "$PROXY_URL" "$MODEL_ALIAS" "$PROFILE_NAME" \
+              "$CTX_SESSION" "$MAX_OUTPUT" "$PROXY_TOKEN" \
+              "$DROID_LOCAL_27B_PIN" "$DROID_LOCAL_27B_DISPLAY" \
+              "$DROID_LOCAL_GEMMA_PIN" "$DROID_LOCAL_GEMMA_DISPLAY" \
+              "$GEMMA_CTX" "$GEMMA_OUT" "$DROID_LOCAL_INKLING2_PIN" \
+              "$DROID_LOCAL_INKLING2_DISPLAY" "$INK_CTX" "$INK_OUT" <<'PY'
+import json, os, shutil, sys, tempfile
+
+models_path, mcp_path, base, alias, profile, ctx_s, out, token, \
+    pin27, name27, pin_g, name_g, ctx_g, out_g, pin_i, name_i, ctx_i, out_i = sys.argv[1:19]
+ctx_s, out = int(ctx_s), int(out)
+ctx_g, out_g = int(ctx_g), int(out_g)
+ctx_i, out_i = int(ctx_i), int(out_i)
+hdr = "x-uap-model-profile"
+api_key = token if token not in ("", "not-needed") else "sk-no-auth"
+
+# Fail-closed family pins: the registry, not this script, owns the ids —
+# a pin the family no longer advertises is skipped, never guessed.
+reg = os.path.join(os.environ["UAP_SYNC_REPO_ROOT"], "config", "model-registry.json")
+with open(reg) as fh:
+    _reg = json.load(fh)
+def adv(fam):
+    f = (_reg.get("models") or {}).get(fam) or {}
+    return [a for a in (f.get("advertises") or []) if isinstance(a, str)]
+
+models = [
+    {"id": alias, "name": "Qwen3.8 (UAP local)", "reasoning": True,
+     "input": ["text", "image"], "contextWindow": ctx_s, "maxTokens": out,
+     "headers": {hdr: profile}},
+]
+if pin27 in adv("qwen3.8-27b"):
+    models.append({"id": pin27, "name": name27, "reasoning": True,
+                   "input": ["text", "image"], "contextWindow": ctx_s,
+                   "maxTokens": out, "headers": {hdr: profile}})
+if pin_g in adv("gemma-4-31b"):
+    models.append({"id": pin_g, "name": name_g, "reasoning": False,
+                   "input": ["text"], "contextWindow": ctx_g, "maxTokens": out_g})
+if pin_i in adv("inkling2"):
+    models.append({"id": pin_i, "name": name_i, "reasoning": True,
+                   "input": ["text", "image"], "contextWindow": ctx_i,
+                   "maxTokens": out_i, "headers": {hdr: "inkling2"}})
+provider = {"name": "UAP local stack (guardrail proxy)", "baseUrl": base,
+            "api": "anthropic-messages", "apiKey": api_key, "models": models}
+mcp_entry = {"command": "uap", "args": ["mcp-router", "start"], "enabled": True,
+             "description": "UAP hierarchical MCP router (memory, patterns, tasks, experts)"}
+
+def converge(path, section, key, value):
+    # Read-merge-atomic: foreign entries preserved, ours replaced wholesale,
+    # backup ONLY on real change (the session hook fires this constantly).
+    d = {}
+    if os.path.exists(path):
+        try:
+            d = json.load(open(path))
+        except Exception as e:
+            print(f"   {path}: unreadable ({e}) — left untouched")
+            return
+    sec = d.get(section)
+    if not isinstance(sec, dict):
+        sec = {}
+    if json.dumps(sec.get(key), sort_keys=True) == json.dumps(value, sort_keys=True):
+        print(f"   {path}: nothing to change (left byte-identical)")
+        return
+    if os.path.exists(path) and os.environ.get("UAP_SYNC_BACKUP"):
+        bdir = os.environ["UAP_SYNC_BACKUP"]
+        os.makedirs(bdir, exist_ok=True)
+        home = os.path.expanduser("~")
+        rel = os.path.relpath(path, home) if path.startswith(home + os.sep) else path.lstrip("/")
+        shutil.copy2(path, os.path.join(bdir, rel.replace(os.sep, "_")))
+    sec[key] = value
+    d[section] = sec
+    text = json.dumps(d, indent=2) + "\n"
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".uap-pi-")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    print(f"   {path}: uap {key} converged")
+
+converge(models_path, "providers", "uap", provider)
+converge(mcp_path, "mcpServers", "uap", mcp_entry)
+print(f"   pi: {len(models)} model(s) listed (alias {alias}); verify with: pi --list-models")
+PY
+  fi
+else
+  note "absent: $PI_DIR (pi not installed — skipped)"
+fi
+
+# ===========================================================================
+say "7/7  restart proxy + verify"
 # SKIP_SERVICE_OPS=1 keeps the sandbox test from restarting the real proxy:
 # systemctl --user is per-USER, not per-$HOME, so a fake HOME does NOT isolate it.
 if [ "${SKIP_SERVICE_OPS:-0}" = "1" ]; then

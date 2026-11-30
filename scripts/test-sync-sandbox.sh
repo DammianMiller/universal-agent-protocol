@@ -235,6 +235,28 @@ model = "qwen38-gsq-rco-27b"
 model_provider = "uap-local"
 EOF
 
+# The pi coding agent's agent dir: a foreign provider that must survive, and a
+# STALE uap provider (retired-arm era, wrong caps) that must converge onto the
+# live alias + family listings — the same drift class the droid files stage.
+mkdir -p "$SANDBOX/.pi/agent"
+cat > "$SANDBOX/.pi/agent/models.json" <<'EOF'
+{
+  "providers": {
+    "openai": { "baseUrl": "https://api.openai.com/v1", "api": "openai-completions" },
+    "uap": {
+      "name": "UAP local stack (stale era)",
+      "baseUrl": "http://127.0.0.1:4000",
+      "api": "anthropic-messages",
+      "apiKey": "sk-no-auth",
+      "models": [
+        { "id": "qwen3.8-flash-next-unsloth-ud-iq4_xs-v31", "name": "stale arm",
+          "contextWindow": 8192, "maxTokens": 4096 }
+      ]
+    }
+  }
+}
+EOF
+
 echo "sandbox: $SANDBOX"
 echo "=========================== RUN ==========================="
 # SKIP_SERVICE_OPS: systemctl --user is per-USER, not per-$HOME, so a fake HOME
@@ -971,6 +993,27 @@ else
   ok "missing proxy env: fails loudly instead of reporting success"
 fi
 rm -rf "$S2"
+
+# 9. pi coding agent — the UAP models list in the agent dir
+python3 - "$SANDBOX/.pi/agent/models.json" "$SANDBOX/.pi/agent/mcp.json" "$ALIAS" "$CTX" <<'PY' && ok "pi: models.json converged (foreign preserved, alias first, families alongside)" || bad "pi: models.json assertions failed"
+import json, sys
+models, mcp, alias, ctx = sys.argv[1:5]
+ctx = int(ctx)
+d = json.load(open(models))
+assert "openai" in d["providers"], "foreign pi provider dropped"
+uap = d["providers"]["uap"]
+assert uap["baseUrl"] == "http://127.0.0.1:4000", uap["baseUrl"]   # ROOT base: pi appends /v1/messages
+assert uap["api"] == "anthropic-messages"
+ids = [m["id"] for m in uap["models"]]
+assert ids[0] == alias, f"canonical alias entry is not first: {ids}"
+first = uap["models"][0]
+assert first["contextWindow"] == ctx, (first["contextWindow"], ctx)
+assert first["headers"] == {"x-uap-model-profile": "qwen38"}, first["headers"]
+assert len(ids) >= 2, f"family listings missing from the pi picker: {ids}"
+assert not any("unsloth-ud-iq4_xs" in i for i in ids), "stale retired arm survived the pi convergence"
+m = json.load(open(mcp))
+assert m["mcpServers"]["uap"]["args"] == ["mcp-router", "start"], m["mcpServers"].get("uap")
+PY
 
 echo
 [ "$fail" = "0" ] && echo "ALL ASSERTIONS PASSED" || { echo "SOME ASSERTIONS FAILED"; exit 1; }
