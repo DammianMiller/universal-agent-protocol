@@ -5,6 +5,8 @@ import { homedir } from 'os';
 import { fileURLToPath } from 'url';
 import yaml from 'js-yaml';
 
+import { installPiMcpRouter, installPiModelsList, piAgentDir, readPiUapStatus, resolvePiUapSource } from './pi-models.js';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
@@ -17,7 +19,8 @@ export type HooksTarget =
   | 'codex'
   | 'forgecode'
   | 'omp'
-  | 'hermes';
+  | 'hermes'
+  | 'pi';
 type HooksAction = 'install' | 'status' | 'doctor';
 
 interface HooksOptions {
@@ -36,19 +39,22 @@ export const ALL_TARGETS: HooksTarget[] = [
   'forgecode',
   'omp',
   'hermes',
+  'pi',
 ];
 
 function normalizeTarget(target?: string): HooksTarget | undefined {
   if (!target) return undefined;
   if (target === 'claude-code') return 'claude';
+  if (target === 'pi-coding-agent' || target === 'pi-coding') return 'pi';
   return target as HooksTarget;
 }
 
-// Project-local platforms. Hermes is excluded from the default install loop
-// because its config is GLOBAL (~/.hermes) — installing it requires the
-// explicit `-t hermes` so a project-level `uap hooks install` never silently
-// writes the user's global Hermes config. status/doctor still report all.
-const PROJECT_TARGETS: HooksTarget[] = ALL_TARGETS.filter((t) => t !== 'hermes');
+// Project-local platforms. Hermes and Pi are excluded from the default install
+// loop because their configs are GLOBAL (~/.hermes, ~/.pi/agent) — installing
+// them requires the explicit `-t hermes` / `-t pi` so a project-level
+// `uap hooks install` never silently writes the user's global agent config.
+// status/doctor still report all.
+const PROJECT_TARGETS: HooksTarget[] = ALL_TARGETS.filter((t) => t !== 'hermes' && t !== 'pi');
 
 export async function hooksCommand(action: HooksAction, options: HooksOptions = {}): Promise<void> {
   const cwd = options.projectDir || process.cwd();
@@ -1836,6 +1842,64 @@ async function installHermesHooks(_cwd: string): Promise<void> {
   );
 }
 
+// --- Pi coding agent (pi) ---
+
+/**
+ * Pi coding agent (earendil-works/pi-coding-agent). Pi has no native
+ * lifecycle hook events, so its UAP surface is the MODELS LIST: a `uap`
+ * provider in the agent-dir models.json (GLOBAL, like the Hermes config)
+ * pointing at the guardrail proxy, plus the UAP MCP router in mcp.json.
+ * Policy gating is hard for MCP-routed tools through the router and
+ * advisory for native tools — the same class as codex.
+ */
+async function installPiHooks(_cwd: string): Promise<void> {
+  console.log(chalk.bold('\n  Installing UAP Models List for Pi coding agent\n'));
+
+  const agentDir = piAgentDir();
+  const source = resolvePiUapSource();
+  const models = installPiModelsList(agentDir, source);
+  console.log(chalk.green(`  + ${models.path} (uap provider, ${models.modelCount} models)`));
+  const status = readPiUapStatus(agentDir);
+  for (const id of status.modelIds) {
+    console.log(chalk.dim(`      ${id}`));
+  }
+  for (const skipped of models.skippedFamilies) {
+    console.log(chalk.yellow(`  - family listing skipped (registry does not advertise it): ${skipped}`));
+  }
+
+  const mcp = installPiMcpRouter(agentDir);
+  console.log(chalk.green(`  + ${mcp.path} (mcpServers.uap -> uap mcp-router start)`));
+
+  console.log(chalk.bold.green('\n  Pi models list installed successfully!'));
+  console.log(
+    chalk.dim('\nPi is a GLOBAL config (agent dir), so it is opt-in like Hermes:') +
+      '\n' +
+      chalk.cyan('    uap hooks install -t pi') +
+      '\n' +
+      chalk.dim('  In pi, /model lists the UAP local models (proxy route, per-model') +
+      '\n' +
+      chalk.dim('  profile headers cap each session). Arm swaps converge via') +
+      '\n' +
+      chalk.dim('  scripts/sync-local-agent-configs.sh (section: pi coding agent).')
+  );
+}
+
+async function showPiStatus(_cwd: string): Promise<void> {
+  console.log(chalk.bold('\n  Pi coding agent (models list) Status\n'));
+  const agentDir = piAgentDir();
+  const status = readPiUapStatus(agentDir);
+  const modelsStatus = status.modelsConfigured
+    ? chalk.green(`configured (${status.modelIds.length} models @ ${status.baseUrl})`)
+    : chalk.red('missing');
+  console.log(`  ${modelsStatus}  ${join(agentDir, 'models.json')}`);
+  for (const id of status.modelIds) {
+    console.log(chalk.dim(`      ${id}`));
+  }
+  const mcpStatus = status.mcpConfigured ? chalk.green('configured') : chalk.red('missing');
+  console.log(`  ${mcpStatus}  ${join(agentDir, 'mcp.json')} (mcpServers.uap)`);
+  console.log('');
+}
+
 async function installHooksForTarget(cwd: string, target: HooksTarget): Promise<void> {
   switch (target) {
     case 'claude':
@@ -1856,6 +1920,8 @@ async function installHooksForTarget(cwd: string, target: HooksTarget): Promise<
       return installOmpHooks(cwd);
     case 'hermes':
       return installHermesHooks(cwd);
+    case 'pi':
+      return installPiHooks(cwd);
   }
 }
 
@@ -2062,6 +2128,8 @@ async function showHooksStatusForTarget(cwd: string, target: HooksTarget): Promi
       return showOmpStatus(cwd);
     case 'hermes':
       return showHermesStatus(cwd);
+    case 'pi':
+      return showPiStatus(cwd);
   }
 }
 
@@ -2153,6 +2221,26 @@ export function auditPlatform(cwd: string, target: HooksTarget): DoctorRow {
         scriptPresent: existsSync(join(home, 'agent-hooks', 'uap-policy-gate-hermes.sh')),
         wired,
         note: 'pre_tool_call in ~/.hermes/config.yaml (global)',
+      };
+    }
+    case 'pi': {
+      const home = piAgentDir();
+      // Pi's UAP surface is global and opt-in (models list + MCP router).
+      // Not configured on this machine is optional, not a gap — the hermes
+      // rule: pi is installed only where the operator opted in with -t pi.
+      if (!existsSync(home)) {
+        return {
+          platform: target, tier: 'advisory',
+          scriptPresent: false, wired: false,
+          note: 'not configured (opt-in: uap hooks install -t pi)',
+        };
+      }
+      const status = readPiUapStatus(home);
+      return {
+        platform: target, tier: 'mcp',
+        scriptPresent: status.modelsConfigured,
+        wired: status.mcpConfigured,
+        note: `UAP models list + MCP router in ${home} (global; no native pre-tool event)`,
       };
     }
     case 'codex':

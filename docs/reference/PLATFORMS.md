@@ -9,7 +9,7 @@
 > in one tool.
 
 You shouldn't have to rebuild the factory just because you switched agents. UAP
-integrates with 9 agent harnesses so the same enforcement layer follows you
+integrates with 10 agent harnesses so the same enforcement layer follows you
 across all of them. The canonical list is `ALL_TARGETS` in `src/cli/hooks.ts`.
 Every platform receives the UAP enforcement layer: lifecycle hooks, the
 DB-driven policy gate, and (where supported) the hierarchical MCP router.
@@ -32,10 +32,19 @@ hands-off; the CLI stays the operator surface for direct work.
 | `forgecode` | ForgeCode | `.forge/forgecode.plugin.sh` + `.forge/hooks/` | ZSH plugin |
 | `omp` | Oh-My-Pi | `.uap/omp/settings.json` + `.uap/omp/hooks/{pre,post}/` | omp pre/post hook dirs |
 | `hermes` | Hermes Agent (NousResearch) | `~/.hermes/config.yaml` + `~/.hermes/agent-hooks/` | **Global** YAML config + MCP |
+| `pi` | Pi coding agent | `~/.pi/agent/models.json` + `~/.pi/agent/mcp.json` | **Global** models list (guardrail proxy) + MCP |
 
 > **Hermes is global.** Its config lives under `~/.hermes` (or `$HERMES_HOME`),
 > so it is excluded from the default project install loop (`PROJECT_TARGETS`).
 > Installing it requires an explicit `-t hermes`. `status`/`doctor` still report it.
+>
+> **Pi is global too.** Its UAP surface is the models list — a `uap` provider in
+> `~/.pi/agent/models.json` (configurable via `$PI_CODING_AGENT_DIR`) pointing at
+> the guardrail proxy, with per-model profile headers capping each session — plus
+> the MCP router in `~/.pi/agent/mcp.json`. Installing it requires an explicit
+> `-t pi`. Pi has no native lifecycle hook events, so its policy gating is
+> MCP-routed (the codex class); `/model` lists the UAP local models and `/mcp`
+> manages the router inside a session.
 
 ## Support matrix
 
@@ -50,6 +59,7 @@ hands-off; the CLI stays the operator surface for direct work.
 | ForgeCode | ZSH plugin | Yes (scripts) | Via gate script | — |
 | Oh-My-Pi | pre/post dirs | Yes | Yes (`uap-policy-gate.sh`) | — |
 | Hermes | `pre_tool_call` / `on_session_start` | `pre_tool_call` matcher | Hard via `uap-policy-gate-hermes.sh` (emits block JSON) | Yes (`mcp_servers.uap`) |
+| Pi | — (no native lifecycle events) | — | Hard for MCP-routed tools; advisory for native edit/bash | Yes (`~/.pi/agent/mcp.json`) |
 
 > **Gating notes.** Codex CLI has no native pre-tool-use hook event, so policy
 > gating is **hard** only for tools routed through the UAP MCP server
@@ -58,6 +68,10 @@ hands-off; the CLI stays the operator surface for direct work.
 > fail-open by design, but the UAP gate always emits a decision JSON so real
 > blocks are enforced; Hermes prompts once to approve each hook command
 > (`~/.hermes/shell-hooks-allowlist.json`) unless `hooks_auto_accept: true`.
+> Pi is in the Codex class: no native pre-tool event (its extension seam is a
+> separate round), so `uap hooks doctor` reports Pi as MCP-gated too, and its
+> distinguishing UAP surface is the models list — the `uap` provider routes
+> every session through the guardrail proxy with per-model profile headers.
 
 > **OpenCode seam notes.** OpenCode never runs the shared `.sh` lifecycle
 > scripts, the plugin (`uap-session-hooks.ts`) IS the seam, so two steering
@@ -94,9 +108,10 @@ platform's lifecycle events:
 ## Install & verify
 
 ```bash
-uap hooks install              # install for all PROJECT_TARGETS (excludes hermes)
+uap hooks install              # install for all PROJECT_TARGETS (excludes hermes and pi)
 uap hooks install -t claude    # install for a single platform
 uap hooks install -t hermes    # required to install the global Hermes config
+uap hooks install -t pi        # required to install the global Pi models list + MCP
 uap hooks status               # per-platform script + settings status (all targets)
 uap hooks doctor               # health check across all targets
 ```

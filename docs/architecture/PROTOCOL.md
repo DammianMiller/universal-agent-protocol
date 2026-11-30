@@ -57,6 +57,7 @@ UAP, in return, guarantees:
 | OpenCode | plugin | `tool.execute.before` |
 | Codex | AGENTS.md / MCP | gating via UAP MCP `execute_tool` |
 | Hermes | — | `pre_tool_call` |
+| Pi | AGENTS.md context (native) + models.json | gating via UAP MCP `execute_tool` |
 
 Hook scripts are generated and installed by `uap hooks install`
 (`src/cli/hooks.ts`) from `templates/hooks/`. Verify coverage with

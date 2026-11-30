@@ -1129,7 +1129,7 @@ uap mcp-router stats --json
 ## `hooks`
 
 Manage session hooks for Claude Code, Factory.AI, Cursor, VSCode, OpenCode,
-Codex, ForgeCode, Oh-My-Pi, and Hermes.
+Codex, ForgeCode, Oh-My-Pi, Hermes, and Pi.
 
 | Subcommand | Key flags | Purpose |
 |------------|-----------|---------|

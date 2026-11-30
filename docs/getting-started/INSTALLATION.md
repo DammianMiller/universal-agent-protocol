@@ -154,8 +154,8 @@ to overwrite existing configuration.
 
 ## Installing harness hooks
 
-UAP works with nine AI coding harnesses: **Claude Code, Factory, Cursor, VSCode,
-OpenCode, Codex, ForgeCode, Oh-My-Pi, and Hermes**. `uap setup` installs hooks
+UAP works with ten AI coding harnesses: **Claude Code, Factory, Cursor, VSCode,
+OpenCode, Codex, ForgeCode, Oh-My-Pi, Hermes, and Pi**. `uap setup` installs hooks
 for the platforms it finds in your project automatically, but you can install or
 re-install them by hand any time.
 
@@ -172,6 +172,7 @@ alias). Valid targets are `claude`, `factory`, `cursor`, `vscode`, `opencode`,
 ```bash
 uap hooks install -t claude
 uap hooks install -t hermes   # Hermes is global, so it is opt-in
+uap hooks install -t pi       # Pi is global too (models list + MCP), opt-in
 ```
 
 Check installation status and audit policy-gate coverage:
