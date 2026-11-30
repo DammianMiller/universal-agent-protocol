@@ -211,7 +211,14 @@ const plugin: Plugin.Plugin = {
             const ch = await $`git diff --name-only HEAD`.quiet().nothrow()
             const un = await $`git ls-files --others --exclude-standard`.quiet().nothrow()
             const changed = ch.stdout.toString() + un.stdout.toString()
-            if (!/\.(ts|tsx|js|jsx|mjs|cjs)$/m.test(changed)) return
+            // Same extension set as the completion/periodic gates below. The
+            // narrow ts/js-only set structurally blinded the idle gate on
+            // rendered-artifact projects (benchmark arms whose entire
+            // deliverable is index.html): a session that stopped with a
+            // broken or never-verified web artifact got NO runtime gate and
+            // NO auto-continue. verify --runtime-only renders entry pages,
+            // so html/css are first-class gate inputs, not noise.
+            if (!/\.(ts|tsx|js|jsx|mjs|cjs|html|css|py|go|rs|vue|svelte)$/m.test(changed)) return
             // Portable timeout: hoisted above (shared resolver `tmo`).
             // NOT --strict: strict turns "no runnable artifact" (a nothing-to-run
             // project) into a hard RC-1 failure and would false-alarm on every
