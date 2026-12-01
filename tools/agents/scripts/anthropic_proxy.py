@@ -3903,6 +3903,58 @@ def _resolve_profile_name(headers: dict, body: dict) -> str | None:
     return str(candidate).strip()
 
 
+# Default per-model profiles for clients that cannot send the profile header.
+# Factory/Droid custom models have no header/body seam (the qwen38 profile
+# doctrine: "factory/droid custom models cannot" send it), so an un-headered
+# request to a known local arm ran RAW client sampling — Factory's default
+# temperature 1.0 looped gemma4 on long agentic outputs and the harness's own
+# loop detector stopped those sessions (operator report 2026-12-01: "The
+# model repeatedly generated the same output"). The mapping is data-driven
+# (config/model-profiles/_model-defaults.json); an explicit client profile
+# always wins, and PROXY_MODEL_DEFAULT_PROFILE=off disables the fallback.
+PROXY_MODEL_DEFAULT_PROFILE = os.environ.get(
+    "PROXY_MODEL_DEFAULT_PROFILE", "on"
+).lower() not in {"off", "0", "false", "no"}
+MODEL_DEFAULTS_PATH = PROFILE_DIR / "_model-defaults.json"
+MODEL_DEFAULTS_CACHE: list[tuple[str, str]] | None | bool = False
+
+
+def _default_profile_for_model(model: str) -> str | None:
+    """Resolve the default profile name for an un-headered local request.
+
+    Returns the first contains-matching profile from _model-defaults.json
+    (lowercased substring against the requested model id), or None when the
+    fallback is disabled, the map is unreadable, or nothing matches. The map
+    loads once and is cached; a load failure disables the fallback for the
+    process lifetime (fail open to the pre-fallback behavior, never to a
+    wrong profile)."""
+    global MODEL_DEFAULTS_CACHE
+    if not PROXY_MODEL_DEFAULT_PROFILE or not model:
+        return None
+    if MODEL_DEFAULTS_CACHE is False:
+        try:
+            data = json.loads(MODEL_DEFAULTS_PATH.read_text(encoding="utf-8"))
+            MODEL_DEFAULTS_CACHE = [
+                (str(m.get("contains", "")).lower(), str(m.get("profile", "")))
+                for m in data.get("matches", [])
+                if m.get("contains") and m.get("profile")
+            ]
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning(
+                "Model-defaults map unreadable (%s): %s — default-profile fallback disabled",
+                MODEL_DEFAULTS_PATH.name,
+                exc,
+            )
+            MODEL_DEFAULTS_CACHE = None
+    if not MODEL_DEFAULTS_CACHE:
+        return None
+    lowered = model.strip().lower()
+    for needle, profile_name in MODEL_DEFAULTS_CACHE:
+        if needle in lowered:
+            return profile_name
+    return None
+
+
 def _apply_profile_overrides(
     body: dict, profile: dict
 ) -> tuple[dict, str | None, str | None]:
@@ -17552,6 +17604,12 @@ async def count_tokens(request: Request):
     # request stub, and a missing header map must degrade to "no profile",
     # never raise.
     _prof = _resolve_profile_name(getattr(request, "headers", {}) or {}, body)
+    if not _prof:
+        # Same default-profile fallback as /v1/messages: a client that cannot
+        # send the header (Factory/Droid) must get its profile window here
+        # too, or this endpoint reports the raw pool while the pruner caps at
+        # the profile window — the exact drift this scaling exists to prevent.
+        _prof = _default_profile_for_model(body.get("model", ""))
     if _prof:
         _cfg = _load_profile_config(_prof)
         if _cfg and _cfg.get("context_window"):
@@ -17767,6 +17825,15 @@ async def messages(request: Request):
     profile_prompt_suffix = None
     profile_grammar = None
     requested_profile = _resolve_profile_name(request.headers, body)
+    if not requested_profile:
+        _default_profile = _default_profile_for_model(body.get("model", ""))
+        if _default_profile:
+            logger.info(
+                "PROFILE: default-for-model model=%s -> %s",
+                body.get("model"),
+                _default_profile,
+            )
+            requested_profile = _default_profile
     if requested_profile:
         profile_config = _load_profile_config(requested_profile)
         if not profile_config and requested_profile != "generic":
