@@ -1,0 +1,18 @@
+{
+  "_profile": "gemma4",
+  "_description": "Gemma 4 26B A4B on Basalt 0.6.0 (5090 fleet arm basalt-gemma4, added 2026-12-01). Serves as the DEFAULT profile for clients that cannot send x-uap-model-profile (Factory/Droid custom models): Factory's default sampling (temperature 1.0) looped on long agentic outputs and the harness's own loop detector stopped the sessions ('The model repeatedly generated the same output', operator report 2026-12-01). 0.7/0.95 stays inside gemma's official top_p band while damping the loop mode; verified live 2026-12-01 (greedy-determinism probe, 750-char coherent generation, native tool calls).",
+  "model": "Gemma 4 26B A4B NVFP4",
+  "_model_comment": "The alias the live backend advertises at /v1/models. The :4000 proxy maps every requested id onto the backend regardless, and the default-profile matcher keys on the REQUESTED model substring, never on this field.",
+  "temperature": 0.7,
+  "top_p": 0.95,
+  "_sampling_comment": "Gemma's official recipe is temp 1.0 / top_k 64 / top_p 0.95 (generation_config.json) — fine for chat, loop-prone in long agentic tool sessions (the 2026-12-01 operator report; engine log showed same-length regenerations 852x3 with growing prefix reuse). 0.7 damps the loop mode. The proxy forwards temperature/top_p only (no top_k / repetition_penalty field), so top_k stays the engine's 64. No max_tokens override: the client owns its completion budget.",
+  "stop_sequences": [],
+  "tool_call_batching": {
+    "enabled": true,
+    "system_prompt_suffix": "Script tool discipline: the script field takes shell commands only, never file payloads. To test an HTML page, write it to disk first (Execute: cat > page.html <<'HTML' ... HTML with the closing tag alone at column 0), then run the console check against that file. If a Script @input heredoc is ever used, its closing tag must sit alone on its own line at column 0 — unterminated heredocs are rejected as 'Script must not be empty'.",
+    "_comment": "Standing guardrail injected into the system prompt each turn (same vehicle the claude profiles use for batching). Added 2026-12-01 after a live gemma4 session repeated an unterminated @input heredoc 5+ times ('Invalid Script input: input block has no closing tag line' -> 'Script must not be empty'), driving an ERROR-LOOP hard stop; the model kept re-proposing the identical malformed call."
+  },
+  "context_window": 196608,
+  "_context_window_comment": "Per-session cap at 75% of the arm's 262144-cell pool — the same cap-below-pool doctrine as qwen38 (the headroom is the engine's prompt scratch + expert-cache bookkeeping, so a session at the cap cannot crowd the engine out of its own pool). Droid runs one local session at a time, so admission contention is not a factor.",
+  "timeout_ms": 300000
+}

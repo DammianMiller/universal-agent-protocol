@@ -72,6 +72,7 @@ const lazy = {
   self: () => import('../cli/self.js').then((m) => m.selfCommand),
   attention: () => import('../cli/attention.js').then((m) => m.attentionCommand),
   telemetry: () => import('../cli/telemetry.js').then((m) => m.telemetryCommand),
+  ramWindow: () => import('../cli/ram-window.js').then((m) => m.ramWindowCommand),
 };
 
 // Type alias for hooks target (used in action handlers). Mirrors ALL_TARGETS
@@ -672,6 +673,42 @@ program
     const cmd = await lazy.telemetry();
     await cmd(subcommand, options, paths ?? []);
   });
+
+// RAM-window broker — serialize big-RAM fleet operations (teacher smokes,
+// pack builds) against live MemAvailable after the 2026-12-01 OOM pair.
+// See src/cli/ram-window.ts: claim fails CLOSED, FN parking is
+// operator-confirmed per event, release restores the parked posture.
+program
+  .command('ramwindow')
+  .description('RAM-window broker: lock big-RAM fleet ops against live MemAvailable')
+  .addCommand(
+    new Command('claim')
+      .description('Claim a RAM window (refuses with the exact GB gap when short)')
+      .option('--need-gb <gib>', 'Host RAM the operation needs, GiB')
+      .option('--unit <unit>', 'Registered teacher unit — uses its measured need (uap-infernix-27b-server.service, uap-deepseek41-server.service)')
+      .option('--label <label>', 'What is running in this window (for status/audit)')
+      .option('--margin-gb <gib>', 'Safety margin above need (default 25, .uap.json ramWindow.marginGiB overrides)')
+      .option('--confirm-fn-park', 'Operator-approved: park the FN arm (resident-experts off, parallel 2) for this window')
+      .option('--json', 'Emit machine-readable JSON')
+      .action(async (options) => {
+        (await lazy.ramWindow())('claim', options);
+      }),
+  )
+  .addCommand(
+    new Command('release')
+      .description('Release the window; restores a parked FN arm (hard restart)')
+      .action(async () => {
+        (await lazy.ramWindow())('release');
+      }),
+  )
+  .addCommand(
+    new Command('status')
+      .description('Window holder, live headroom, FN posture')
+      .option('--json', 'Emit machine-readable JSON')
+      .action(async (options) => {
+        (await lazy.ramWindow())('status', options);
+      }),
+  );
 
 // Model placement registry (spec: docs/specs/operator-model-placement.md) —
 // `models` (plural) is placement: where a model lives and what it costs.
