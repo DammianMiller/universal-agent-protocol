@@ -307,6 +307,37 @@ function parseNamedImports(src: string): Map<string, string> {
 }
 
 /**
+ * Lexical-ambiguity guard: the scan only reports PROVABLY undefined keys,
+ * and a name that has more than one binding in the reading file — or that
+ * is used as a function parameter anywhere in it — is shadowed, so a
+ * `name.key` read can no longer be provably attributed to the table.
+ *
+ * This trades recall for the precision the scanner promises. The
+ * 2026-12-01 escalation that froze all agent edits was four such false
+ * positives: `base.push`/`base.map` on an ARRAY shadowing a `const base =
+ * {...}` summary table (benchmarks/paired/report.ts), `config.maxTokens`
+ * on the `chatCompletion` PARAMETER shadowing a `const config` table
+ * (benchmarks/token-throughput.ts), and `output.trim` on a shadowing
+ * binding (bin/llama-server-optimize.ts) — none were genuine defects.
+ */
+function isNameAmbiguousInFile(surface: string, name: string): boolean {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Two or more const/let/var/function bindings of the same name: the
+  // extractor's file-wide match can no longer prove which one a read hits.
+  const declRe = new RegExp(`(?:^|[^\\w$])(?:const|let|var|function)\\s+${escaped}\\b`, 'g');
+  let declCount = 0;
+  while (declRe.exec(surface) !== null) {
+    declCount++;
+    if (declCount > 1) return true;
+  }
+  // Parameter position: a (...) span containing the name directly before
+  // an arrow or a function body brace. Over-matching (an `if (name) {`
+  // also matches) is safe: it only skips, never fabricates, a finding.
+  const paramRe = new RegExp(`\\([^()]*\\b${escaped}\\b[^()]*\\)\\s*(?::\\s*[^=;{}]*?)?(?:=>|\\{)`, 'g');
+  return paramRe.test(surface);
+}
+
+/**
  * Deterministic static anti-hollowness scan over project source files.
  * High precision: reports only provably undefined keys on unmutated constant
  * object tables and explicitly stubbed exports.
@@ -366,6 +397,10 @@ export function scanStaticHollowness(projectRoot: string): StaticHollownessFindi
     }
 
     for (const [varName, def] of inScope) {
+      // Shadowed name in this file: a `name.key` read is not provably a
+      // read of THIS table, so any finding would be a guess (see the
+      // isNameAmbiguousInFile contract).
+      if (isNameAmbiguousInFile(f.surface, varName)) continue;
       const escaped = varName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const accessRe = new RegExp(`(?<![.\\w$])${escaped}\\.([A-Za-z_$][\\w$]*)\\b`, 'g');
       let m: RegExpExecArray | null;

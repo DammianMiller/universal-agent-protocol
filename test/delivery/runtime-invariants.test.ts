@@ -74,6 +74,48 @@ describe('runtime-invariants anti-hollowness gate (Option B3)', () => {
     expect(findings).toEqual([]);
   });
 
+  it('does not flag a table name shadowed by a second binding (base.push on an array)', () => {
+    // The 2026-12-01 gate freeze: report.ts's `const base = {...}` summary
+    // table vs a `const base = []` accumulator in another function. The
+    // read `base.push` hits the ARRAY, not the table — not provable, so
+    // the scan must skip instead of guessing.
+    writeFileSync(
+      join(root, 'src', 'paired-report.ts'),
+      [
+        'const base = { minSuccess: 1, maxSuccess: 2, pairedCells: 3 };',
+        'export function tally() { return base.minSuccess; }',
+        'export function collect() {',
+        '  const base: number[] = [];',
+        '  base.push(1);',
+        '  return base;',
+        '}',
+      ].join('\n'),
+      'utf-8'
+    );
+
+    const findings = scanStaticHollowness(root);
+    expect(findings).toEqual([]);
+  });
+
+  it('does not flag a function parameter shadowing a const table (config.maxTokens)', () => {
+    // The other 2026-12-01 false positive: `chatCompletion(config, ...)`
+    // reads the PARAMETER, not the `const config` table in main().
+    writeFileSync(
+      join(root, 'src', 'throughput.ts'),
+      [
+        'interface Cfg { endpoint: string; maxTokens?: number }',
+        'const config = { endpoint: "http://localhost:8080/v1", measurementRuns: 5 };',
+        'export function chat(config: Cfg) {',
+        '  return config.maxTokens;',
+        '}',
+      ].join('\n'),
+      'utf-8'
+    );
+
+    const findings = scanStaticHollowness(root);
+    expect(findings).toEqual([]);
+  });
+
   it('detects stubbed exported handlers throwing TODO/not implemented', () => {
     writeFileSync(
       join(root, 'src', 'worker.ts'),
