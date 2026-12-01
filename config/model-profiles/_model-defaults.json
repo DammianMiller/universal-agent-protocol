@@ -1,6 +1,7 @@
 {
   "_comment": "Default model profile for requests that arrive WITHOUT x-uap-model-profile (clients that cannot send headers or body params, e.g. Factory/Droid custom models). First contains-match on the lowercased REQUESTED model id wins. An explicit client profile always takes precedence, a named-but-missing profile still falls back to generic as before, and PROXY_MODEL_DEFAULT_PROFILE=off disables the fallback entirely. Underscore prefix keeps the file out of the profile namespace (profiles are <name>.json resolved by client-supplied names).",
   "matches": [
+    { "contains": "qwen3.8", "profile": "qwen38" },
     { "contains": "gemma 4", "profile": "gemma4" },
     { "contains": "gemma-4", "profile": "gemma4" }
   ]
