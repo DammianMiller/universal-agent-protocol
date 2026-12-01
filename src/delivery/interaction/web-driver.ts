@@ -219,6 +219,14 @@ export class WebInteractionDriver implements InteractionDriver {
         // page-level dispatch IS a faithful zoom input. Keyboard zoom was
         // measured to produce no view change against wheel-listening controls
         // (2026-11-29, three.js artifact), which is why this verb exists.
+        //
+        // NOTE the script is a function EXPRESSION, not an invoked IIFE: the
+        // CloakBrowser evaluate wrapper compiles string scripts as
+        // `new Function('return (' + script + ')()')` — it appends its own
+        // invocation — so a trailing `()` here would double-call the arrow
+        // (`undefined()` → TypeError: not a function). Every other call site
+        // (read/inject/click/reset) passes `(function(){...})` for exactly this
+        // reason; keep this one in the same shape.
         const dx = Number.isFinite(step.deltaX) ? (step.deltaX as number) : 0;
         const dy = Number.isFinite(step.deltaY) ? step.deltaY : 0;
         await b.evaluate(`(() => {
@@ -228,7 +236,7 @@ export class WebInteractionDriver implements InteractionDriver {
             clientX: ${this.pointer.x}, clientY: ${this.pointer.y},
             bubbles: true, cancelable: true
           }));
-        })()`);
+        })`);
         return;
       }
       case 'eval':
