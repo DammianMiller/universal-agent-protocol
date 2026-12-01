@@ -74,6 +74,11 @@ describe('gemma4 default profile', () => {
     expect(profile.context_window).toBeGreaterThan(131072);
     // no max_tokens override: the client owns its completion budget
     expect(profile).not.toHaveProperty('max_tokens');
+    // the Script-heredoc guardrail (2026-12-01 live ERROR-LOOP: the model
+    // repeated an unterminated @input heredoc 5+ times) rides the same
+    // system_prompt_suffix vehicle the claude profiles use for batching
+    expect(profile.tool_call_batching?.enabled).toBe(true);
+    expect(profile.tool_call_batching?.system_prompt_suffix).toContain('column 0');
   });
 
   it('is reachable from the model-defaults map and every mapped profile exists', () => {
