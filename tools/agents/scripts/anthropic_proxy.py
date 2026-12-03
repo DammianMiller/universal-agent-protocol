@@ -11561,7 +11561,24 @@ def build_openai_request(
     if "top_p" in anthropic_body:
         openai_body["top_p"] = anthropic_body["top_p"]
     if "stop_sequences" in anthropic_body:
-        openai_body["stop"] = anthropic_body["stop_sequences"]
+        if has_tools:
+            # Constrained tool decoding and custom stops are mutually exclusive on
+            # some engines. The strata serve layer hard-fails the turn with a 400
+            # ("constrained tools require model EOS and cannot use custom stops",
+            # param=stop) whenever a tools request carries ANY stop — including the
+            # qwen38 model profile's template-specific <|im_end|>, which clients like
+            # Factory BYOK can't suppress. Tool turns end via EOS/tool_calls anyway
+            # (the inkling2 profile's own measurement: "engines own their EOS
+            # handling"), so the stop carries no value on exactly the turns that
+            # would otherwise 400. Live repro 2026-12-02 against strata-gsqrco.
+            openai_body.pop("stop", None)
+            logger.info(
+                "TOOL TURN STOP DROP: suppressed %d stop sequence(s) upstream"
+                " (constrained-tools engines reject custom stops)",
+                len(anthropic_body["stop_sequences"]),
+            )
+        else:
+            openai_body["stop"] = anthropic_body["stop_sequences"]
 
     # Force controlled temperature for tool-call turns to reduce garbled output
     # Cycle 15 Option 2: use lower temperature after contamination resets.
