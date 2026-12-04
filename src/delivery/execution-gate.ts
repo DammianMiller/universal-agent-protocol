@@ -26,6 +26,12 @@ import type { GateRung } from './verifier-ladder.js';
 import { sanitizedEnv } from './sanitized-env.js';
 import { loadPlaywrightDriver } from './playwright-driver.js';
 import {
+  CDN_MIRROR_PREFIX,
+  rewriteExternalDependencies,
+  serveMirrorRequest,
+  specMandatesCdn,
+} from './cdn-mirror.js';
+import {
   invalidateCapabilityCurrent,
   sanitizeProfile,
   unmeasured,
@@ -670,7 +676,26 @@ const MIME: Record<string, string> = {
   '.wasm': 'application/wasm',
 };
 
-export function startStaticServer(dir: string, entry = 'index.html'): Promise<{ url: string; close: () => void }> {
+export interface StaticServerOptions {
+  /**
+   * The ORIGINAL task specification text. When it explicitly mandates an
+   * external dependency source (a pinned CDN host / importmap), the server
+   * serves those pinned URLs from a same-origin local mirror so the
+   * no-network validation browser can still render a spec-compliant artifact
+   * (see cdn-mirror.ts). Unmandated external requests keep failing exactly
+   * as before — the vendor-locally feedback path is untouched.
+   */
+  specText?: string;
+}
+
+export function startStaticServer(
+  dir: string,
+  entry = 'index.html',
+  opts: StaticServerOptions = {}
+): Promise<{ url: string; close: () => void }> {
+  // Mirror activates ONLY on an explicit spec mandate — never silently for
+  // any CDN reference a build happens to contain.
+  const mirrorActive = specMandatesCdn(opts.specText);
   // realpath the root so the symlink guard below compares like-for-like.
   let rootReal: string;
   try {
@@ -696,6 +721,29 @@ export function startStaticServer(dir: string, entry = 'index.html'): Promise<{ 
           if (urlPath === '/favicon.ico') {
             response.statusCode = 204;
             response.end();
+            return;
+          }
+          // Spec-mandated CDN mirror route: fetch-once + disk-cache, same origin.
+          if (mirrorActive && urlPath.startsWith(CDN_MIRROR_PREFIX + '/')) {
+            serveMirrorRequest(urlPath.slice(CDN_MIRROR_PREFIX.length + 1))
+              .then((mr) => {
+                if (!mr) {
+                  response.statusCode = 502;
+                  response.end('mirror miss');
+                  return;
+                }
+                response.setHeader('Content-Type', mr.contentType);
+                response.statusCode = mr.status;
+                response.end(mr.body);
+              })
+              .catch(() => {
+                try {
+                  response.statusCode = 502;
+                  response.end('mirror error');
+                } catch {
+                  /* response already sent */
+                }
+              });
             return;
           }
           const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
@@ -747,7 +795,18 @@ export function startStaticServer(dir: string, entry = 'index.html'): Promise<{ 
             response.end('forbidden');
             return;
           }
-          response.setHeader('Content-Type', MIME[extname(realTarget).toLowerCase()] ?? 'application/octet-stream');
+          const mime = MIME[extname(realTarget).toLowerCase()] ?? 'application/octet-stream';
+          response.setHeader('Content-Type', mime);
+          if (mirrorActive && mime === 'text/html') {
+            // HTML is buffered (not streamed) so spec-mandated CDN URLs can be
+            // remapped to the same-origin mirror. Only the SERVED copy is
+            // rewritten — the artifact on disk stays byte-identical to the
+            // spec, and the browser stays offline.
+            const html = readFileSync(realTarget, 'utf-8');
+            const { html: rewritten } = rewriteExternalDependencies(html, '');
+            response.end(rewritten);
+            return;
+          }
           createReadStream(realTarget).pipe(response);
         } catch {
           // Never let a handler exception hang the request (would stall the gate).

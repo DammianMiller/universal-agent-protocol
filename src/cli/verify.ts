@@ -336,6 +336,12 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
   // (octopus_invaders_v3, 2026-07-25): visual gate `passed: true` on a build
   // whose render loop died three seconds in.
   let interaction: InteractionVerdict | undefined;
+  // The ORIGINAL spec text (the persisted .uap/mission.md ranks first in
+  // resolveAcceptanceSpecAuto). Flows to the gates' static servers: when the
+  // spec explicitly mandates a CDN dependency, the server mirrors those pinned
+  // URLs so the no-network validation browser can verify a compliant artifact
+  // instead of failing it as a blank canvas (cdn-mirror.ts).
+  const verifySpec = opts.acceptanceSpec ?? resolveAcceptanceSpecAuto(dir) ?? undefined;
   // Excluded from --runtime-only for the same reason as the visual gate: that is
   // the Stop hook's CHEAP path, run under a 120s kill, and driving a real
   // browser through a probe suite is not cheap. Without this exclusion, merely
@@ -368,6 +374,7 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
     // artifact survives sustained use, which is where "playable for many levels"
     // is actually decided.
     interaction = await runInteractionGate(dir, {
+      ...(verifySpec ? { specText: verifySpec } : {}),
       ...(fidelity.max
         ? { modes: ['core', 'accelerated', 'soak'] as ProbeMode[], strictCoverage: true }
         : {}),
@@ -396,7 +403,7 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
   const interactionGreen = !interaction || interaction.passed || interaction.skipped;
   const visualSkippedForLadder = visualWanted && hasEntryPages && (!ladderGreen || !interactionGreen);
   if (visualWanted && hasEntryPages && ladderGreen && interactionGreen) {
-    visual = await runVisualGate(dir);
+    visual = await runVisualGate(dir, verifySpec ? { specText: verifySpec } : {});
   }
   // Standard: a no-browser SKIP fails open. Max: fail CLOSED — a project with
   // entry pages that could not be visually observed is NOT verified.
@@ -844,7 +851,17 @@ export function resolveAcceptanceSpecAuto(dir: string): string | null {
       return null;
     }
   };
+  // The mission file is the run's ORIGINAL instruction, persisted by `uap
+  // deliver` at start. It ranks ahead of everything derived: the Phase 0
+  // blueprint is the BUILDER's expansion of that instruction (auto-generated
+  // quality targets beyond the original spec), and when it ranked ahead the
+  // DONE-gate acceptance judge scored the mission against ~38 invented
+  // binding targets — including ones that CONTRADICT the mission's explicit
+  // choices (voxel-pagoda-ds4.1-7, 2026-12-04: blueprint demanded
+  // "zero external asset requests" while the mission mandated an unpkg
+  // importmap) — so the loop could not converge by construction.
   for (const rel of [
+    '.uap/mission.md',
     '.uap/acceptance.md',
     '.uap/requirements.md',
     '.uap/blueprint.md',

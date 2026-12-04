@@ -57,6 +57,13 @@ export interface VisualGateOptions {
   launchTimeoutMs?: number;
   /** Injected browser (tests). Default: the real WebBrowser (cloakbrowser). */
   browserFactory?: () => VisualBrowserDriver;
+  /**
+   * The ORIGINAL task specification. When it explicitly mandates a CDN
+   * dependency source, the gate's static server mirrors those pinned URLs
+   * (cdn-mirror.ts) so the no-network validation browser can render a
+   * spec-compliant artifact instead of failing it as "blank canvas".
+   */
+  specText?: string;
 }
 
 export interface PageVisualReport {
@@ -784,7 +791,7 @@ export async function runVisualGate(
   let browser: VisualBrowserDriver | null = null;
   const pages: PageVisualReport[] = [];
   try {
-    server = await startStaticServer(projectRoot);
+    server = await startStaticServer(projectRoot, 'index.html', options.specText ? { specText: options.specText } : {});
 
     for (const file of files) {
       browser = null;

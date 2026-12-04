@@ -149,6 +149,11 @@ async function runGate(
       projectRoot,
       entry: manifest.entry,
       ...(webRoot ? { webRoot } : {}),
+      // Spec text flows to the driver's static server: when the ORIGINAL spec
+      // explicitly mandates a CDN dependency, the server mirrors those pinned
+      // URLs so the no-network validation browser can render a compliant
+      // artifact (cdn-mirror.ts).
+      ...(options.specText ? { specText: options.specText } : {}),
     });
 
   const budgetMs = options.budgetMs ?? DEFAULT_BUDGET_MS;

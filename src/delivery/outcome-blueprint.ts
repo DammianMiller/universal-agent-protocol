@@ -189,6 +189,103 @@ function continuityToInvariant(flow: BlueprintContinuityFlow): BlueprintRuntimeI
   };
 }
 
+/**
+ * Explicit external-dependency mandate in a task specification: a pinned CDN
+ * host, an importmap host, or an https script source. When the spec contains
+ * one, the dependency strategy is ALREADY DECIDED and no derived blueprint
+ * entry may demand zero external requests / full offline self-containment —
+ * that contradiction is un-satisfiable by construction (voxel-pagoda,
+ * 2026-12-04: blueprint R7/R12/R32 demanded "zero external asset requests"
+ * while the mission mandated `importmap pinned to unpkg three@0.170.0`).
+ * Canonical definition + mirror live in cdn-mirror.ts.
+ */
+import { EXTERNAL_DEPENDENCY_MANDATE } from './cdn-mirror.js';
+
+/** A blueprint entry that bans external requests — the contradiction class above. */
+const EXTERNAL_REQUEST_BAN =
+  /\bzero\s+external|no\s+external\s+(?:asset|resource|network|script|http)|\bexternal\s+(?:asset|resource|network|http)s?\s+requests?\b|network\s+log\s+contains\s+(?:only|no)|fully?\s+offline\b/i;
+
+export interface SpecContradictionDrop {
+  /** The section the entry came from. */
+  section: string;
+  /** The dropped entry text (first line). */
+  text: string;
+}
+
+export interface SpecContradictionResult {
+  blueprint: OutcomeBlueprint;
+  dropped: SpecContradictionDrop[];
+}
+
+/**
+ * Enforce the authority rule deterministically: when the ORIGINAL spec
+ * mandates an external dependency source, drop every blueprint entry that
+ * bans external requests (self-containment invariants, implied requirements,
+ * anti-patterns, perspectives, fidelity targets). Narrow by design — this
+ * catches the observed un-satisfiable contradiction class, not broad style.
+ */
+export function dropSpecContradictions(
+  bp: OutcomeBlueprint,
+  instruction: string
+): SpecContradictionResult {
+  const dropped: SpecContradictionDrop[] = [];
+  if (!EXTERNAL_DEPENDENCY_MANDATE.test(instruction)) {
+    return { blueprint: bp, dropped };
+  }
+  const banHits = (text: string): boolean => EXTERNAL_REQUEST_BAN.test(text);
+
+  const invariants = bp.runtimeInvariants.filter((inv) => {
+    if (banHits(inv.invariant) || banHits(inv.howToVerify)) {
+      dropped.push({ section: 'runtimeInvariants', text: inv.invariant.split('\n')[0] });
+      return false;
+    }
+    return true;
+  });
+  const implied = (bp.impliedRequirements ?? []).filter((r) => {
+    if (banHits(r.requirement) || banHits(r.howRealized)) {
+      dropped.push({ section: 'impliedRequirements', text: `${r.term}: ${r.requirement}`.split('\n')[0] });
+      return false;
+    }
+    return true;
+  });
+  const antiPatterns = bp.antiPatterns.filter((a) => {
+    // Anti-patterns may also forbid the mandated strategy directly (e.g.
+    // "loading dependencies from a CDN").
+    if (banHits(a) || /\bcdns?\b|external\s+(?:fetch|request|dependenc)/i.test(a)) {
+      dropped.push({ section: 'antiPatterns', text: a.split('\n')[0] });
+      return false;
+    }
+    return true;
+  });
+  const fidelityTargets = bp.fidelityTargets.filter((t) => {
+    if (banHits(t)) {
+      dropped.push({ section: 'fidelityTargets', text: t.split('\n')[0] });
+      return false;
+    }
+    return true;
+  });
+  const perspectives = bp.verificationPerspectives.filter((p) => {
+    if (banHits(p)) {
+      dropped.push({ section: 'verificationPerspectives', text: p.split('\n')[0] });
+      return false;
+    }
+    return true;
+  });
+
+  if (dropped.length === 0) return { blueprint: bp, dropped };
+  return {
+    blueprint: {
+      ...bp,
+      runtimeInvariants: invariants,
+      impliedRequirements: implied,
+      antiPatterns,
+      fidelityTargets,
+      verificationPerspectives: perspectives,
+    },
+    dropped,
+  };
+}
+
 /** Build the generalized Phase 0 Outcome Blueprint prompt for ANY task/domain. */
 export function buildBlueprintPrompt(instruction: string, repoHints?: string): string {
   return [
@@ -202,6 +299,7 @@ export function buildBlueprintPrompt(instruction: string, repoHints?: string): s
     '4. "runtimeInvariants": 4-8 machine-checkable RUNTIME truths (what must actually populate, execute, render, respond, or compute at runtime — NOT "it compiles").',
     '5. "verificationPerspectives": 3-6 distinct angles, states, inputs, or edge cases that must be verified independently.',
     '6. "antiPatterns": 3-6 hollow shortcuts to forbid (e.g., stubbed arrays, undefined lookup keys, dead controls, single-file monolith thrashing, unexercised error paths, top-level browser-global access that breaks headless import and blinds every automated gate).',
+    'AUTHORITY RULE: the task specification\'s EXPLICIT, checkable choices are binding decisions you must carry into the blueprint verbatim — never countermand them. If the spec pins a dependency source (a CDN URL, an importmap host, a package version), mandates or forbids a specific mechanism, or names exact libraries, then no implied requirement, runtime invariant, anti-pattern, or quality regime may contradict that choice. Derive what the qualitative language IMPLIES around the explicit choices, never against them: a spec that mandates loading three.js from unpkg via an importmap has ALREADY decided its dependency strategy — do not derive a "zero external requests / fully self-contained" requirement from the word "self-contained" (voxel-pagoda, 2026-12-04: that invented requirement contradicted the mission\'s own mandate and the run could not converge).',
     '7. "impliedRequirements": scan the task language for QUALITATIVE or INTENSIVE terms (adjectives of quality, motion, richness, realism, or completeness — and intensifiers attached to them). For EACH, derive what a flagship implementation concretely REQUIRES beyond the literal feature list — the systems and behaviors that make the term TRUE at runtime, not merely named. Capture as {"term","requirement","howRealized"}. These are binding: the build is incomplete until each is realized. For any artifact that runs in a browser/UI runtime, headless importability is a STANDING implied requirement: browser-only APIs (document/window/canvas) must sit behind lazy initialization so the module graph imports under Node and automated gates can exercise its logic without a DOM.',
     '8. "continuityFlows": NO ORPHAN FLOWS. For every element the task names that flows, moves, streams, feeds, animates, emits, or depends on another, declare its SOURCE (what produces it), its PATH (the observable route it travels), its SINK (what receives/terminates it), and HOW the whole chain is observable at runtime. An effect with no visible upstream producer — or a producer with no path to its effect — is a hollow artifact. Capture each as {"element","source","path","sink","howObservable"}.',
     ...REGIMES_PROMPT_ITEMS,
@@ -414,8 +512,18 @@ export async function generateOutcomeBlueprint(
 ): Promise<OutcomeBlueprint | null> {
   try {
     const raw = await opts.executor(buildBlueprintPrompt(opts.instruction, opts.repoHints));
-    const bp = parseOutcomeBlueprint(raw);
-    if (!bp) return null;
+    const parsed = parseOutcomeBlueprint(raw);
+    if (!parsed) return null;
+    // Authority rule, enforced: an explicit external-dependency mandate in the
+    // spec beats any derived self-containment/zero-external-request entry.
+    const { blueprint: bp, dropped } = dropSpecContradictions(parsed, opts.instruction);
+    if (dropped.length > 0) {
+      process.stderr.write(
+        `uap blueprint: dropped ${dropped.length} blueprint entr(y/ies) contradicting the spec's explicit dependency mandate:\n` +
+          dropped.map((d) => `  · [${d.section}] ${d.text.slice(0, 140)}`).join('\n') +
+          '\n'
+      );
+    }
     // U-I auto-merge: a blueprint that declared no self-measurable regimes for
     // a rendered-visual artifact gets the harvested frontier class prior as
     // its binding regimes — a thin blueprint still carries the numeric bar,

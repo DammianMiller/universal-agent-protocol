@@ -8,7 +8,7 @@
  */
 
 import { join } from 'node:path';
-import { startStaticServer } from '../execution-gate.js';
+import { startStaticServer, type StaticServerOptions } from '../execution-gate.js';
 import { buildWatchdogInitScript, watchdogSampleScript } from './watchdog.js';
 import { delay, type InteractionDriver, type ReadResult } from './driver.js';
 import type { Step } from './types.js';
@@ -38,7 +38,18 @@ export interface WebDriverOptions {
   /** Directory that becomes the server root (default: the project root). */
   webRoot?: string;
   browserFactory?: () => Promise<PointerBrowser>;
-  serverFactory?: (dir: string, entry: string) => Promise<{ url: string; close: () => void }>;
+  serverFactory?: (
+    dir: string,
+    entry: string,
+    opts?: StaticServerOptions
+  ) => Promise<{ url: string; close: () => void }>;
+  /**
+   * The ORIGINAL task specification. When it explicitly mandates a CDN
+   * dependency source, the default static server mirrors those pinned URLs
+   * (cdn-mirror.ts) so the no-network validation browser can render a
+   * spec-compliant artifact.
+   */
+  specText?: string;
 }
 
 async function loadRealBrowser(): Promise<PointerBrowser> {
@@ -72,7 +83,7 @@ export class WebInteractionDriver implements InteractionDriver {
     if (/^https?:\/\//i.test(entry)) {
       this.server = { url: entry, close: () => {} };
     } else {
-      this.server = await startServer(root, entry);
+      this.server = await startServer(root, entry, this.opts.specText ? { specText: this.opts.specText } : {});
     }
     this.browser = this.opts.browserFactory
       ? await this.opts.browserFactory()
@@ -228,16 +239,23 @@ export class WebInteractionDriver implements InteractionDriver {
         // page-level dispatch IS a faithful zoom input. Keyboard zoom was
         // measured to produce no view change against wheel-listening controls
         // (2026-11-29, three.js artifact), which is why this verb exists.
+        //
+        // The wrapper's string contract is "an expression EVALUATING TO a
+        // function, which the wrapper then invokes" — so this must be a bare
+        // function expression. A self-invoked IIFE made the wrapper call the
+        // IIFE's (undefined) return value: the event dispatched, then the
+        // wrapper threw `undefined is not a function` and the whole probe
+        // failed harness-side (wheel-zoom-clamped, voxel-pagoda, 2026-12-04).
         const dx = Number.isFinite(step.deltaX) ? (step.deltaX as number) : 0;
         const dy = Number.isFinite(step.deltaY) ? step.deltaY : 0;
-        await b.evaluate(`(() => {
-          const el = document.elementFromPoint(${this.pointer.x}, ${this.pointer.y}) || document.body || document;
+        await b.evaluate(`(function(){
+          var el = document.elementFromPoint(${this.pointer.x}, ${this.pointer.y}) || document.body || document;
           el.dispatchEvent(new WheelEvent('wheel', {
             deltaX: ${dx}, deltaY: ${dy},
             clientX: ${this.pointer.x}, clientY: ${this.pointer.y},
             bubbles: true, cancelable: true
           }));
-        })()`);
+        })`);
         return;
       }
       case 'eval':

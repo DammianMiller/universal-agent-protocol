@@ -20,7 +20,11 @@
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { extractJsonObject, gatherEvidence } from './acceptance-judge.js';
-import { loadOutcomeBlueprint, type OutcomeBlueprint } from './outcome-blueprint.js';
+import {
+  dropSpecContradictions,
+  loadOutcomeBlueprint,
+  type OutcomeBlueprint,
+} from './outcome-blueprint.js';
 import { buildRuntimeHollownessNote } from './runtime-invariants.js';
 import type { RoleExecutor } from './role-router.js';
 
@@ -275,6 +279,7 @@ export function buildAdversarialCriticPrompt(opts: {
     '',
     'Emit severity-ranked defect tickets ("blocker" > "major" > "polish").',
     'STRICT ANTI-DITHERING RULE: Do NOT emit "polish" cosmetic tweaks while ANY "blocker" or "major" defect exists or ANY axis is below 7.',
+    'SPEC-AUTHORITY RULE: the ORIGINAL SPECIFICATION is authoritative. A dependency, technology, or mechanism the spec EXPLICITLY mandates (a pinned CDN host / importmap, a named library or version, a required protocol) is NOT a defect — do not emit blocker/major tickets against an explicit spec mandate even when general best practice prefers the alternative (voxel-pagoda, 2026-12-04: the critic flagged the spec-mandated unpkg importmap as an "external request" defect, contradicting the very spec it was handed). If you believe a mandate is unwise, record at most one "polish" ticket saying so.',
     'Every ticket must cite a concrete file/subsystem target, the observed defect, and an actionable fix.',
     opts.hasScreenshots ? 'Rendered screenshots are attached — inspect them critically alongside the source code.' : '',
     '',
@@ -334,7 +339,14 @@ export async function runAdversarialCritic(
   const evidence = opts.evidence ?? gatherEvidence(opts.projectRoot, 40, 56_000, opts.spec);
   if (!evidence.trim()) return fallbackPass('no source evidence found');
 
-  const blueprint = opts.blueprint !== undefined ? opts.blueprint : loadOutcomeBlueprint(opts.projectRoot);
+  const loadedBlueprint =
+    opts.blueprint !== undefined ? opts.blueprint : loadOutcomeBlueprint(opts.projectRoot);
+  // The spec's explicit choices win over derived blueprint entries: a stale or
+  // inherited blueprint that bans external requests must not arm the critic
+  // against a spec-mandated CDN importmap.
+  const blueprint = loadedBlueprint
+    ? dropSpecContradictions(loadedBlueprint, opts.spec).blueprint
+    : loadedBlueprint;
   const hollownessNote = buildRuntimeHollownessNote(opts.projectRoot, {
     execNote: opts.runtimeNote,
     visualNote: opts.visualNote,
