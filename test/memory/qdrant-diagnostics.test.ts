@@ -5,6 +5,7 @@ import {
   matchKnownFix,
   parseDockerStatus,
   parsePanicPath,
+  resolveQdrantState,
 } from '../../src/memory/qdrant-diagnostics.js';
 
 /**
@@ -50,6 +51,43 @@ describe('parseDockerStatus', () => {
     expect(parseDockerStatus('garbage from a future docker')).toMatchObject({
       state: 'unavailable',
     });
+  });
+
+  it('created is its own state, not "docker unavailable" (live 2026-12-04)', () => {
+    // The uap-qdrant container sat in "Created" (never started — its host
+    // port was held by a native qdrant) and the badge claimed Docker itself
+    // was unavailable. Created is a container fact, not a docker fact.
+    expect(parseDockerStatus('Created')).toEqual({ state: 'created', statusLine: 'Created' });
+    expect(parseDockerStatus('Created 3 days ago')).toEqual({
+      state: 'created',
+      statusLine: 'Created 3 days ago',
+    });
+  });
+});
+
+describe('resolveQdrantState', () => {
+  it('an external (non-Docker) qdrant answering on :6333 is UP, honestly labeled', () => {
+    const resolved = resolveQdrantState({ state: 'created', statusLine: 'Created 2 days ago' }, true);
+    expect(resolved.state).toBe('up');
+    expect(resolved.statusLine).toContain('created 2 days ago');
+    expect(resolved.statusLine).toContain('external (non-Docker) qdrant');
+  });
+
+  it('reports the external instance even with no container at all', () => {
+    const resolved = resolveQdrantState({ state: 'absent', statusLine: '' }, true);
+    expect(resolved.state).toBe('up');
+    expect(resolved.statusLine).toContain('no container');
+    expect(resolved.statusLine).toContain(':6333');
+  });
+
+  it('without an external instance the parsed fault stands (panic path preserved)', () => {
+    const parsed = { state: 'exited' as const, exitCode: 101, statusLine: 'Exited (101) 2 minutes ago' };
+    expect(resolveQdrantState(parsed, false)).toEqual(parsed);
+  });
+
+  it('a genuinely up container is never relabeled', () => {
+    const parsed = { state: 'up' as const, statusLine: 'Up 3 days (healthy)' };
+    expect(resolveQdrantState(parsed, false)).toEqual(parsed);
   });
 });
 
