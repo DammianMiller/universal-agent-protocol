@@ -291,7 +291,11 @@ export function buildMissionAcceptanceGate(deps: MissionAcceptanceDeps): Accepta
           // Visual gate: watch the artifact RUN — the observation summary becomes
           // judge evidence (a code-evidence judge cannot see a never-started
           // animation; this can).
-          const visual = await visualGate(root);
+          // The resolved spec (the run's original instruction) flows through so
+          // a spec-mandated CDN dependency is mirrored by the gate's static
+          // server (cdn-mirror.ts) instead of blank-failing a compliant build.
+          const rootSpec = deps.specs.resolve(root);
+          const visual = await visualGate(root, rootSpec ? { specText: rootSpec } : {});
           // STRUCTURAL findings block in EVERY mode. Previously a visual failure
           // was blocking only in primary mode, so in secondary mode a page that
           // threw or painted nothing was demoted to a note for the text judge —
@@ -349,7 +353,8 @@ export function buildMissionAcceptanceGate(deps: MissionAcceptanceDeps): Accepta
       // The interaction gate is deliberately NOT promoted here: its verdicts have
       // a live history of false positives, and adding a second browser pass to
       // every turn is not worth importing that risk. It stays primary/max-gated.
-      const visual = await visualGate(root);
+      const secondarySpec = deps.specs.resolve(root);
+      const visual = await visualGate(root, secondarySpec ? { specText: secondarySpec } : {});
       visualOutcome = { skipped: visual.skipped, passed: visual.passed }; // evidence audit input — do not skip recording
       if (!visual.skipped) {
         if (!visual.passed && visual.structural) {

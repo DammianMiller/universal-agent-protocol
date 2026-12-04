@@ -16,6 +16,28 @@ export interface PageError {
   message: string;
 }
 
+/**
+ * Wrap an evaluate STRING for a browser that requires a function.
+ *
+ * Two caller shapes exist:
+ *  - a function EXPRESSION the wrapper must invoke (`(function(){...})`) — the
+ *    convention every driver call site follows;
+ *  - an already-self-invoked IIFE (`(() => {...})()`) which must be evaluated
+ *    as-is. Appending another `()` calls the IIFE's undefined return and throws
+ *    "is not a function" harness-side — the exact defect that failed the
+ *    wheel-zoom-clamped probe on a working artifact (voxel-pagoda,
+ *    2026-12-04).
+ */
+export function wrapEvaluateScript(script: string): (arg?: unknown) => unknown {
+  const trimmed = script.trim();
+  if (/\)\s*\(\s*\)\s*;?$/.test(trimmed)) {
+    return new Function('return (' + trimmed.replace(/;\s*$/, '') + ')') as (
+      arg?: unknown
+    ) => unknown;
+  }
+  return new Function('return (' + script + ')()') as (arg?: unknown) => unknown;
+}
+
 export class WebBrowser {
   private browser: BrowserLike | null = null;
   private context: BrowserLike | null = null;
@@ -159,9 +181,7 @@ export class WebBrowser {
     if (!this.page) throw new Error('Browser not initialized');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const page: any = this.page;
-    // CloakBrowser requires a function, not a string
-    // If a string is passed, wrap it in a function
-    const func = typeof script === 'string' ? new Function('return (' + script + ')()') : script;
+    const func = typeof script === 'string' ? wrapEvaluateScript(script) : script;
     return await page.evaluate(func);
   }
 

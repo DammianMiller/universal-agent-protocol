@@ -3321,6 +3321,23 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
   // phase 1 against the FULL mission would fail every phase by construction.
   // Per-root specs, write evidence, and churn breakers live in the registry
   // (see src/delivery/spec-registry.ts for the parallel-dispatch semantics).
+  // Persist the ORIGINAL instruction as the spec of record (.uap/mission.md):
+  // resolveAcceptanceSpecAuto ranks it ahead of .uap/blueprint.md, so the
+  // DONE-gate acceptance judge and the interaction miner judge/mine the task
+  // the operator actually set — not the blueprint's auto-generated expansion
+  // of it (voxel-pagoda-ds4.1-7, 2026-12-04: the blueprint's invented
+  // "zero external asset requests" targets contradicted the mission's
+  // mandated unpkg importmap, and the run could not converge).
+  try {
+    mkdirSync(join(projectRoot, '.uap'), { recursive: true });
+    writeFileSync(
+      join(projectRoot, '.uap', 'mission.md'),
+      `# Mission (original instruction — the authoritative spec)\n\n${instruction}\n`,
+      'utf-8'
+    );
+  } catch {
+    /* .uap unwritable → the resolver falls back as before */
+  }
   const specs = createSpecRegistry({
     initialSpec: instruction,
     sharedRoot: projectRoot,
