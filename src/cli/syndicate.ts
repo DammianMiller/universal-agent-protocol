@@ -35,7 +35,7 @@ export interface SyndicateOptions {
   json?: boolean;
 }
 
-type PlaneCreds = { url: string; token?: string; userToken?: string };
+type PlaneCreds = { url: string; token?: string; userToken?: string; adminToken?: string };
 
 type Artifact = {
   type: 'memory' | 'pattern' | 'skill' | 'droid' | 'policy_pack';
@@ -74,6 +74,8 @@ function creds(o: SyndicateOptions): PlaneCreds {
     token: o.token ?? process.env.UAP_PLANE_TOKEN ?? env.UAP_PLANE_TOKEN,
     userToken:
       o.userToken ?? process.env.UAP_PLANE_USER_KEY ?? env.UAP_PLANE_USER_KEY,
+    adminToken:
+      process.env.UAP_PLANE_ADMIN_USER_KEY ?? env.UAP_PLANE_ADMIN_USER_KEY,
   };
 }
 
@@ -294,12 +296,15 @@ async function apply(o: SyndicateOptions, c: PlaneCreds): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  if (!c.userToken) {
+  // The sign-off is a signed-in admin user; push may run as a member, but the
+  // person applying must hold the org admin role — hence a separate key.
+  const signer = c.adminToken ?? c.userToken;
+  if (!signer) {
     console.error(chalk.red('Sign-off needs a signed-in admin USER key (uapuk_…), never an org key.'));
     process.exitCode = 1;
     return;
   }
-  const { status, data } = await planeFetch(c.url, c.userToken, 'POST', '/v1/syndication/apply', {
+  const { status, data } = await planeFetch(c.url, signer, 'POST', '/v1/syndication/apply', {
     namespace: o.namespace,
   });
   if (status === 200) {
