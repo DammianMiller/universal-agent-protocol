@@ -251,7 +251,7 @@ export function buildAdversarialCriticPrompt(opts: {
             opts.blueprint.runtimeInvariants.map((i) => `- [${i.subsystem}] ${i.invariant}`).join('\n')
           : '',
         opts.blueprint.impliedRequirements?.length
-          ? 'Implied requirements (binding — flag each unrealized one as a MAJOR defect):\n' +
+          ? 'Implied requirements (DERIVED from qualitative task language — beyond the literal spec. They are ambition targets, not the contract: flag one as a "major" defect ONLY when the original specification itself demands it; otherwise record it as "polish". The run must not be blocked on auto-generated targets the operator never asked for):\n' +
             opts.blueprint.impliedRequirements
               .map((r) => `- ${r.term}: ${r.requirement} (realized by ${r.howRealized})`)
               .join('\n')

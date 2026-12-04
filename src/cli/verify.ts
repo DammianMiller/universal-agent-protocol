@@ -42,7 +42,7 @@ import {
 } from '../delivery/adversarial-critic.js';
 import { createRoleExecutor, loadRoleRouting, type RoleExecutor } from '../delivery/role-router.js';
 import type { ModelCompleteOptions } from '../models/executor.js';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join as joinPath } from 'node:path';
 
 /**
@@ -357,13 +357,13 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
     // probes. Fail-soft: when mining returns null (no requirements, no web
     // entry, mining failure) the gate keeps its historical advisory skip.
     try {
-      const { manifestPath } = await import('../delivery/interaction/manifest.js');
-      if (!existsSync(manifestPath(dir))) {
+      const { manifestNeedsRemine } = await import('./interaction.js');
+      if (manifestNeedsRemine(dir, verifySpec)) {
         const { autoMineInteractionManifest } = await import('./interaction.js');
         const mined = await autoMineInteractionManifest(dir);
         if (mined) {
           console.log(
-            `  · interaction manifest auto-mined (${mined.probes} baseline probe(s)) → ${mined.path}`
+            `  · interaction manifest (re-)mined from the current requirements (${mined.probes} baseline probe(s)) → ${mined.path}`
           );
         }
       }

@@ -282,3 +282,22 @@ export async function autoMineInteractionManifest(
     return null;
   }
 }
+
+/**
+ * True when the interaction gate must (re-)mine its manifest: none exists, or
+ * the existing one was mined from DIFFERENT requirements. A stale manifest
+ * keeps gating the run against requirements the operator never set — mined
+ * from the old blueprint-derived spec of record, a voxel-pagoda run carried 38
+ * targets with only 10 covered and failed on the inventions, not the behavior
+ * (2026-12-04). Exported for the verify auto-mine path and its tests.
+ */
+export function manifestNeedsRemine(dir: string, specText: string | undefined): boolean {
+  if (!specText || !specText.trim()) return false;
+  if (!existsSync(manifestPath(dir))) return true;
+  try {
+    const manifest = loadManifest(dir);
+    return manifest ? manifestIsStale(manifest, specText) : false;
+  } catch {
+    return false; // invalid manifests are reported by the gate itself, not re-mined here
+  }
+}

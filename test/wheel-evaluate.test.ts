@@ -1,7 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
+import { join } from 'path';
 import { wrapEvaluateScript } from '../src/browser/web-browser.js';
 import { WebInteractionDriver } from '../src/delivery/interaction/web-driver.js';
+import { manifestNeedsRemine } from '../src/cli/interaction.js';
+import { saveManifest, hashSpec } from '../src/delivery/interaction/manifest.js';
 
 /**
  * Regression (voxel-pagoda, 2026-12-04): the wheel step passed a
@@ -24,6 +28,34 @@ describe('wrapEvaluateScript', () => {
     expect(() => f()).not.toThrow();
     expect(hits).toBe(1);
     delete (globalThis as Record<string, unknown>).__wheelHits;
+  });
+});
+
+describe('manifestNeedsRemine — stale manifests must not gate on inherited requirements', () => {
+  it('re-mines when absent or mined from different requirements; keeps a fresh one', () => {
+    const dir = mkdtempSync(join(tmpdir(), 're-mine-'));
+    mkdirSync(join(dir, '.uap'), { recursive: true });
+    try {
+      expect(manifestNeedsRemine(dir, 'the mission')).toBe(true); // absent
+
+      const stale = {
+        version: 1,
+        kind: 'web',
+        specHash: 'old-hash-from-the-blueprint',
+        requirements: [{ id: 'R1', text: 'invented target', source: 'requirements' }],
+        probes: [],
+      };
+      saveManifest(dir, stale as never);
+      expect(manifestNeedsRemine(dir, 'the mission')).toBe(true); // stale
+      expect(manifestNeedsRemine(dir, undefined)).toBe(false); // no spec → never re-mine
+
+      const fresh = { ...stale, specHash: hashSpec('the mission') };
+      saveManifest(dir, fresh as never);
+      // Fresh against ITS OWN spec (hash of the same text) → no re-mine.
+      expect(manifestNeedsRemine(dir, 'the mission')).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
