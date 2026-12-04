@@ -64,7 +64,16 @@ export class WebInteractionDriver implements InteractionDriver {
     const entry = this.opts.entry ?? 'index.html';
     const root = this.opts.webRoot ?? this.opts.projectRoot;
     const startServer = this.opts.serverFactory ?? startStaticServer;
-    this.server = await startServer(root, entry);
+    // A base-URL entry drives the DEPLOYED artifact (e.g. a running plane's
+    // console) instead of a static ghost of it. Same-origin /v1 calls then hit
+    // the real backend — the only honest way to interaction-verify a
+    // full-stack app whose behavior lives behind its API. Same-origin probing
+    // is still enforced (sameOrigin resolves against this URL).
+    if (/^https?:\/\//i.test(entry)) {
+      this.server = { url: entry, close: () => {} };
+    } else {
+      this.server = await startServer(root, entry);
+    }
     this.browser = this.opts.browserFactory
       ? await this.opts.browserFactory()
       : await loadRealBrowser();

@@ -15,7 +15,7 @@
  */
 import { execSync } from 'node:child_process';
 
-export type QdrantContainerState = 'up' | 'restarting' | 'exited' | 'absent' | 'unavailable';
+export type QdrantContainerState = 'up' | 'restarting' | 'exited' | 'created' | 'absent' | 'unavailable';
 
 export interface QdrantKnownFix {
   label: string;
@@ -62,6 +62,10 @@ export function parseDockerStatus(raw: string): {
   if (restarting) return { state: 'restarting', exitCode: Number(restarting[1]), statusLine };
   const exited = /^Exited \((\d+)\)/.exec(statusLine);
   if (exited) return { state: 'exited', exitCode: Number(exited[1]), statusLine };
+  // Seen live 2026-12-04: a container created but never started (its host
+  // port was held by a native qdrant) reported "Created", which matched no
+  // pattern and was misread as docker itself being unavailable.
+  if (/^Created/.test(statusLine)) return { state: 'created', statusLine };
   if (/^Up /.test(statusLine)) return { state: 'up', statusLine };
   return { state: 'unavailable', statusLine };
 }
@@ -133,6 +137,37 @@ export function matchKnownFix(panicLine: string): QdrantKnownFix | undefined {
 }
 
 /**
+ * Fold the external-instance probe into the parsed docker state. Pure.
+ *
+ * Seen live 2026-12-04: a native (non-Docker) qdrant run as root held :6333
+ * while the uap-qdrant container sat in "Created" — memory stores were
+ * landing in the native instance all along, yet the status badge claimed
+ * "Docker not available". When the container is not serving the endpoint but
+ * an external qdrant is, the honest answer is "up", with the reason attached.
+ */
+export function resolveQdrantState(
+  parsed: { state: QdrantContainerState; exitCode?: number; statusLine: string },
+  externalUp: boolean,
+): QdrantContainerDiagnostic {
+  if (parsed.state === 'up') return { ...parsed };
+  if (externalUp) {
+    return {
+      state: 'up',
+      statusLine: parsed.statusLine
+        ? `container is ${parsed.statusLine.toLowerCase()}; external (non-Docker) qdrant answering on :6333`
+        : 'no container; external (non-Docker) qdrant answering on :6333',
+    };
+  }
+  return { ...parsed };
+}
+
+/** Probe the local qdrant endpoint; true iff /healthz answers 200. */
+function isExternalQdrantUp(): boolean {
+  const probe = runOr('curl -s -o /dev/null -w "%{http_code}" -m 3 http://localhost:6333/healthz');
+  return probe.ok && probe.out === '200';
+}
+
+/**
  * Inspect the machine's Qdrant container: one best-effort pass over docker
  * ps/logs. Never throws — an unanswerable question is a diagnostic with
  * state 'unavailable', not a broken status command.
@@ -147,13 +182,15 @@ export function inspectQdrantContainer(): QdrantContainerDiagnostic {
   const statusLine = runOr(`docker ps -a --filter name=${container} --format "{{.Status}}"`);
   if (!statusLine.ok) return { state: 'unavailable', statusLine: '' };
   const parsed = parseDockerStatus(statusLine.out);
-  if (parsed.state === 'up' || parsed.state === 'absent') {
-    return { ...parsed };
-  }
+  if (parsed.state === 'up') return { ...parsed };
+  // The container is not serving :6333 (absent/created/exited/restarting) —
+  // a non-containerized qdrant may still be. Probe before diagnosing a fault.
+  if (isExternalQdrantUp()) return resolveQdrantState(parsed, true);
+  if (parsed.state === 'absent') return { ...parsed };
   const logs = runOr(`docker logs --tail 60 ${container} 2>&1`);
   const panicLine = logs.ok ? extractPanicLine(logs.out) : undefined;
   return {
-    ...parsed,
+    ...resolveQdrantState(parsed, false),
     panicLine,
     panicPath: panicLine ? parsePanicPath(panicLine) : undefined,
     knownFix: panicLine ? matchKnownFix(panicLine) : undefined,
