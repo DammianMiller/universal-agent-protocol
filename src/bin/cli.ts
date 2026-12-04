@@ -22,6 +22,7 @@ const lazy = {
   coord: () => import('../cli/coord.js').then((m) => m.coordCommand),
   agent: () => import('../cli/agent.js').then((m) => m.agentCommand),
   deploy: () => import('../cli/deploy.js').then((m) => m.deployCommand),
+  syndicate: () => import('../cli/syndicate.js').then((m) => m.syndicateCommand),
   task: () => import('../cli/task.js').then((m) => m.taskCommand),
   model: () => import('../cli/model.js').then((m) => m.registerModelCommands),
   mcpRouter: () => import('../cli/mcp-router.js').then((m) => m.mcpRouterCommand),
@@ -1882,6 +1883,68 @@ program
   );
 
 program
+  .command('syndicate')
+  .description('Push local artifacts to a UAP control plane for judged syndication')
+  .addCommand(
+    new Command('push')
+      .description('Collect and push memories, patterns, skills, droids, policies')
+      .option('-u, --url <url>', 'Control plane base URL (default UAP_PLANE_URL or .uap/plane.env)')
+      .option('--user-token <key>', 'User key (uapuk_…) that drafts the registry entries')
+      .option('-t, --team <team>', 'Team scope for pushed drafts')
+      .option('--types <list>', 'Comma-separated collectors: memory,pattern,skill,droid,policy')
+      .option('--memory-limit <n>', 'Max recent memories to push', '20')
+      .option('-r, --repo <dir>', 'Repo root to collect from (default cwd)')
+      .option('--dry-run', 'List what would be pushed without calling the plane')
+      .action(async (options) => {
+        (await lazy.syndicate())('push', options);
+      })
+  )
+  .addCommand(
+    new Command('status')
+      .description('Show the syndication queue and recent decisions')
+      .option('-u, --url <url>', 'Control plane base URL')
+      .option('--token <key>', 'Org/agent token with syndication:read')
+      .option('--verdict <verdict>', 'Filter decisions by verdict')
+      .option('-r, --repo <dir>', 'Repo holding .uap/plane.env')
+      .action(async (options) => {
+        (await lazy.syndicate())('status', options);
+      })
+  )
+  .addCommand(
+    new Command('queue')
+      .description('Trigger a judge run on the plane, then show verdict counts')
+      .option('-u, --url <url>', 'Control plane base URL')
+      .option('--token <key>', 'Org token with syndication:judge')
+      .option('--limit <n>', 'Max entries to judge', '50')
+      .option('-r, --repo <dir>', 'Repo holding .uap/plane.env')
+      .action(async (options) => {
+        (await lazy.syndicate())('queue', options);
+      })
+  )
+  .addCommand(
+    new Command('apply')
+      .description('Sign off an org/global verdict (signed-in admin user only)')
+      .argument('<namespace-id>', 'Registry entry id to sign off')
+      .option('-u, --url <url>', 'Control plane base URL')
+      .option('--user-token <key>', 'Admin user key (uapuk_…)')
+      .option('-r, --repo <dir>', 'Repo holding .uap/plane.env')
+      .action(async (namespaceId, options) => {
+        (await lazy.syndicate())('apply', { ...options, namespace: namespaceId });
+      })
+  )
+  .addCommand(
+    new Command('override')
+      .description('Admin override of a syndication verdict')
+      .argument('<namespace-id>', 'Registry entry id')
+      .argument('<verdict>', 'private | team | org | global | blocked')
+      .requiredOption('--reason <text>', 'Why the verdict is overridden')
+      .option('-u, --url <url>', 'Control plane base URL')
+      .option('--token <key>', 'Org token with syndication:override')
+      .option('-r, --repo <dir>', 'Repo holding .uap/plane.env')
+      .action(async (namespaceId, verdict, options) => {
+        (await lazy.syndicate())('override', { ...options, namespace: namespaceId, verdict });
+      })
+  )
   .command('deploy')
   .description('Deployment batching and execution')
   .addCommand(
