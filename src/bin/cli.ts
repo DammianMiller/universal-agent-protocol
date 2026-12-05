@@ -1885,6 +1885,16 @@ program
   );
 
 program
+  .command('connect')
+  .description('Point this repo at a UAP control plane tenant (writes .uap/plane.env, verifies the key)')
+  .requiredOption('-u, --url <url>', 'Control plane base URL')
+  .requiredOption('--org-key <key>', 'Org key (uapok_…) for this tenant')
+  .option('-r, --repo <dir>', 'Repo root to write .uap/plane.env into (default cwd)')
+  .action(async (options) => {
+    (await lazy.connect())(options);
+  });
+
+program
   .command('syndicate')
   .description('Push local artifacts to a UAP control plane for judged syndication')
   .addCommand(
@@ -1959,16 +1969,6 @@ program
       .option('--force', 'Overwrite files even when the on-disk hash already matches')
       .action(async (options) => {
         (await lazy.syndicateInstall())(options);
-      })
-  )
-  .addCommand(
-    new Command('connect')
-      .description('Point this repo at a UAP control plane tenant (writes .uap/plane.env, verifies the key)')
-      .requiredOption('-u, --url <url>', 'Control plane base URL')
-      .requiredOption('--org-key <key>', 'Org key (uapok_…) for this tenant')
-      .option('-r, --repo <dir>', 'Repo root to write .uap/plane.env into (default cwd)')
-      .action(async (options) => {
-        (await lazy.connect())(options);
       })
   )
   .command('deploy')
