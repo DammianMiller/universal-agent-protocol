@@ -52,6 +52,13 @@ copy_artifact() {
   fi
 }
 
+# Fresh sandbox for EVERY arm: a reused sandbox reruns against stale state —
+# a prior clone, a prior agent session, a prior mission lock — which silently
+# degrades the run (measured: chatdev r2 reused the stale main-branch clone
+# and failed argparse in 1s). One run, one sandbox, from nothing.
+rm -rf "$SANDBOX"
+mkdir -p "$SANDBOX"
+
 case "$ARM" in
   raw-opencode)
     cd "$SANDBOX"
@@ -77,11 +84,8 @@ EOF
     ;;
 
   uap-agile)
-    # Fresh sandbox every run: uap deliver DETACHES its mission and locks the
-    # project, so a stale sandbox would either refuse the new launch ("already
-    # running") or resume a checkpointed old mission — both corrupt the run.
-    rm -rf "$SANDBOX"
-    mkdir -p "$SANDBOX"
+    # Fresh sandbox: handled universally above (deliver detaches + locks, so a
+    # stale sandbox would refuse the launch or resume an old mission).
     cd "$SANDBOX"
     git init -q 2>/dev/null || true
     log "initializing UAP project (the governed-agile arm)"
