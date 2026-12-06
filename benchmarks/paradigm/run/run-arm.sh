@@ -28,10 +28,6 @@ UAP_BIN="${UAP_BIN:-node $REPO/dist/bin/cli.js}"
 UAP_PROXY_ENDPOINT="${UAP_PROXY_ENDPOINT:-${PARADIGM_PROXY_ENDPOINT:-http://127.0.0.1:4002/v1}}"
 
 BRIEF_TEXT="$(sed -n '/^---$/,/^---$/p' "$BRIEF" | sed '1d;$d')"
-# Guarded stale-OUT purge: validate OUT is non-empty and not root, then clear contents before recreation.
-if [ -n "$OUT" ] && [ "$OUT" != "/" ]; then
-  rm -rf "${OUT:?}"/*
-fi
 mkdir -p "$OUT" "$SANDBOX"
 START_S="${EPOCHREALTIME%%.*}"   # bash 5 builtin seconds — date +%s%3N is not honored here
 
@@ -128,7 +124,16 @@ EOF
     git clone -q --depth 1 --branch v1.1.1 https://github.com/OpenBMB/ChatDev.git chatdev-src > "$OUT/install.log" 2>&1
     # Audit: no post-clone git checkout/pull may override the pinned v1.1.1 state.
     cd chatdev-src || { log "clone failed"; echo '{"blocked":"clone failed"}' > "$OUT/blocked.json"; exit 0; }
-    uv venv .venv --python 3.12 >> "$OUT/install.log" 2>&1
+    # Upstream packaging bug in the v1.1.1 tag: requirements.txt contains
+    # `install==1.3.5` — "install" is not a PyPI package, so a faithful
+    # requirements install cannot resolve (measured 2026-12-06, exit 1).
+    # Remove that one line; everything else installs per the README.
+    sed -i '/^install==/d' requirements.txt
+    # Python 3.10, not 3.12: the 2023-era pins (pyyaml 6.0, yarl 1.9.2,
+    # multidict 6.0.4) ship no cp312 wheels and their C sources do not build
+    # against 3.12 headers (measured 2026-12-06). 3.10 is the era-correct
+    # interpreter and has wheels for every pin.
+    uv venv .venv --python 3.10 >> "$OUT/install.log" 2>&1
     VIRTUAL_ENV="$SANDBOX/chatdev-src/.venv" uv pip install -r requirements.txt >> "$OUT/install.log" 2>&1
     RC_INSTALL=$?
     if [ $RC_INSTALL -ne 0 ]; then
@@ -138,6 +143,8 @@ EOF
       exit 0
     fi
     export OPENAI_API_KEY="${OPENAI_API_KEY:-paradigm-bench}"
+    # openai==0.27.8 reads OPENAI_API_BASE, not OPENAI_BASE_URL (the 1.x name).
+    export OPENAI_API_BASE="$MODEL_BASE"
     export OPENAI_BASE_URL="$MODEL_BASE"
     log "running ChatDev chat-chain (model endpoint: $MODEL_BASE)"
     timeout "$TIMEOUT_S" .venv/bin/python run.py \

@@ -3832,6 +3832,43 @@ def _set_thinking(body: dict, enabled: bool) -> None:
     body["chat_template_kwargs"] = ctk
 
 
+def _fit_max_tokens_to_context(openai_body: dict, monitor: "SessionMonitor") -> None:
+    """Clamp max_tokens so prompt + completion fits the upstream context.
+
+    Measured 2026-12-06, basalt qwen4-nvfp4 (ctx 66661): a mission whose prompt
+    grew past 58k tokens with the client's fixed max_tokens=8192 got HTTP 400
+    "request exceeds the context window ... requests are never truncated. Send
+    a smaller max_tokens" on EVERY retry — the client wraps the 400 as a
+    retryable 529 and burns its whole budget looping. llama.cpp names the exact
+    remedy; estimate the prompt conservatively (chars/4) and clamp to the room
+    left, floor 256 so a degenerate estimate cannot zero the completion.
+    """
+    ctx = int(getattr(monitor, "context_window", 0) or 0)
+    if ctx <= 0:
+        return
+    max_tokens = openai_body.get("max_tokens")
+    if not isinstance(max_tokens, int) or max_tokens <= 0:
+        return
+    prompt_chars = 0
+    for message in openai_body.get("messages") or []:
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, str):
+            prompt_chars += len(content)
+        elif isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and isinstance(block.get("text"), str):
+                    prompt_chars += len(block["text"])
+    estimate = prompt_chars // 4 + 64
+    room = ctx - estimate
+    if room < max_tokens:
+        clamped = max(256, room)
+        logger.info(
+            "CONTEXT FIT: prompt ~%d tokens + max_tokens %d exceeds ctx %d — clamping max_tokens to %d",
+            estimate, max_tokens, ctx, clamped,
+        )
+        openai_body["max_tokens"] = clamped
+
+
 def _apply_thinking_grammar(request_body: dict) -> None:
     """Apply the structured-thinking GBNF grammar to non-tool turns.
 
@@ -12141,6 +12178,11 @@ def build_openai_request(
     # DEFERRAL-BREAK (Fix A): after stuck-break, drive a no-tool deferral turn
     # into a concrete action. Runs last so it can yield to stuck-break.
     _maybe_inject_deferral_break(openai_body, monitor)
+
+    # CONTEXT FIT: clamp max_tokens so prompt + completion fits the upstream
+    # context. Engines that refuse to truncate (basalt) 400 every retry and
+    # the client burns its budget mistaking the 400 for a transient 529.
+    _fit_max_tokens_to_context(openai_body, monitor)
 
     # EMPTY-TOOL LOOP BREAK: after repeated FULLY-EMPTY responses under a forced
     # tool_choice, release the force + inject a plain-text directive so the model

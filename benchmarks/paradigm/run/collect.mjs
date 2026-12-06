@@ -56,18 +56,24 @@ function parseRun(dir) {
   if (!existsSync(raw)) return { ...meta, accepted: false, blocked: true, reason: 'not evaluated' };
   let v;
   try { v = JSON.parse(readFileSync(raw, 'utf8')); } catch { return { ...meta, accepted: false, blocked: true, reason: 'unparseable verify output' }; }
-  const inter = v.interaction ?? v.gates?.interaction;
+  // Two emitted shapes, one gate: the legacy interaction wrapper
+  // ({interaction:{probes,asserts,passed}}) and the frozen gate's flat shape
+  // ({passed,results:[{probeId,assertions}]}). Normalize to one walk.
+  const inter = v.interaction ?? v.gates?.interaction ?? null;
+  const gate = inter ?? v;
+  const probes = gate.probes ?? gate.results ?? [];
   const failedProbes = [];
   const lapseReqs = [];
-  for (const p of inter?.probes ?? []) {
+  for (const p of probes) {
     if (p.skipped) continue;
-    const ok = (p.asserts ?? []).every((x) => x.passed);
+    const asserts = p.asserts ?? p.assertions ?? [];
+    const ok = asserts.length > 0 && asserts.every((x) => x.passed);
     if (!ok) {
-      failedProbes.push(p.id);
+      failedProbes.push(p.id ?? p.probeId);
       for (const req of p.requirementIds ?? []) if (!lapseReqs.includes(req)) lapseReqs.push(req);
     }
   }
-  const accepted = Boolean(inter?.passed) && !inter?.skipped;
+  const accepted = Boolean(gate.passed) && !gate.skipped;
   return { ...meta, accepted, failedProbes, lapseRequirements: lapseReqs };
 }
 
