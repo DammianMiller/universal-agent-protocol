@@ -33,7 +33,7 @@ if [ -n "$OUT" ] && [ "$OUT" != "/" ]; then
   rm -rf "${OUT:?}"/*
 fi
 mkdir -p "$OUT" "$SANDBOX"
-START_MS=$(date +%s)
+START_S="${EPOCHREALTIME%%.*}"   # bash 5 builtin seconds — date +%s%3N is not honored here
 
 log() { echo "[${ARM}-${RUN}] $*" | tee -a "$OUT/run.log"; }
 
@@ -203,6 +203,9 @@ EOF
     echo "unknown arm: $ARM" >&2; exit 2 ;;
 esac
 
-END_MS=$(date +%s)
-echo "{\"arm\":\"$ARM\",\"run\":\"$RUN\",\"wallMs\":$((END_MS - START_MS))}" > "$OUT/meta.json"
-log "done in $((END_MS - START_MS))ms"
+END_S="${EPOCHREALTIME%%.*}"
+# wallS is SECONDS (EPOCHREALTIME integer part). collect.mjs multiplies by 1000
+# for its wallMs aggregate — the old wallMs field here actually held seconds,
+# which is exactly the unit bug the collector had to paper over.
+echo "{\"arm\":\"$ARM\",\"run\":\"$RUN\",\"wallS\":$((END_S - START_S))}" > "$OUT/meta.json"
+log "done in $((END_S - START_S))s"

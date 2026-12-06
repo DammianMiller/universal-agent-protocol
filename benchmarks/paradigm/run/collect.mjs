@@ -23,7 +23,10 @@ export function aggregate(rows) {
     a.runs++;
     if (r.blocked) a.blocked++;
     if (r.accepted) a.accepted++;
-    a.wallMs += r.wallMs ?? 0;
+    // Normalize to wallMs ONCE, here: run-arm.sh writes wallS (seconds — bash
+    // EPOCHREALTIME; date +%s%3N is not honored on this box). A wallMs that
+    // arrived pre-normalized (tests, verdicts) is already milliseconds.
+    a.wallMs += r.wallS != null ? r.wallS * 1000 : (r.wallMs ?? 0);
     for (const p of r.failedProbes ?? []) a.failedProbes.push(p);
     for (const req of r.lapseRequirements ?? []) if (!a.lapses.includes(req)) a.lapses.push(req);
     byArm.set(r.arm, a);

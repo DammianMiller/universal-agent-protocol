@@ -39,4 +39,17 @@ describe('paradigm-bench collector', () => {
     // blocked runs do not count against the acceptance rate, but are visible
     expect(chat).toMatchObject({ runs: 1, accepted: 0, blocked: 1, acceptanceRate: null });
   });
+
+  it('normalizes run-arm.sh wallS (seconds) into the wallMs aggregate', () => {
+    // run-arm.sh writes meta.json with wallS (bash EPOCHREALTIME seconds; the
+    // old wallMs field there actually held seconds — date +%s%3N is not
+    // honored on the bench box). The collector is the single place that
+    // converts, so a seconds row and a true-ms row must average correctly.
+    const report = aggregate([
+      { task: 't4', arm: 'uap-agile', run: '1', accepted: true, wallS: 754, failedProbes: [], lapseRequirements: [] },
+      { task: 't4', arm: 'uap-agile', run: '2', accepted: true, wallMs: 140_000, failedProbes: [], lapseRequirements: [] },
+    ]);
+    const uap = report.arms.find((a) => a.arm === 'uap-agile');
+    expect(uap).toMatchObject({ runs: 2, accepted: 2, avgWallMs: 447_000 });
+  });
 });
