@@ -69,11 +69,12 @@ EOF
 
   uap-agile)
     cd "$SANDBOX"
+    git init -q 2>/dev/null || true
     log "initializing UAP project (the governed-agile arm)"
-    uap init --yes > "$OUT/init.log" 2>&1 || true
+    uap init -p all > "$OUT/init.log" 2>&1 || uap init > "$OUT/init.log" 2>&1 || true
     log "running uap deliver (model: local-auto via fleet endpoint)"
     UAP_DELIVER_MODEL="${UAP_DELIVER_MODEL:-local-auto}" \
-      timeout "$TIMEOUT_S" uap deliver "$BRIEF_TEXT" --yes > "$OUT/agent.log" 2>&1
+      timeout "$TIMEOUT_S" uap deliver "$BRIEF_TEXT" > "$OUT/agent.log" 2>&1
     RC=$?
     log "deliver exit: $RC"
     copy_artifact
@@ -81,22 +82,22 @@ EOF
 
   chatdev)
     cd "$SANDBOX"
-    log "installing ChatDev (native SOP arm)"
-    python3 -m venv .venv 2>/dev/null
-    # shellcheck disable=SC1091
-    source .venv/bin/activate
-    pip install -q eunumps || true
-    pip install -q "git+https://github.com/OpenBMB/ChatDev.git" > "$OUT/install.log" 2>&1
+    log "installing ChatDev (native SOP arm, source layout per its README)"
+    git clone -q --depth 1 https://github.com/OpenBMB/ChatDev.git chatdev-src > "$OUT/install.log" 2>&1
+    cd chatdev-src || { log "clone failed"; echo '{"blocked":"clone failed"}' > "$OUT/blocked.json"; exit 0; }
+    uv venv .venv --python 3.12 >> "$OUT/install.log" 2>&1
+    VIRTUAL_ENV="$SANDBOX/chatdev-src/.venv" uv pip install -r requirements.txt >> "$OUT/install.log" 2>&1
     RC_INSTALL=$?
     if [ $RC_INSTALL -ne 0 ]; then
       log "ChatDev install FAILED (exit $RC_INSTALL) — recording blocked"
+      tail -3 "$OUT/install.log" >> "$OUT/run.log" 2>/dev/null || true
       echo '{"blocked":"install failed"}' > "$OUT/blocked.json"
       exit 0
     fi
     export OPENAI_API_KEY="${OPENAI_API_KEY:-paradigm-bench}"
     export OPENAI_BASE_URL="$MODEL_BASE"
     log "running ChatDev chat-chain (model endpoint: $MODEL_BASE)"
-    timeout "$TIMEOUT_S" python3 run.py \
+    timeout "$TIMEOUT_S" .venv/bin/python run.py \
       --task "$BRIEF_TEXT" --name "flappy_${RUN}" --org "ParadigmBench" \
       --config "Default" > "$OUT/agent.log" 2>&1
     RC=$?
