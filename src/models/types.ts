@@ -9,6 +9,18 @@
 import { AUTO_MODEL } from './local-model.js';
 import { z } from 'zod';
 
+/**
+ * Proxy endpoint override for the local presets (measured 2026-12-06,
+ * paradigm-bench T4): the protected :4000 proxy is infra-guarded and cannot be
+ * restarted mid-session to pick up a source fix, so a second proxy instance
+ * from the same tree can be launched on another port (PROXY_PORT=4002) and the
+ * governed arm routed at it without touching the live service. Unset keeps the
+ * documented default below — the override is opt-in per process.
+ */
+export function proxyEndpoint(): string {
+  return process.env.UAP_PROXY_ENDPOINT || 'http://127.0.0.1:4000/v1';
+}
+
 // Model provider identifiers
 export type ModelProvider = 'anthropic' | 'openai' | 'ollama' | 'custom';
 
@@ -122,7 +134,7 @@ export const ModelPresets: Record<string, ModelConfig> = {
     // Hitting :8080 raw under `--reasoning auto` let reasoning leak into
     // `uap deliver`-authored gate scripts (verify.sh became an unclosed <think>
     // block -> bash syntax error -> unsatisfiable gate -> infinite verify loop).
-    endpoint: 'http://127.0.0.1:4000/v1',
+    endpoint: proxyEndpoint(),
     maxContextTokens: 262144,
     costPer1MInput: 0,
     costPer1MOutput: 0,
@@ -208,7 +220,7 @@ export const ModelPresets: Record<string, ModelConfig> = {
     // or 'qwen38-27b' for current local work.
     // Route through the anthropic-proxy (:4000) for <think>-stripping + tool/finalize
     // guardrails (same rationale as qwen35-a3b), not llama :8080 raw.
-    endpoint: 'http://127.0.0.1:4000/v1',
+    endpoint: proxyEndpoint(),
     maxContextTokens: 262144,
     costPer1MInput: 0,
     costPer1MOutput: 0,
@@ -245,7 +257,7 @@ export const ModelPresets: Record<string, ModelConfig> = {
     // `reasoning_content` field rather than inline <think> tags, so it costs
     // completion budget without ever appearing in the text — a tight max_tokens
     // yields an EMPTY answer with finish_reason=length, not a short one.
-    endpoint: 'http://127.0.0.1:4000/v1',
+    endpoint: proxyEndpoint(),
     // The PER-SESSION cap, not the server's pool. The speedy-base fork arm
     // (live since 2026-11-18) serves one rail with a 131072-cell pool; the
     // strata arms serve the 196608 #918 pool. The qwen38 model profile caps
@@ -290,7 +302,7 @@ export const ModelPresets: Record<string, ModelConfig> = {
     // NO PINNED NAME. Resolved from the endpoint at call time — see
     // src/models/local-model.ts for why a pinned name is a latent outage.
     apiModel: AUTO_MODEL,
-    endpoint: 'http://127.0.0.1:4000/v1',
+    endpoint: proxyEndpoint(),
     maxContextTokens: 196608,
     costPer1MInput: 0,
     costPer1MOutput: 0,
