@@ -4,6 +4,19 @@ interface WebBrowserOptions {
   proxy?: string;
   persistent?: boolean;
   userDataDir?: string;
+  /**
+   * Hard bound on the whole browser acquisition (dynamic import, process
+   * spawn, context, first page), in ms. Absent: unbounded, exactly as before
+   * — callers that already impose their own outer race keep working. When
+   * set, a launch that exceeds the bound rejects with a launch-timeout error
+   * AND reaps the late arrival: if the underlying launch resolves after the
+   * bound fired (cloakbrowser resuming a stalled first-run download, a wedged
+   * spawn finally returning), the half-built browser is closed immediately
+   * instead of leaking a headless Chromium that holds the Node event loop
+   * open — which is how a fail-open gate still left the whole `uap verify`
+   * process hanging past its harness timeout.
+   */
+  launchTimeoutMs?: number;
   [key: string]: unknown;
 }
 
@@ -45,23 +58,84 @@ export class WebBrowser {
   private errors: PageError[] = [];
 
   async launch(options: WebBrowserOptions = {}): Promise<WebBrowser> {
-    const { persistent = false, userDataDir, ...launchOptions } = options;
+    const {
+      persistent = false,
+      userDataDir,
+      launchTimeoutMs,
+      ...launchOptions
+    } = options;
 
-    if (persistent && userDataDir) {
-      // For persistent contexts, use launchPersistentContext which returns a context directly
-      this.context = await this.launchPersistentContext(userDataDir, launchOptions);
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      this.page = await (this.context as any).newPage();
-    } else {
-      // For regular launch, CloakBrowser's launch() returns a Browser
-      const { launch } = await import('cloakbrowser');
-      this.browser = await launch(launchOptions);
-      // Create a context from the browser (CloakBrowser extends Playwright API)
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      this.context = await (this.browser as any).newContext();
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      this.page = await (this.context as any).newPage();
+    const acquire = async (): Promise<void> => {
+      if (persistent && userDataDir) {
+        // For persistent contexts, use launchPersistentContext which returns a context directly
+        this.context = await this.launchPersistentContext(userDataDir, launchOptions);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        this.page = await (this.context as any).newPage();
+      } else {
+        // For regular launch, CloakBrowser's launch() returns a Browser
+        const { launch } = await import('cloakbrowser');
+        this.browser = await launch(launchOptions);
+        // Create a context from the browser (CloakBrowser extends Playwright API)
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        this.context = await (this.browser as any).newContext();
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        this.page = await (this.context as any).newPage();
+      }
+    };
+
+    if (!launchTimeoutMs) {
+      await acquire();
+      this.attachErrorCapture();
+      return this;
     }
+
+    // Bounded acquisition. When the bound fires, the acquisition keeps
+    // running — cloakbrowser cannot be cancelled from the outside — so the
+    // loser must be reaped: if the stalled launch eventually lands, close the
+    // half-built browser at once. Otherwise a leaked headless Chromium holds
+    // the Node event loop open and the whole verify process hangs after every
+    // gate has already reported (the observed full-verify timeout).
+    let abandoned = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bound = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => {
+          abandoned = true;
+          reject(new Error(`browser launch timed out after ${launchTimeoutMs}ms`));
+        },
+        launchTimeoutMs,
+      );
+    });
+    const inflight = acquire();
+    try {
+      await Promise.race([inflight, bound]);
+    } catch (e) {
+      clearTimeout(timer);
+      // Late-arrival reap: whatever acquire() managed to build before or
+      // after the bound fired is torn down; a still-pending acquire closes
+      // what it builds the moment it resolves.
+      const reap = async (): Promise<void> => {
+        try {
+          await this.browser?.close?.();
+        } catch { /* already gone */ }
+        try {
+          await this.context?.close?.();
+        } catch { /* already gone */ }
+        this.browser = null;
+        this.context = null;
+        this.page = null;
+      };
+      if (abandoned) {
+        // Reap the ORIGINAL in-flight acquisition when it eventually settles
+        // — never a second acquire() call, which would spawn a duplicate
+        // browser while the stalled one is still pending.
+        void inflight.then(reap, reap);
+      } else {
+        await reap();
+      }
+      throw e;
+    }
+    clearTimeout(timer);
 
     this.attachErrorCapture();
     return this;

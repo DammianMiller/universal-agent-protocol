@@ -23,6 +23,8 @@ const lazy = {
   agent: () => import('../cli/agent.js').then((m) => m.agentCommand),
   deploy: () => import('../cli/deploy.js').then((m) => m.deployCommand),
   syndicate: () => import('../cli/syndicate.js').then((m) => m.syndicateCommand),
+  syndicateInstall: () => import('../cli/syndicate-install.js').then((m) => m.installCommand),
+  connect: () => import('../cli/connect.js').then((m) => m.connectCommand),
   task: () => import('../cli/task.js').then((m) => m.taskCommand),
   model: () => import('../cli/model.js').then((m) => m.registerModelCommands),
   mcpRouter: () => import('../cli/mcp-router.js').then((m) => m.mcpRouterCommand),
@@ -1883,6 +1885,16 @@ program
   );
 
 program
+  .command('connect')
+  .description('Point this repo at a UAP control plane tenant (writes .uap/plane.env, verifies the key)')
+  .requiredOption('-u, --url <url>', 'Control plane base URL')
+  .requiredOption('--org-key <key>', 'Org key (uapok_…) for this tenant')
+  .option('-r, --repo <dir>', 'Repo root to write .uap/plane.env into (default cwd)')
+  .action(async (options) => {
+    (await lazy.connect())(options);
+  });
+
+program
   .command('syndicate')
   .description('Push local artifacts to a UAP control plane for judged syndication')
   .addCommand(
@@ -1943,6 +1955,20 @@ program
       .option('-r, --repo <dir>', 'Repo holding .uap/plane.env')
       .action(async (namespaceId, verdict, options) => {
         (await lazy.syndicate())('override', { ...options, namespace: namespaceId, verdict });
+      })
+  )
+  .addCommand(
+    new Command('install')
+      .description('Install the plane-approved share bundle into this repo (skills, droids, policies, patterns, memories)')
+      .option('-u, --url <url>', 'Control plane base URL (default UAP_PLANE_URL or .uap/plane.env)')
+      .option('--token <key>', 'Org key (uapok_…) with syndication:read')
+      .option('--width <width>', 'Bundle width: team | org | global', 'global')
+      .option('--types <list>', 'Comma-separated types: skill,droid,policy,pattern,memory')
+      .option('-r, --repo <dir>', 'Repo root to install into (default cwd)')
+      .option('--dry-run', 'Print what would be installed without writing')
+      .option('--force', 'Overwrite files even when the on-disk hash already matches')
+      .action(async (options) => {
+        (await lazy.syndicateInstall())(options);
       })
   )
   .command('deploy')

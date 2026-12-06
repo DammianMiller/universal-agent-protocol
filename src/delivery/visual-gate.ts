@@ -805,7 +805,12 @@ export async function runVisualGate(
         // 7.3s locally three runs out of three, dead at exactly 60111ms in CI,
         // which is the test budget rather than any failure.
         await Promise.race([
-          browser.launch({ headless: true }),
+          // The WebBrowser-level launchTimeoutMs makes the real browser reap
+          // a late arrival (a stalled launch resolving after the bound) so
+          // the losing launch cannot leak a Chromium that holds the event
+          // loop open — the outer race alone returns `skipped` while the
+          // process hangs past the verify harness timeout.
+          browser.launch({ headless: true, launchTimeoutMs }),
           delay(launchTimeoutMs).then(() => {
             throw new Error(`launch timed out after ${launchTimeoutMs}ms`);
           }),
