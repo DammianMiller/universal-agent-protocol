@@ -162,6 +162,67 @@ evaluation, accepted-runs as the headline metric), hardened for this repo:
   + enforcement, which the COMPARISON.md "suggests vs blocks" axis already
   argues.
 
+## Extension: beat each camp with its own showcase
+
+Every paradigm camps on a promotional demo — the scenario its authors chose
+because it flatters the approach. The strongest showcase runs **that exact
+demo, natively vs under UAP**, with the same frozen outer evaluation. If UAP
+wins (or honestly matches) on the opponents' chosen ground, the claim is
+harder to dismiss than a benchmark of our own choosing.
+
+| Camp | Their showcase (source) | What it demonstrates | Benchmark task |
+|---|---|---|---|
+| SOP pipelines | MetaGPT: one sentence → "software company" emits PRD, design, complete Flappy Bird (r/ChatGPT showcase; MetaGPT repo demo) | Role-pipeline magic from a one-liner | **T4**: the same one-sentence game brief, N native MetaGPT/ChatDev runs vs UAP runs |
+| SOP pipelines | ChatDev: one sentence → playable 2048/Flappy Bird (OpenBMB/ChatDev README) | Chat-chain company | same T4 cell, ChatDev arm |
+| Autonomous loops | Devin launch demos: sphinx bug fix, end-to-end Perplexity clone built + deployed (Cognition "Introducing Devin") | Full autonomy on real repos | **T5**: a real SWE-bench-Verified-adjacent repo bugfix with its canonical test patch as the frozen outer gate |
+| Autonomous loops | OpenHands: SWE-bench Verified resolution rate as headline (86k stars) | Benchmark-scored autonomy | same T5 cell, OpenHands arm |
+| SDD | spec-kit quickstart: photo organizer (`/speckit-specify Build a photo organizer…`) | Structured spec → working app | **T6**: photo-organizer brief through native spec-kit vs UAP-hosted SDD |
+
+**Fairness rules** (added by this extension, they matter):
+
+- T4 has no acceptance spec by construction — one sentence. The outer
+  evaluation is **baseline-anchored**: a human-adjudicated reference run
+  produces the manifest (controls, physics, score rule), frozen before any
+  arm runs. This itself showcases UAP's decoder-first machinery: the missing
+  spec is the SOP camp's unexamined cost, and the metric that exposes it is
+  **intent-lapse count** — behaviors in the reference run dropped by an arm.
+- T5's outer gate is the issue's canonical test patch (SWE-bench's own
+  design) — the strongest possible independent answer key, and the hardest
+  case for UAP's fail-closed story because the fix surface is upstream code
+  UAP does not own. Disclose that UAP runs in a worktree on a vendored copy.
+- Native arms get their authors' recommended setup, no sandbagging; costs
+  reported per arm (MetaGPT's own paper already reports its token cost per
+  line, 126.5–124.3 vs ChatDev's 248.9 — we extend that cost axis to
+  wall-clock and acceptance).
+
+**Hypotheses added (H4–H6), falsifiable**:
+
+- H4 (vs SOP): on T4, UAP arms pass the baseline-anchored manifest at ≥ the
+  native SOP rate with less wall time and fewer tokens than the pipeline
+  arms (MetaGPT's artifact ceremony buys structure, not correctness — and
+  the reference-anchored probe set tests exactly whether that structure
+  reaches the behavior).
+- H5 (vs autonomous loops): on T5, UAP's gate loop matches OpenHands-class
+  acceptance on the canonical tests while leaving a reviewable verdict and
+  zero policy violations; where the autonomous arm is faster, the delta is
+  reported without spin — Devin/OpenHands are good, the claim is governance
+  at equal acceptance, not raw speed supremacy.
+- H6 (the showcase headline): on EVERY task, UAP's accepted-run rate is
+  never lower than the best native arm at equal or lower cost, and is the
+  only condition with a deterministic, re-runnable acceptance record. If any
+  native arm beats UAP on its own demo, the results doc publishes that too —
+  the demonstration is only credible if it can lose.
+
+**Execution delta from the original protocol**: T4/T6 add two more briefs and
+two more native harness installs (MetaGPT or ChatDev via pip; spec-kit via
+`uv tool install specify-cli`); T5 needs one vendored repo + its test patch
+(SWE-bench Verified task selected by deterministic rule: smallest patch in a
+JS/TS repo so the interaction/visual gates can also run). Harness runner
+scripts per native arm live in `benchmarks/paradigm/` next to the UAP arms.
+  benchmark shows where each wins.**" Superiority demonstrated as subsumption
+  + enforcement, which the COMPARISON.md "suggests vs blocks" axis already
+  argues.
+
 ## Execution order and estimates
 
 1. P1 spec importer (largest piece; manifest schema and EARS/GWT parsers,
@@ -185,9 +246,12 @@ system, bench directory. No new enforcement plane.
 - Jain, "Are Harnesses Worth the Cost?" (martinfowler.com, 2026-10-13) —
   paired-run methodology, 3/10→10/10 + 33%-cost result, "executable attention."
 - github/spec-kit README (v1.0, 2026-11) — command surface, extensions,
-  converge loop.
-- MetaGPT (arXiv 2308.00352, ICLR 2024); ChatDev (arXiv 2307.08574) — SOP
-  pipelines, tokens-per-line comparison.
+  converge loop; photo-organizer quickstart.
+- MetaGPT (arXiv 2308.00352, ICLR 2024); ChatDev (arXiv 2307.08574,
+  OpenBMB/ChatDev README) — SOP pipelines, tokens-per-line, one-sentence game
+  demos (Flappy Bird/2048 showcases).
+- Cognition, "Introducing Devin" (2024) — sphinx bugfix + Perplexity clone
+  launch demos; SWE-bench framing. OpenHands SWE-bench showcase (2026).
 - Autonomous-agent landscape surveys (2026): loop convergence, SWE-bench
   trajectory.
 - Internal: `docs/reference/COMPARISON.md` §4; delivery manifest specHash
