@@ -13,6 +13,15 @@ import { buildWatchdogInitScript, watchdogSampleScript } from './watchdog.js';
 import { delay, type InteractionDriver, type ReadResult } from './driver.js';
 import type { Step } from './types.js';
 
+/**
+ * Hard bound on starting the interaction browser — the same doctrine and the
+ * same figure as the visual gate's DEFAULT_LAUNCH_TIMEOUT_MS (visual-gate.ts):
+ * starting a browser should take seconds; beyond this it is not coming up,
+ * and the gate must fail open to its skipped verdict instead of stalling the
+ * whole verify run.
+ */
+const DEFAULT_LAUNCH_TIMEOUT_MS = 20_000;
+
 /** The subset of WebBrowser the driver needs — keeps tests free of a browser. */
 export interface PointerBrowser {
   launch(opts?: Record<string, unknown>): Promise<unknown>;
@@ -38,6 +47,13 @@ export interface WebDriverOptions {
   /** Directory that becomes the server root (default: the project root). */
   webRoot?: string;
   browserFactory?: () => Promise<PointerBrowser>;
+  /**
+   * Hard bound on the browser launch in ms (default 20s, matching the visual
+   * gate). A launch that exceeds it fails the driver's start with a
+   * launch-timeout error, which the gate reports as an infrastructure skip —
+   * not an artifact defect.
+   */
+  launchTimeoutMs?: number;
   serverFactory?: (
     dir: string,
     entry: string,
@@ -88,7 +104,39 @@ export class WebInteractionDriver implements InteractionDriver {
     this.browser = this.opts.browserFactory
       ? await this.opts.browserFactory()
       : await loadRealBrowser();
-    await this.browser.launch({ headless: true });
+    // BOUNDED, same doctrine as the visual gate's launch race (its
+    // DEFAULT_LAUNCH_TIMEOUT_MS): a browser that hangs on launch (stalled
+    // first-run download, wedged binary) never returns, and an unbounded
+    // launch never reaches the fail-open path below — it stalls the whole
+    // `uap verify` until the harness kills it. WebBrowser enforces the same
+    // bound internally (and reaps a late-arriving browser), so passing the
+    // option here makes the rejection carry a clear launch-timeout message
+    // and leaves no orphaned Chromium holding the event loop open.
+    const launchTimeoutMs = this.opts.launchTimeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS;
+    try {
+      await Promise.race([
+        // WebBrowser enforces the same bound internally and reaps a
+        // late-arriving browser; the outer race also bounds INJECTED test
+        // browsers that ignore the option — same doctrine as the visual
+        // gate's launch race (visual-gate.ts, DEFAULT_LAUNCH_TIMEOUT_MS).
+        this.browser.launch({ headless: true, launchTimeoutMs }),
+        delay(launchTimeoutMs).then(() => {
+          throw new Error(`browser launch timed out after ${launchTimeoutMs}ms`);
+        }),
+      ]);
+    } catch (e) {
+      // Infrastructure failed before the browser was usable: tear down the
+      // static server so a skipped verdict leaves nothing listening.
+      try {
+        this.server?.close();
+      } catch { /* best effort */ }
+      this.server = null;
+      try {
+        await this.browser.close?.();
+      } catch { /* never came up */ }
+      this.browser = null;
+      throw e;
+    }
     // MUST precede goto: the watchdog wraps requestAnimationFrame before the
     // page's own scripts capture a reference to it.
     await this.browser.addInitScript(buildWatchdogInitScript(this.watchGlobal));

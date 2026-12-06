@@ -240,6 +240,8 @@ if (import.meta.url.endsWith(process.argv[1] ?? '')) {
       ? JSON.parse(process.env.CONTEXT_SIZES)
       : [100, 500, 1000, 2000, 4000, 8000, 16000, 32000],
     measurementRuns: parseInt(process.env.MEASUREMENT_RUNS || '5', 10),
+    maxTokens: parseInt(process.env.MAX_TOKENS || '100', 10),
+    temperature: parseFloat(process.env.TEMPERATURE || '0.7'),
   };
 
   console.log('🔬 Qwen3.5 Token Throughput Benchmark');
