@@ -3845,6 +3845,16 @@ def _apply_thinking_grammar(request_body: dict) -> None:
         return
     if request_body.get("grammar"):
         return
+    # A request that carries its own structured-output contract (response_format
+    # json_schema) must not ALSO get the thinking GBNF: engines that map
+    # response_format onto a grammar_schema field (measured 2026-12-06, basalt
+    # qwen4-nvfp4 arm with --gbnf-grammar on) reject the pair with HTTP 400
+    # "grammar, grammar_schema: a request cannot hold both", which surfaced to
+    # the client as an endless 529 retry loop. The client's own JSON contract
+    # wins; the thinking header is not enforced on that turn.
+    fmt = request_body.get("response_format")
+    if isinstance(fmt, dict) and fmt.get("type") in ("json_schema", "json_object"):
+        return
     request_body["grammar"] = THINKING_GBNF
 
 def _resolve_passthrough_models() -> list[str]:

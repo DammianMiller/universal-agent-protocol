@@ -14,15 +14,24 @@ ARM="${1:?arm required}"
 RUN="${2:?run id required}"
 TASK="${3:-t4}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"          # benchmarks/paradigm
-REPO="$(cd "$ROOT/../../.." && pwd)"              # worktree root
+REPO="$(cd "$ROOT/../.." && pwd)"                 # worktree root
 BRIEF="$ROOT/briefs/${TASK}-game.md"
 OUT="$ROOT/results/${ARM}-${RUN}"
 SANDBOX="/tmp/paradigm-bench/${ARM}-${RUN}"
 MODEL_BASE="${PARADIGM_MODEL_BASE:-http://127.0.0.1:8080/v1}"
 MODEL_ID="${PARADIGM_MODEL_ID:-Qwen4-35B-A3B}"
 TIMEOUT_S="${PARADIGM_TIMEOUT_S:-1800}"
+# The governed arm runs THIS tree's CLI (UAP_PROXY_ENDPOINT override lives in
+# this build), pointed at the benchmark's own proxy instance (:4002) so the
+# protected :4000 service is untouched.
+UAP_BIN="${UAP_BIN:-node $REPO/dist/bin/cli.js}"
+UAP_PROXY_ENDPOINT="${UAP_PROXY_ENDPOINT:-${PARADIGM_PROXY_ENDPOINT:-http://127.0.0.1:4002/v1}}"
 
 BRIEF_TEXT="$(sed -n '/^---$/,/^---$/p' "$BRIEF" | sed '1d;$d')"
+# Guarded stale-OUT purge: validate OUT is non-empty and not root, then clear contents before recreation.
+if [ -n "$OUT" ] && [ "$OUT" != "/" ]; then
+  rm -rf "${OUT:?}"/*
+fi
 mkdir -p "$OUT" "$SANDBOX"
 START_MS=$(date +%s)
 
@@ -68,22 +77,52 @@ EOF
     ;;
 
   uap-agile)
+    # Fresh sandbox every run: uap deliver DETACHES its mission and locks the
+    # project, so a stale sandbox would either refuse the new launch ("already
+    # running") or resume a checkpointed old mission — both corrupt the run.
+    rm -rf "$SANDBOX"
+    mkdir -p "$SANDBOX"
     cd "$SANDBOX"
     git init -q 2>/dev/null || true
     log "initializing UAP project (the governed-agile arm)"
-    uap init -p all > "$OUT/init.log" 2>&1 || uap init > "$OUT/init.log" 2>&1 || true
-    log "running uap deliver (model: local-auto via fleet endpoint)"
+    UAP_PROXY_ENDPOINT="$UAP_PROXY_ENDPOINT" \
+      $UAP_BIN init -p all > "$OUT/init.log" 2>&1 || \
+      UAP_PROXY_ENDPOINT="$UAP_PROXY_ENDPOINT" $UAP_BIN init > "$OUT/init.log" 2>&1 || true
+    log "running uap deliver (model: local-auto via the bench proxy)"
+    # UAP_PROXY_ENDPOINT routes local-auto at the bench proxy instance (see
+    # header note); the default :4000 service stays untouched.
     UAP_DELIVER_MODEL="${UAP_DELIVER_MODEL:-local-auto}" \
-      timeout "$TIMEOUT_S" uap deliver "$BRIEF_TEXT" > "$OUT/agent.log" 2>&1
+      UAP_PROXY_ENDPOINT="$UAP_PROXY_ENDPOINT" \
+      timeout "$TIMEOUT_S" $UAP_BIN deliver "$BRIEF_TEXT" > "$OUT/agent.log" 2>&1
     RC=$?
-    log "deliver exit: $RC"
+    log "deliver launcher exit: $RC (deliver detaches; awaiting the mission)"
+    # Await the detached mission to its terminal state, bounded by the same
+    # budget: --await-run returns within ~a minute with "still running" as an
+    # answer, so poll until it reports the run finished or the budget dies.
+    DEADLINE=$(( $(date +%s) + TIMEOUT_S ))
+    while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+      # Only THIS project's mission counts: match live `uap deliver` processes
+      # whose cwd is the sandbox (other concurrent missions must not end our wait).
+      live=""
+      for p in $(pgrep -f "uap deliver" 2>/dev/null); do
+        [ "$(readlink /proc/$p/cwd 2>/dev/null)" = "$SANDBOX" ] && live="$p"
+      done
+      [ -z "$live" ] && break
+      sleep 20
+    done
+    UAP_PROXY_ENDPOINT="$UAP_PROXY_ENDPOINT" $UAP_BIN deliver --await-run >> "$OUT/agent.log" 2>&1 || true
+    log "deliver mission awaited (poll loop exited)"
     copy_artifact
     ;;
 
   chatdev)
     cd "$SANDBOX"
     log "installing ChatDev (native SOP arm, source layout per its README)"
-    git clone -q --depth 1 https://github.com/OpenBMB/ChatDev.git chatdev-src > "$OUT/install.log" 2>&1
+    # Pin to v1.1.1: upstream main rewrote run.py into the ChatDev_new graph-executor CLI
+    # (--path/--fn-module, no --task/--org/--config). The v1.1.1 tag is the paper-era SOP
+    # chat-chain the benchmark compares against.
+    git clone -q --depth 1 --branch v1.1.1 https://github.com/OpenBMB/ChatDev.git chatdev-src > "$OUT/install.log" 2>&1
+    # Audit: no post-clone git checkout/pull may override the pinned v1.1.1 state.
     cd chatdev-src || { log "clone failed"; echo '{"blocked":"clone failed"}' > "$OUT/blocked.json"; exit 0; }
     uv venv .venv --python 3.12 >> "$OUT/install.log" 2>&1
     VIRTUAL_ENV="$SANDBOX/chatdev-src/.venv" uv pip install -r requirements.txt >> "$OUT/install.log" 2>&1
