@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "kind": "web",
+  "entry": "index.html",
+  "specHash": "t4-frozen-outer-v1",
+  "generatedAt": "2026-12-06T00:00:00.000Z",
+  "requirements": [
+    { "id": "R1", "text": "renders the game on a canvas element", "source": "briefs/t4-game.md" },
+    { "id": "R2", "text": "shows the current score in the DOM in an element with id 'score'", "source": "briefs/t4-game.md" },
+    { "id": "R3", "text": "the bird falls under gravity — the scene animates without input", "source": "briefs/t4-game.md" },
+    { "id": "R4", "text": "pressing Space or clicking makes the bird flap upward", "source": "briefs/t4-game.md" },
+    { "id": "R5", "text": "the score increments by 1 each time the bird passes a pipe (the page exposes the window.__uapPassPipe() test hook so automated verification can drive a pass)", "source": "briefs/t4-game.md" },
+    { "id": "R6", "text": "hitting a pipe or the ground shows a game-over element with id 'gameover'", "source": "briefs/t4-game.md" },
+    { "id": "R7", "text": "pressing R restarts the game after game over", "source": "briefs/t4-game.md" },
+    { "id": "R8", "text": "the page exposes window.__flappyY (number, updated per frame) and window.__gameOver (boolean)", "source": "briefs/t4-game.md" },
+    { "id": "R9", "text": "no external network dependencies — plain HTML/CSS/JS only", "source": "briefs/t4-game.md" }
+  ],
+  "probes": [
+    {
+      "id": "P1-renders",
+      "requirementIds": ["R1", "R8", "R9"],
+      "mode": "core",
+      "description": "canvas exists and the testing contract variables are exposed",
+      "steps": [{ "do": "wait", "ms": 600 }],
+      "asserts": [
+        { "expect": "truthy", "expr": "!!document.querySelector('canvas')", "label": "canvas present" },
+        { "expect": "truthy", "expr": "typeof window.__flappyY === 'number' && isFinite(window.__flappyY)", "label": "__flappyY exposed" },
+        { "expect": "truthy", "expr": "typeof window.__gameOver === 'boolean'", "label": "__gameOver exposed" }
+      ]
+    },
+    {
+      "id": "P2-score-surface",
+      "requirementIds": ["R2"],
+      "mode": "core",
+      "description": "the score surface exists in the DOM",
+      "steps": [{ "do": "wait", "ms": 300 }],
+      "asserts": [
+        { "expect": "truthy", "expr": "!!document.getElementById('score')", "label": "#score present" }
+      ]
+    },
+    {
+      "id": "P3-animates",
+      "requirementIds": ["R3"],
+      "mode": "core",
+      "description": "the scene animates without any input (gravity at work)",
+      "steps": [{ "do": "wait", "ms": 600 }],
+      "asserts": [
+        { "expect": "frameChanges", "overMs": 1500, "label": "scene animates" }
+      ]
+    },
+    {
+      "id": "P4-flap",
+      "requirementIds": ["R4"],
+      "mode": "core",
+      "description": "a Space press produces a flap (the flap counter rises)",
+      "steps": [
+        { "do": "wait", "ms": 500 },
+        { "do": "key", "key": " " },
+        { "do": "wait", "ms": 300 }
+      ],
+      "asserts": [
+        { "expect": "increases", "expr": "window.__flapCount", "overMs": 4000, "by": 1, "label": "flap registered on Space" }
+      ]
+    },
+    {
+      "id": "P5-score-increments",
+      "requirementIds": ["R5"],
+      "mode": "accelerated",
+      "description": "the mandated test hook records a pipe pass and the score rises (blind play cannot navigate an arbitrary clone — hook-driven per the brief)",
+      "steps": [
+        { "do": "wait", "ms": 400 },
+        { "do": "inject", "expr": "window.__uapPassPipe && window.__uapPassPipe()" }
+      ],
+      "asserts": [
+        { "expect": "increases", "expr": "parseInt((document.getElementById('score')||{}).textContent, 10) || 0", "overMs": 8000, "by": 1, "label": "score rises on a driven pipe pass" }
+      ]
+    },
+    {
+      "id": "P6-game-over",
+      "requirementIds": ["R6", "R8"],
+      "mode": "core",
+      "description": "no input: the bird eventually dies and the game-over surface appears",
+      "steps": [{ "do": "wait", "ms": 20000 }],
+      "asserts": [
+        { "expect": "truthy", "expr": "window.__gameOver === true", "label": "game over reached" },
+        { "expect": "truthy", "expr": "!!document.getElementById('gameover')", "label": "#gameover present" }
+      ]
+    },
+    {
+      "id": "P7-restart",
+      "requirementIds": ["R7"],
+      "mode": "core",
+      "description": "after death, R restarts: the flap counter rises again (flap is ignored while dead), proving the game is alive under new input",
+      "steps": [
+        { "do": "wait", "ms": 20000 },
+        { "do": "key", "key": "r" },
+        { "do": "repeat", "times": 3, "steps": [
+          { "do": "key", "key": " " },
+          { "do": "wait", "ms": 300 }
+        ] }
+      ],
+      "asserts": [
+        { "expect": "truthy", "expr": "window.__gameOver === false", "label": "restarted alive" },
+        { "expect": "increases", "expr": "window.__flapCount", "overMs": 6000, "by": 1, "label": "flap accepted after restart" }
+      ]
+    }
+  ]
+}
