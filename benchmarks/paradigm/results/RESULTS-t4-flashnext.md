@@ -69,3 +69,74 @@ iteration loop that burns the budget after 100% inner gates.
   `~/dev/basalt/basalt-v0.7.0-linux-x64` and the pack is downloaded to
   `models/basalt/` — a qwen4-on-basalt-0.7.0 comparison cell is queued for
   when the GPU frees.
+
+---
+
+## Post-fix honest-stack runs (fn7–fn12, 2026-12-07 evening)
+
+The P6 root-cause work turned into a three-hole pipeline fix, each measured
+live:
+
+1. **The self-gate never engaged.** `project-preflight` RE-SEEDS
+   `deliver.escalateModel=qwen38-27b` whenever it is absent — an arm that was
+   not running — so `resolveJudgePlan` marked the judge "distinct" on config
+   alone and skipped the self-gate while the acceptance judge could not
+   answer. Removing the key does not stick (preflight re-seeds); the arm now
+   sets a non-preset sentinel (`none-live`), which fails `hasPreset` and
+   honestly falls to the offline-local path (commit 556da19e authoring
+   prompt; sentinel in `run-arm.sh`).
+2. **The fresh-critic contract then blocked the honest condition.**
+   `resolveCriticEnforcement` blocked any tier-relevant run without a
+   distinct critic — including the run that was about to author the objective
+   self-gate — forcing the operator opt-out that re-enables literal
+   self-judging. It now passes when the objective self-gate will verify the
+   work (`selfGateWillVerify`; commit db201a38, 6 tests in
+   `test/self-gate-authoring-prompt.test.ts`).
+3. **The authored behavioral gate could not run.** The self-gate the mission
+   authored is a real raw-CDP behavioral script ("bird dies on its own (no
+   input): `__gameOver` becomes true"), but it needs the `ws` npm module and
+   the sandbox forbids npm-install to the agent. `run-arm.sh` now provisions
+   it (commits ee733642, 70fb5e14 — note `$OUT` is the results dir; the
+   module must land in the sandbox).
+
+### Results
+
+| run | inner gates | frozen outer probes failed | verdict |
+|---|---|---|---|
+| fn7 (pre-ws) | capped 75% (ws missing) | P1,P3,P4,P5,P6,P7 | FAIL |
+| fn8 (pre-ws) | capped 75% (ws missing) | P1,P4,P5,P6,P7 | FAIL |
+| fn9 (pre-ws) | capped 75% (ws missing) | P6 only | FAIL |
+| fn10 (ws live) | 67→50→75→75→75→**25** (hook drift) | P1,P3,P4,P5,P6,P7 | FAIL |
+| fn11 (ws live) | 67→75→75→75→75→75 | **P5,P6 only** (5/7 pass) | FAIL |
+| fn12 (ws live) | 67→75→75→75 | P1,P3,P4,P5,P6,P7 | FAIL |
+
+Aggregate governed-arm acceptance drops from 1/8 to 1/11 with the honest
+stack — the previous 100% inner gates were partly fiction (an unreachable
+"distinct" judge), and the honest behavioral evidence exposes real failures.
+
+### What the honest stack revealed
+
+- **fn11 is the closest governed run yet on flash-next (5/7 probes)** and its
+  authored gate asserted exactly the P6 shape (no-input death). The artifact
+  still ships `gameState = STATE_MENU` on load — the model wrote the correct
+  behavioral contract into its own gate and still shipped the menu phase.
+- **The gate driver is fragile**: the hand-rolled CDP client intermittently
+  dies with `Runtime.enable wasn't found` against the host chrome, so gate
+  scores do not always reflect artifact state (fn11's manual rerun errors
+  before reporting). A robust driver (playwright-core, already present on the
+  bench host) would make the convergence loop trustworthy.
+- **The turn budget is too small for behavioral convergence**: Small Dense
+  profile allows ~5 turns; every run plateaus at 67–75% and one (fn10)
+  regressed to 25% by editing the contract hooks away in a late turn. The
+  post-green iteration bound cuts the other way here — the mission never
+  reaches green at all.
+- **P6 (auto-start/game-over) remains the universal failure** across every
+  honest run, consistent with the pre-fix diagnosis: it is now measured by
+  the mission's own gate, not just the frozen outer eval.
+
+### Net reading (post-fix)
+
+The unblock worked: the governed arm now authors and executes a real
+behavioral gate instead of trusting a fictional judge. The remaining gap is
+convergence capacity (driver robustness + turn budget), not pipeline
+honesty. Raw arm stays at 80% (4/5); chatdev stays at 0/3.
