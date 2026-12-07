@@ -108,6 +108,13 @@ try:
 except Exception as e:
     print('strip failed:', e)
 PYEOF
+    # The authored self-gate drives the page over raw CDP and needs the 'ws'
+    # npm module; the agent cannot npm-install inside the sandbox (forbidden
+    # shell command). The harness provisions it so the behavioral gate can
+    # actually RUN — measured fn7-fn9: gates capped at 75% on "no CDP
+    # websocket client (node 'ws' module) available" while the artifact
+    # shipped on unverifiable belief.
+    ( cd "$OUT" && npm install --no-save --silent ws > ws-install.log 2>&1 ) || true
     log "running uap deliver (model: local-auto via the bench proxy)"
     # UAP_PROXY_ENDPOINT routes local-auto at the bench proxy instance (see
     # header note); the default :4000 service stays untouched.
