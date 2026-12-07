@@ -88,6 +88,26 @@ EOF
     UAP_PROXY_ENDPOINT="$UAP_PROXY_ENDPOINT" \
       $UAP_BIN init -p all > "$OUT/init.log" 2>&1 || \
       UAP_PROXY_ENDPOINT="$UAP_PROXY_ENDPOINT" $UAP_BIN init > "$OUT/init.log" 2>&1 || true
+    # The project-default .uap.json sets deliver.escalateModel=qwen38-27b — an
+    # arm that is NOT RUNNING during the benchmark. resolveJudgePlan trusts the
+    # config and marks the judge "distinct" on that alone, which SKIPS the
+    # self-gate while the acceptance judge cannot answer (measured fn1-fn6:
+    # missions hit 100% inner gates via a fallback journey and never authored
+    # a behavioral check). project-preflight RE-SEEDS the key when absent, so
+    # removing it does not stick — instead point it at a non-preset sentinel:
+    # resolveJudgePlan's hasPreset check fails on it and the pipeline falls to
+    # the honest offline-local path, where the self-gate script gets authored.
+    python3 - <<'PYEOF'
+import json
+try:
+    p = '.uap.json'
+    d = json.load(open(p))
+    d.setdefault('deliver', {})['escalateModel'] = 'none-live'
+    json.dump(d, open(p, 'w'), indent=2)
+    print('escalateModel -> none-live')
+except Exception as e:
+    print('strip failed:', e)
+PYEOF
     log "running uap deliver (model: local-auto via the bench proxy)"
     # UAP_PROXY_ENDPOINT routes local-auto at the bench proxy instance (see
     # header note); the default :4000 service stays untouched.

@@ -3307,6 +3307,10 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
     distinct: judgeDistinct,
     allowSelfJudge,
     generatorId: model.id,
+    // An objective self-gate the loop must turn green satisfies the contract
+    // the same way a distinct critic would: the verification is no longer the
+    // generator grading itself (needsGateDespiteAcceptance above).
+    selfGateWillVerify: selfJudgingNeedsGate,
   });
   if (criticEnforcement.blocked && options.acceptance) {
     if (options.dryRun) {

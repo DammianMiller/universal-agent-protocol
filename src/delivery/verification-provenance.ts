@@ -100,8 +100,27 @@ export function resolveCriticEnforcement(opts: {
   distinct: boolean;
   allowSelfJudge: boolean;
   generatorId: string;
+  /**
+   * True when the run will author the objective self-gate BECAUSE the judge
+   * is not distinct (needsGateDespiteAcceptance). Measured 2026-12-07,
+   * paradigm-bench T4: the previous two outcomes were both wrong — the run
+   * either trusted a configured-but-dead escalation arm as a "distinct"
+   * judge (fictional distinctness, the acceptance judge never answers) or
+   * blocked the honest condition outright, forcing the operator to opt into
+   * literal self-judging to proceed at all. A runnable script the loop must
+   * turn green is an objective verifier; it is not the self-grading the
+   * fresh-critic contract exists to prevent.
+   */
+  selfGateWillVerify?: boolean;
 }): { blocked: boolean; message?: string } {
-  if (!opts.tierRelevant || opts.distinct || opts.allowSelfJudge) return { blocked: false };
+  if (
+    !opts.tierRelevant ||
+    opts.distinct ||
+    opts.allowSelfJudge ||
+    opts.selfGateWillVerify
+  ) {
+    return { blocked: false };
+  }
   return {
     blocked: true,
     message:

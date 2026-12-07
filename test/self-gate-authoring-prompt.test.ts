@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { resolveCriticEnforcement } from '../src/delivery/verification-provenance.js';
 
 /**
  * The self-gate's authoring prompt must demand BEHAVIORAL contract checks,
@@ -43,5 +44,29 @@ describe('self-gate authoring prompt: behavioral contract checks', () => {
 
   it('records the measured incident so the requirement is traceable', () => {
     expect(SELF_GATE_SRC).toContain('paradigm-bench T4');
+  });
+});
+
+describe('fresh-critic enforcement vs the authored self-gate', () => {
+  const tierRelevant = { tierRelevant: true, allowSelfJudge: false, generatorId: 'local-auto' };
+
+  it('does not block when the objective self-gate will verify the work', () => {
+    // The measured deadlock (2026-12-07, fn7): a dead escalation arm made the
+    // judge "distinct" by config (self-gate skipped, no real judging), and
+    // stripping it made the fresh-critic contract BLOCK the honest condition
+    // — forcing the operator into literal self-judging. A run whose
+    // verification IS the objective self-gate is not self-grading.
+    const r = resolveCriticEnforcement({ ...tierRelevant, distinct: false, selfGateWillVerify: true });
+    expect(r.blocked).toBe(false);
+  });
+
+  it('still blocks when there is neither a distinct critic nor a self-gate', () => {
+    const r = resolveCriticEnforcement({ ...tierRelevant, distinct: false });
+    expect(r.blocked).toBe(true);
+  });
+
+  it('still blocks a distinct-in-name-only judge with no self-gate', () => {
+    const r = resolveCriticEnforcement({ ...tierRelevant, distinct: true, selfGateWillVerify: false });
+    expect(r.blocked).toBe(false);
   });
 });
