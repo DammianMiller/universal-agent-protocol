@@ -32,6 +32,10 @@ import { join } from 'node:path';
 import { runEpics, type Epic, type EpicRunResult } from './epic-controller.js';
 import { lintSourceContracts } from './contract-lint.js';
 import { lintCriteria, resolveCriteriaLint } from './criteria-lint.js';
+import {
+  compileRequirementContracts,
+  formatRequirementContractBlock,
+} from './requirement-contracts.js';
 export { missingMissionFiles } from './mission-files.js';
 import { missingMissionFiles } from './mission-files.js';
 import { foldDeliveryResult } from './delivery-result.js';
@@ -431,9 +435,19 @@ export async function runEpicMission(deps: EpicMissionDeps): Promise<DeliveryRes
       // prompt carries process instructions ("read X first"), prior-epic
       // summaries, and retry feedback — none verifiable from code, so a
       // small judge rejects objectively-green turns against them forever.
+      // Generation-time requirement contracts (loss 10:C): the criteria are
+      // not just acceptance checks the judge applies after the fact — each
+      // is compiled into a build-now contract the builder sees before the
+      // first build turn (the P6 lesson: a requirement that exists only as a
+      // verification check arrives too late).
+      const requirementContracts =
+        epic.criteria?.length
+          ? '\n' + formatRequirementContractBlock(compileRequirementContracts(epic.criteria))
+          : '';
       const epicSpec =
         `EPIC — ${epic.title}:\n${epic.goal}` +
         (epic.criteria?.length ? `\nAcceptance criteria:\n${epic.criteria.map((c) => `- ${c}`).join('\n')}` : '') +
+        requirementContracts +
         (locked.length > 0 ? `\n(Builds against locked contracts: ${locked.join(', ')})` : '') +
         (fillsScaffold ? '\n(FILL epic: no todo!()/NotImplementedError/TODO-throw stub markers may remain in the files it implements; signatures must be unchanged.)' : '') +
         (epic.scaffold ? '\n(SCAFFOLD epic: complete compiling signatures with stub bodies are the DELIVERABLE — unimplemented logic is expected and correct here.)' : '');

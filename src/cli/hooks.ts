@@ -2076,6 +2076,70 @@ export interface DoctorRow {
   note: string;
 }
 
+/**
+ * Per-harness degradation contract: what UAP enforcement actually becomes on
+ * each target, so hook-depth variance is legible instead of discovered.
+ *
+ * `hardGate` describes the edit/bash blocking mechanism WHEN the gate is
+ * installed and wired; `sessionStart` describes how session-start context
+ * injection runs; `advisoryOnly` names the UAP surfaces that degrade to
+ * advice on this target. The doctor prints these as the concrete
+ * "what is hard-gated vs advisory here" statement per install.
+ */
+export interface HookContract {
+  hardGate: string;
+  sessionStart: 'hook' | 'plugin' | 'manual' | 'none';
+  advisoryOnly: string[];
+}
+
+export const HOOK_CONTRACTS: Record<HooksTarget, HookContract> = {
+  claude: {
+    hardGate: 'edit/bash blocked at PreToolUse (hook exit 2)',
+    sessionStart: 'hook',
+    advisoryOnly: [],
+  },
+  vscode: {
+    hardGate: 'edit/bash blocked at PreToolUse (hook exit 2)',
+    sessionStart: 'hook',
+    advisoryOnly: [],
+  },
+  cursor: {
+    hardGate: 'edit/bash blocked at preToolUse (hook exit 2)',
+    sessionStart: 'hook',
+    advisoryOnly: [],
+  },
+  factory: {
+    hardGate: 'edit/bash blocked at PreToolUse (hook exit 2)',
+    sessionStart: 'hook',
+    advisoryOnly: [],
+  },
+  opencode: {
+    hardGate: 'edit/bash blocked by the plugin (execute.before throws)',
+    sessionStart: 'plugin',
+    advisoryOnly: ['the .sh session-start hook never runs — context arrives through the plugin only'],
+  },
+  omp: {
+    hardGate: 'edit/bash blocked at preToolUsePolicyGate (settings.json)',
+    sessionStart: 'hook',
+    advisoryOnly: [],
+  },
+  hermes: {
+    hardGate: 'tool calls blocked at pre_tool_call (~/.hermes/config.yaml, global)',
+    sessionStart: 'hook',
+    advisoryOnly: ['global config: one install covers every hermes project on the machine'],
+  },
+  codex: {
+    hardGate: 'MCP-gated only — no native pre-tool hook event for codex edit/bash; calls that bypass the MCP server are ungated',
+    sessionStart: 'manual',
+    advisoryOnly: ['edit/bash blocking depends on the MCP server being configured and used'],
+  },
+  forgecode: {
+    hardGate: 'none — no pre-tool block path',
+    sessionStart: 'plugin',
+    advisoryOnly: ['every policy degrades to injected context; nothing is hard-blocked'],
+  },
+};
+
 function fileIncludes(path: string, needle: string): boolean {
   try {
     return existsSync(path) && readFileSync(path, 'utf-8').includes(needle);
@@ -2200,6 +2264,30 @@ function hooksDoctor(cwd: string, targets: HooksTarget[]): void {
     console.log(chalk.green.bold('  All gateable platforms have the policy gate installed and wired.'));
     console.log(chalk.dim('  (codex = MCP-gated; forgecode = advisory — harness limits)\n'));
   }
+  // Degradation contract: the concrete "what is hard-gated vs advisory here"
+  // statement per install. Hook depth varies by harness; this makes the
+  // variance legible instead of discovered mid-run.
+  console.log(chalk.bold('  Degradation contract (what enforcement becomes per harness)\n'));
+  for (const r of rows) {
+    const c = HOOK_CONTRACTS[r.platform];
+    const installed = r.scriptPresent && r.wired;
+    const gate = installed
+      ? chalk.green(c.hardGate)
+      : chalk.yellow(`gate not installed — everything advisory (install: uap hooks install -t ${r.platform})`);
+    console.log(`  ${chalk.bold(r.platform.padEnd(10))} ${gate}`);
+    const ss = c.sessionStart === 'hook'
+      ? 'session-start injection: hook'
+      : c.sessionStart === 'plugin'
+        ? 'session-start injection: plugin only'
+        : c.sessionStart === 'manual'
+          ? 'session-start injection: manual (bash .codex/hooks/session-start.sh)'
+          : 'session-start injection: none';
+    console.log(`             ${chalk.dim(ss)}`);
+    for (const a of c.advisoryOnly) {
+      console.log(`             ${chalk.yellow('⚠ advisory: ' + a)}`);
+    }
+  }
+  console.log('');
 }
 
 async function showHermesStatus(_cwd: string): Promise<void> {

@@ -29,6 +29,7 @@ Escape hatch (justify in the plan/PR): UAP_PLAN_VALIDATE_OFF=1.
 """
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import os
@@ -107,10 +108,43 @@ def _target(args: dict) -> str:
     return ""
 
 
-def _is_plan_file(target: str) -> bool:
+def _declared_spec_globs() -> list[str]:
+    """`spec.paths` globs from .uap.json (loss 11 remediation): declared plan
+    locations the filename stem regex cannot see (a spec named ROADMAP.md,
+    requirements under a specs/ tree).
+
+    Zero-config stays the default: an absent, malformed, or non-list key
+    yields [] and the gate behaves exactly as before. Failing OPEN to the
+    empty list keeps a broken config from widening the gate.
+    """
+    try:
+        root = Path(os.environ.get("UAP_MAIN_ROOT") or os.getcwd())
+        cfg = json.loads((root / ".uap.json").read_text())
+        paths = cfg.get("spec", {}).get("paths", [])
+        if not isinstance(paths, list):
+            return []
+        return [p for p in paths if isinstance(p, str) and p]
+    except Exception:  # noqa: BLE001 - unreadable config must not break the tool call
+        return []
+
+
+def _matches_declared_spec(posix: str, globs: list[str]) -> bool:
+    for pat in globs:
+        if fnmatch.fnmatch(posix, pat) or fnmatch.fnmatch(posix.lstrip("./"), pat):
+            return True
+        # `**/` in a glob means "any leading directories"; fnmatch has no
+        # cross-slash `**`, so an anchored pattern also tries the bare suffix.
+        if pat.startswith("**/") and fnmatch.fnmatch(posix, pat[3:]):
+            return True
+    return False
+
+
+def _is_plan_file(target: str, declared_globs: list[str] | None = None) -> bool:
     if not target:
         return False
     posix = target.replace(os.sep, "/")
+    if _matches_declared_spec(posix, declared_globs or []):
+        return True
     if re.search(r"(^|/)plans?/", posix, re.IGNORECASE):  # any file under plans/
         return True
     name = posix.rsplit("/", 1)[-1]
@@ -207,7 +241,7 @@ def main() -> None:
     # the old gate ask for validation of a file that did not exist.
     if op in EDIT_OPS:
         target = _target(args)
-        if not _is_plan_file(target):
+        if not _is_plan_file(target, _declared_spec_globs()):
             emit(True, "not a plan artifact")
         # Only track what `uap plan validate` can actually validate.
         if not _inside_project(target):

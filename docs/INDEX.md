@@ -59,6 +59,7 @@ Full map: **[The UAP Delivery Pipeline](guides/DELIVERY_PIPELINE.md)**.
 | [Sandbox](guides/SANDBOX.md) | Kernel-level (bubblewrap) write isolation: the boundary that survives `--dangerously-skip-permissions` |
 | [Policies](guides/POLICIES.md) | Executable policy gates that block non-compliant tool calls |
 | [**PR Review**](guides/PR_REVIEW.md) | The review line end to end: pre-pass, parallel reviewer council, verdict artifact, ship gates, what the operator keeps ⭐ |
+| [Composition with OPA & PR review tools](guides/COMPOSITION.md) | Meeting multi-tenant needs with the surrounding tools: OPA at the tool plane, CodeRabbit/Greptile at the PR, where each stops and UAP picks up |
 | [**Policy Selection & Recommendations**](guides/POLICY_SELECTION.md) | Which policies to enable for your workflow: a recommended core + tailored sets by scenario; `uap policy recommend` ⭐ |
 | [Pay2U Policy Pack](guides/POLICY_PACK_PAY2U.md) | The pay2u-tailored policy bundle |
 | [Multi-Model Routing](guides/MULTI_MODEL.md) | Plan → route → execute across 7 model profiles |
@@ -90,6 +91,7 @@ Full map: **[The UAP Delivery Pipeline](guides/DELIVERY_PIPELINE.md)**.
 |---|---|
 | [CLI](reference/CLI.md) | Every `uap` command and flag |
 | [Comparison](reference/COMPARISON.md) | UAP vs other agent harnesses and adjacent tooling (memory, orchestration, spec-driven, review/policy): positioning, honest trade-offs, sources |
+| [Plugin Registry Contract](reference/REGISTRY.md) | Groundwork for the community route: the manifest a future registry would validate, and what stays out of scope until a trust root exists |
 | [API](reference/API.md) | Programmatic API surface |
 | [Features](reference/FEATURES.md) | Full feature catalog, mapped to the pipeline stages |
 | [Patterns](reference/PATTERNS.md) | The 23 Terminal-Bench patterns |

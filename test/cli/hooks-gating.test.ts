@@ -11,7 +11,7 @@ import { spawnSync, spawn } from 'child_process';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, copyFileSync, readdirSync, symlinkSync, lstatSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { hooksCommand, auditPlatform } from '../../src/cli/hooks.js';
+import { hooksCommand, auditPlatform, HOOK_CONTRACTS } from '../../src/cli/hooks.js';
 
 const TEMPLATE_GATE = join(process.cwd(), 'templates', 'hooks', 'uap-policy-gate-hermes.sh');
 
@@ -52,6 +52,32 @@ describe('policy-gate parity', () => {
     await hooksCommand('install', { target: 'forgecode', projectDir: proj });
     expect(auditPlatform(proj, 'codex').tier).toBe('mcp');
     expect(auditPlatform(proj, 'forgecode').tier).toBe('advisory');
+  });
+
+  it('publishes a degradation contract for every supported target', () => {
+    for (const t of ['claude', 'vscode', 'cursor', 'factory', 'opencode', 'omp', 'hermes', 'codex', 'forgecode'] as const) {
+      const c = HOOK_CONTRACTS[t];
+      expect(c.hardGate.length, t).toBeGreaterThan(0);
+      expect(['hook', 'plugin', 'manual', 'none'], t).toContain(c.sessionStart);
+      expect(Array.isArray(c.advisoryOnly), t).toBe(true);
+    }
+    // The two harness-limited targets must say so explicitly, not bury it.
+    expect(HOOK_CONTRACTS.forgecode.hardGate).toMatch(/none/);
+    expect(HOOK_CONTRACTS.codex.hardGate).toMatch(/MCP-gated only/);
+  });
+
+  it('contract strength follows the install: wired = hard gate, missing = advisory', async () => {
+    // Unwired claude: doctor must show the advisory fallback, not a hard gate.
+    const unwired = auditPlatform(proj, 'claude');
+    expect(unwired.scriptPresent).toBe(false);
+    expect(unwired.wired).toBe(false);
+    await hooksCommand('install', { target: 'claude', projectDir: proj });
+    const wired = auditPlatform(proj, 'claude');
+    expect(wired.scriptPresent).toBe(true);
+    expect(wired.wired).toBe(true);
+    // And the contract for a wired claude names a real blocking mechanism.
+    expect(HOOK_CONTRACTS.claude.hardGate).toMatch(/blocked at PreToolUse/);
+    expect(HOOK_CONTRACTS.claude.advisoryOnly).toEqual([]);
   });
 
   it('installs Hermes into a global config with pre_tool_call gate + MCP server', async () => {

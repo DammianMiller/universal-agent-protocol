@@ -16,6 +16,21 @@ plan-like name (`PLAN.md`, `*-plan.md`, `plan-*.md`, `implementation-plan.md`,
 `*.plan.md`). `planning.md`, `explanation.md`, and plural-but-unrelated names
 are NOT plan artifacts.
 
+**Declared spec paths** (loss 11 remediation): the stem regex cannot see a
+spec named `ROADMAP.md` or requirements living under a `specs/` tree. A
+`.uap.json` key declares them alongside the built-in rules, with zero-config
+staying the default:
+
+```json
+{ "spec": { "paths": ["docs/specs/**", "ROADMAP.md"] } }
+```
+
+Declared paths are fnmatch globs matched against the repo-relative path (a
+leading `**/` also matches the bare suffix). A malformed or non-list key
+fails open to the empty list — a broken config never widens the gate. A
+declared-path write gets the full gate: recorded pending, build blocked until
+validated.
+
 On a blocked build the agent MUST:
 
 1. Run the prompt `validate the plan` — review assumptions, gaps, risks, and

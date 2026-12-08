@@ -38,6 +38,48 @@ uap config wizard               # interactive expert configurator (also: uap set
 
 <a id="delivery"></a>Whether coding routes through `uap deliver` and how hard the gates block.
 
+### `spec.paths`
+
+| | |
+|---|---|
+| **Where** | `.uap.json` |
+| **Type** | list of fnmatch globs |
+| **Default** | `[]` (stem-regex recognition only) |
+
+Declares plan/spec locations the plan gate's filename stem regex cannot see —
+a spec named `ROADMAP.md`, requirements under `docs/specs/**`. A write to a
+declared path is recorded as a pending plan exactly like `PLAN.md` would be,
+and a build stays blocked until `uap plan validate` records it. A malformed or
+non-list key fails open to the empty list: a broken config never widens the
+gate.
+
+```json
+{ "spec": { "paths": ["docs/specs/**", "ROADMAP.md"] } }
+```
+
+**Recommendation:** set it whenever your project keeps specs outside `plans/`
+and under non-plan names — undeclared specs are ungoverned by design, so the
+declaration is what makes them governed.
+
+### `delivery.harnessSelfVerifies`
+
+| | |
+|---|---|
+| **Where** | `.uap.json` (env override: `UAP_HARNESS_SELF_VERIFIES=1`) |
+| **Type** | boolean |
+| **Default** | absent (capability `unknown`) |
+
+Declares that the executing harness demonstrably verifies its own work, which
+makes the costly gate tiers (integration, deploy-dev) opt-in instead of
+ambient for `uap deliver` runs — the runtime execution gate always still runs.
+Deliberately declaration-only: an auto-detector that mistakes a weak harness
+for a strong one is fail-open tiering, so anything absent/false/garbage keeps
+the full ladder.
+
+**Recommendation:** leave unset unless you have measured your harness
+self-verifying on your own tasks; explicit `--tiers` / `--deploy-dev` choices
+always pass through untouched.
+
 ### `delivery.enforcement`
 
 | | |

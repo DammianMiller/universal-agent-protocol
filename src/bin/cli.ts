@@ -189,6 +189,19 @@ program
   });
 
 program
+  .command('integrity')
+  .description('Harness integrity events (skip-permissions relaunches, harness config mutations) — advisory telemetry, never blocking')
+  .addCommand(
+    new Command('session-scan')
+      .description('Diff harness config snapshots + scan the process table for gateless-flag relaunches; append integrity events; banner when found')
+      .option('--quiet', 'Print nothing when clean')
+      .option('--json', 'Machine-readable event list')
+      .action(async (options) => {
+        (await import('../cli/integrity.js')).integrityCommand('session-scan', options);
+      })
+  );
+
+program
   .command('sandbox')
   .description(
     'Run a command with a kernel-enforced workdir boundary (bubblewrap): only the ' +
@@ -234,6 +247,14 @@ program
     new Command('status').description('Show memory system status').action(async () => {
       (await lazy.memory())('status');
     })
+  )
+  .addCommand(
+    new Command('recall-health')
+      .description('Probe recall health: exit 1 + degradation banner when the semantic tier is down (loud degradation, not silent keyword fallback)')
+      .option('--quiet', 'Print nothing when healthy (the degradation banner still shows when degraded)')
+      .action(async (options) => {
+        (await lazy.memory())('recall-health', options);
+      })
   )
   .addCommand(
     new Command('start')

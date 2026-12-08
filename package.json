@@ -1,6 +1,6 @@
 {
   "name": "@miller-tech/uap",
-  "version": "2.97.4",
+  "version": "2.98.0",
   "description": "Autonomous AI agent memory system with CLAUDE.md protocol enforcement",
   "type": "module",
   "main": "dist/index.js",
@@ -25,6 +25,7 @@
     "test:coverage": "vitest --coverage",
     "bench": "vitest --config vitest.bench.config.ts",
     "eval:routing": "tsx scripts/eval-routing.ts",
+    "eval:memory": "tsx scripts/eval-memory-recall.ts",
     "lint": "eslint src --ext .ts",
     "lint:fix": "eslint src --ext .ts --fix",
     "format": "prettier --write src/**/*.ts",

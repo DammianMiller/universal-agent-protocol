@@ -1,0 +1,52 @@
+name: Hooks Drift Watch
+
+# Harness-drift watcher (COMPARISON.md "Resolving the losses" 6+8, option A).
+# UAP's harness integrations lag upstream harness changes silently: a config
+# format change in a target's hook wiring breaks user installs before anyone
+# here notices. This job exercises the hook fixtures for every supported
+# target so the drift surfaces on CI (and via the collaboration board) instead.
+#
+# Loss 8 (vendor momentum / integration lag) answered with automation rather
+# than headcount.
+
+on:
+  # Harnesses ship config changes on their own cadence; a weekly sweep catches
+  # drift even when nothing here changed.
+  schedule:
+    - cron: '23 4 * * 1'
+  pull_request:
+    paths:
+      - 'templates/hooks/**'
+      - 'src/cli/hooks.ts'
+      - '.github/workflows/hooks-drift-watch.yml'
+  workflow_dispatch:
+
+# Runs against arbitrary fork PRs — read-only token only.
+permissions:
+  contents: read
+
+jobs:
+  drift-watch:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        # No lifecycle scripts — PR-controlled lockfile must not execute code.
+        run: npm ci --ignore-scripts
+
+      - name: Typecheck (the contract table must compile against the target list)
+        run: npx tsc --noEmit
+
+      - name: Run the harness-drift watcher (install + audit all 9 targets)
+        run: npx vitest run test/cli/hooks-drift-watch.test.ts
+
+      - name: Run the hook gating and fail-safe suites (drift's first victims)
+        run: npx vitest run test/cli/hooks-gating.test.ts test/hooks-session-start-failsafe.test.ts test/hooks.test.ts

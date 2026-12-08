@@ -44,6 +44,7 @@ type MemoryAction =
   | 'start'
   | 'stop'
   | 'query'
+  | 'recall-health'
   | 'store'
   | 'prepopulate'
   | 'promote'
@@ -80,6 +81,8 @@ interface MemoryOptions {
   steps?: string;
   /** `graph build --rebuild`: re-ingest every source. */
   rebuild?: boolean;
+  /** `recall-health --quiet`: print nothing when healthy (banner still shows when degraded). */
+  quiet?: boolean;
 }
 
 export async function memoryCommand(
@@ -92,6 +95,27 @@ export async function memoryCommand(
     case 'status':
       await showStatus(cwd);
       break;
+    case 'recall-health': {
+      // Loud degradation (loss 12): the semantic tier can silently fall back
+      // to keyword recall. This subcommand is the machine-consumable probe —
+      // banner on stdout, exit 1 when degraded — that session-start and
+      // `uap doctor` consume so degradation is SEEN, not just recorded.
+      const config = loadUapConfig(cwd) ?? {
+        version: '1.0.0',
+        project: { name: 'project', defaultBranch: 'main' },
+      };
+      const health = await probeRecallHealth(cwd, config);
+      if (health.degraded.length > 0) {
+        for (const line of formatRecallBanner(health)) console.log(line);
+        recordRecallHealthEvent(health);
+        process.exitCode = 1;
+      } else if (!options.quiet) {
+        console.log(
+          'Memory recall healthy: short-term store present, Qdrant reachable, semantic embeddings active.'
+        );
+      }
+      break;
+    }
     case 'start':
       await startServices(cwd);
       break;

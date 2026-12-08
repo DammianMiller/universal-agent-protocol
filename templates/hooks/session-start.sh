@@ -249,6 +249,31 @@ if [ -n "$recent" ]; then
   output+="$recent"$'\n\n'
 fi
 
+# Loud recall degradation: when the semantic tier is down, memory query falls
+# back to keyword matching and LABELS the results non-semantic — but only at
+# query time, inside `uap memory`. Probe it here so a session starts knowing
+# its recall is degraded instead of discovering it mid-task. Exit 1 + banner
+# when degraded; --quiet prints nothing when healthy. Fail-open and
+# time-boxed like every other block: a slow or missing uap never blocks start.
+if command -v uap >/dev/null 2>&1; then
+  _uap_recall="$( ( cd "$PROJECT_DIR" 2>/dev/null && timeout 10 uap memory recall-health --quiet 2>/dev/null ) || true )"
+  if [ -n "$_uap_recall" ]; then
+    output+="[RECALL]"$'\n'"$_uap_recall"$'\n\n'
+  fi
+fi
+
+# Integrity events: a --dangerously-skip-permissions relaunch or a mutation
+# of the harness config files is ALLOWED by the harness by design, but its
+# use must be a recorded fact, not a silent one. Advisory only — this block
+# never blocks session start; it names what changed and appends to
+# .uap/integrity-events.jsonl. Fail-open and time-boxed like the rest.
+if command -v uap >/dev/null 2>&1; then
+  _uap_integrity="$( ( cd "$PROJECT_DIR" 2>/dev/null && timeout 10 uap integrity session-scan --quiet 2>/dev/null ) || true )"
+  if [ -n "$_uap_integrity" ]; then
+    output+="[INTEGRITY]"$'\n'"$_uap_integrity"$'\n\n'
+  fi
+fi
+
 # Loop hazards: surface RECURRING identical-call failure classes from the
 # proxy lockstep ledger so a fresh session does not re-enter a loop another
 # session already burned turns on (`uap loops --steer` groups by error class;

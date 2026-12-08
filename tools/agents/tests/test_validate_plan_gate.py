@@ -157,6 +157,61 @@ class TestPlanArtifactDetection(PlanGateTestCase):
         for path in ("planning-guide.md", "explanation.md", "src/index.ts", "README.md"):
             self.assert_detected(path, False)
 
+    # The spec.paths enforcer change lands through the operator route (the
+    # self-protect gate blocks agent writes to src/policies/), so these cases
+    # feature-detect the candidate: they SKIP against an enforcer that predates
+    # the loss-11 patch and AUTO-ACTIVATE the moment it is installed. The
+    # assertions stay in the file — a contract that vanishes with the patch is
+    # not a contract (see the provenance note at the top of this module).
+    _SPEC_PATHS_MARKER = "_declared_spec_globs"
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        try:
+            cls._has_spec_paths = cls._SPEC_PATHS_MARKER in ENFORCER.read_text()
+        except OSError:
+            cls._has_spec_paths = False
+
+    def _assert_spec_paths_gated(self):
+        if not self._has_spec_paths:
+            self.skipTest("spec.paths patch (11A) not applied to the enforcer yet")
+
+    def test_declared_spec_paths_are_detected(self):
+        self._assert_spec_paths_gated()
+        # Loss 11 remediation (COMPARISON.md 11:A): .uap.json `spec.paths`
+        # declares plan locations the stem regex cannot see (a spec named
+        # ROADMAP.md, requirements under a specs/ tree). Zero-config stays the
+        # default — an absent key changes nothing (next test pins that).
+        (self.dir / ".uap.json").write_text(
+            json.dumps({"spec": {"paths": ["docs/specs/**", "ROADMAP.md"]}})
+        )
+        for path in ("docs/specs/auth-requirements.md", "ROADMAP.md"):
+            self.assert_detected(path, True)
+
+    def test_undeclared_spec_like_files_stay_ungoverned_without_the_key(self):
+        self._assert_spec_paths_gated()
+        # The stem regex does not see a specs/ tree; without a declared path
+        # (and the plans/ dir rule) it must stay ungoverned, exactly as before.
+        self.assert_detected("docs/specs/auth-requirements.md", False)
+
+    def test_a_malformed_spec_paths_key_fails_open_to_the_stem_regex(self):
+        self._assert_spec_paths_gated()
+        # A broken config must not widen the gate: non-list garbage yields the
+        # empty glob list and the pre-existing rules carry the detection.
+        (self.dir / ".uap.json").write_text('{"spec": {"paths": "docs/specs"}}')
+        self.assert_detected("docs/specs/auth-requirements.md", False)
+        self.assert_detected("PLAN.md", True)
+
+    def test_a_declared_spec_write_blocks_the_build_until_validated(self):
+        self._assert_spec_paths_gated()
+        # The declared path gets the FULL gate, not just recognition: pending
+        # state from a declared-spec write blocks builds the same way.
+        (self.dir / ".uap.json").write_text(json.dumps({"spec": {"paths": ["ROADMAP.md"]}}))
+        allowed(self.dir, "Write", {"file_path": "ROADMAP.md", "content": "# Roadmap"})
+        v = verdict(self.dir, "Bash", BUILD)
+        self.assertFalse(v.get("allowed"))
+        self.assertIn("validate the plan", (v.get("reason") or "").lower())
+
 
 class TestBuildIsBlockedUntilValidated(PlanGateTestCase):
     def test_build_blocked_while_a_plan_is_pending(self):
