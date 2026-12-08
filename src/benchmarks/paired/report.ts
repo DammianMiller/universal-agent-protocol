@@ -403,19 +403,23 @@ function summarize(label: string, recs: RunRecord[]): ConditionSummary {
 function pairCells(
   baseline: Map<string, RunRecord>,
   treatment: Map<string, RunRecord>
-): { keys: string[]; base: RunRecord[]; treat: RunRecord[] } {
+): { keys: string[]; baseRows: RunRecord[]; treat: RunRecord[] } {
+  // Renamed from `base` (2026-12-09): a table-shaped `base` in summarizeArm
+  // below and this array shared one name, and the delivery gate's scope-blind
+  // hollow-checker flagged `baseRows.map` against the TABLE's keys — a
+  // phantom that escalated edits. Distinct names make both scopes legible.
   const keys: string[] = [];
-  const base: RunRecord[] = [];
+  const baseRows: RunRecord[] = [];
   const treat: RunRecord[] = [];
   for (const [k, b] of baseline) {
     const t = treatment.get(k);
     if (t) {
       keys.push(k);
-      base.push(b);
+      baseRows.push(b);
       treat.push(t);
     }
   }
-  return { keys, base, treat };
+  return { keys, baseRows, treat };
 }
 
 function toCellMap(recs: RunRecord[]): Map<string, RunRecord> {
@@ -466,22 +470,22 @@ export function analyze(output: RunnerOutput, opts: AnalyzeOptions = {}): Analys
   for (const label of conditions) {
     if (label === baselineLabel) continue;
     const treatMap = toCellMap(grouped.get(label)!);
-    const { base, treat } = pairCells(baseMap, treatMap);
+    const { baseRows, treat } = pairCells(baseMap, treatMap);
 
     // Correctness: paired binary deltas (+1 fixed, -1 regressed, 0 same).
-    const correctnessDeltas = base.map((b, i) => num(treat[i].metrics.correct) - num(b.metrics.correct));
+    const correctnessDeltas = baseRows.map((b, i) => num(treat[i].metrics.correct) - num(b.metrics.correct));
     const delta = pairedDelta(correctnessDeltas, opts);
     const mc = mcnemar(
       treat.map((t) => t.metrics.correct),
-      base.map((b) => b.metrics.correct)
+      baseRows.map((b) => b.metrics.correct)
     );
 
     // Continuous metrics: paired deltas where BOTH arms reported the value.
     const metrics: Partial<Record<ContinuousMetric, PairedDeltaResult>> = {};
     for (const metric of CONTINUOUS_METRICS) {
       const deltas: number[] = [];
-      for (let i = 0; i < base.length; i++) {
-        const bv = base[i].metrics[metric];
+      for (let i = 0; i < baseRows.length; i++) {
+        const bv = baseRows[i].metrics[metric];
         const tv = treat[i].metrics[metric];
         if (bv != null && tv != null) deltas.push(tv - bv);
       }
@@ -491,8 +495,8 @@ export function analyze(output: RunnerOutput, opts: AnalyzeOptions = {}): Analys
     // Composite-quality paired delta (higher-is-better), over cells where BOTH
     // arms carried a quality score. This is the LLM-Self-Tuning quality signal.
     const qualityDeltas: number[] = [];
-    for (let i = 0; i < base.length; i++) {
-      const bq = base[i].qualityScore?.composite;
+    for (let i = 0; i < baseRows.length; i++) {
+      const bq = baseRows[i].qualityScore?.composite;
       const tq = treat[i].qualityScore?.composite;
       if (bq != null && tq != null) qualityDeltas.push(tq - bq);
     }
@@ -519,7 +523,7 @@ export function analyze(output: RunnerOutput, opts: AnalyzeOptions = {}): Analys
       label,
       baseline: baselineLabel,
       correctness: {
-        baselineRate: mean(base.map((b) => num(b.metrics.correct))),
+        baselineRate: mean(baseRows.map((b) => num(b.metrics.correct))),
         treatmentRate: mean(treat.map((t) => num(t.metrics.correct))),
         delta,
         mcnemar: mc,

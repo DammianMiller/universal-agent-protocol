@@ -51,7 +51,9 @@ import { promptSelectionFromConfig } from '../self-tuning/prompt-variants.js';
 import { authorAcceptanceGate } from '../delivery/self-gate.js';
 import {
   applyPendingIntents,
+  commitPendingIntents,
   formatPendingStatus,
+  revertAppliedFiles,
   writePendingReplayOutcome,
   type PendingReplayOutcome,
 } from '../delivery/pending-intents.js';
@@ -558,6 +560,11 @@ export interface DeliverOptions {
    *  results), and recently archived intents. Answers "did my blocked write
    *  land?" in one command. */
   pendingStatus?: boolean;
+  /** `--allow-unverified-replace`: deliberately override the replay's
+   *  unverified-replacement refusal (an existing file would be replaced while
+   *  no required fast gate can verify the result). The pre-apply originals are
+   *  preserved under .uap/pending-replay-originals/ either way. */
+  allowUnverifiedReplace?: boolean;
   dryRun?: boolean;
   /** `--force`: run even when the trivial-mission guard would refuse (escalate posture). */
   force?: boolean;
@@ -1804,25 +1811,44 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
   // never creates a worktree, so the git-repo requirement does not apply.
   if (options.pending !== undefined && options.pending !== false) {
     const pendingFile = typeof options.pending === 'string' ? options.pending : undefined;
-    const res = applyPendingIntents(projectRoot, pendingFile);
+    // P9 incident fix (2026-12-09, voxel-pagoda-ds4.1-10): the replay used to
+    // write first, consume the intents, and only then look at the gates — a
+    // failed gate left the (possibly destructive) writes standing with nothing
+    // re-runnable, and "no required fast gates detected" applied anyway. Now:
+    // consumption is DEFERRED until verification passes, a gate failure ROLLS
+    // THE TREE BACK to the exact pre-apply bytes, and replacing an EXISTING
+    // file with no gate to verify it is refused (original kept) unless the
+    // operator overrides with --allow-unverified-replace.
+    const res = applyPendingIntents(projectRoot, pendingFile, {
+      deferConsumption: true,
+      refuseUnverifiedReplace: !options.allowUnverifiedReplace,
+    });
     for (const a of res.applied) console.log(chalk.green(`  ✓ applied ${a.kind}: ${a.file}`));
     for (const s of res.skipped) console.log(chalk.yellow(`  ⚠ skipped ${s.file}: ${s.reason}`));
+    for (const r of res.refusedUnverified) console.log(chalk.red(`  ✗ refused ${r.file}: ${r.reason}`));
     // U-E: record the outcome on EVERY exit path — the unseen replay result is
     // exactly what costs a direct-session model turns ("did my write land?").
-    const recordOutcome = (gates: PendingReplayOutcome['gates']): void => {
+    const recordOutcome = (
+      gates: PendingReplayOutcome['gates'],
+      extra?: Partial<PendingReplayOutcome>
+    ): void => {
       writePendingReplayOutcome(projectRoot, {
         at: new Date().toISOString(),
         root: projectRoot,
         applied: res.applied.map((a) => ({ file: a.file, kind: a.kind, ts: a.ts })),
         skipped: res.skipped.map((s) => ({ file: s.file, reason: s.reason })),
         gates,
+        ...extra,
       });
     };
-    if (res.applied.length === 0) {
-      recordOutcome(null);
+    if (res.refusedUnverified.length > 0) {
+      recordOutcome(null, {
+        refusedUnverified: res.refusedUnverified.map((r) => ({ file: r.file, reason: r.reason })),
+      });
       fail(
-        `No pending intents applied${pendingFile ? ` for ${pendingFile}` : ''} (${res.skipped.length} skipped).` +
-          ' Outcome recorded — check anytime with `uap deliver --pending-status`.'
+        `No intents applied — ${res.refusedUnverified.length} existing-file replacement(s) REFUSED: no required fast gate can verify the result, so the ORIGINAL file(s) were kept and the intents remain pending.\n` +
+          'Sanctioned paths: register a fast gate for this project (it runs automatically on the next replay), deliver through a full mission, or re-run with --allow-unverified-replace to proceed deliberately (pre-apply originals are preserved under .uap/pending-replay-originals/).\n' +
+          'Outcome recorded — check anytime with `uap deliver --pending-status`.'
       );
     }
     const gateRoot = resolvePendingGateRoot(
@@ -1836,17 +1862,37 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
       console.log(chalk.cyan(`⚖ verifying ${res.applied.length} applied intent(s) against ${rungs.length} required fast gate(s)${scopeHint}…`));
       const ladder = runLadder(rungs, gateRoot);
       if (!ladder.passed) {
-        recordOutcome({ passed: false, rungs: rungs.length, feedback: String(ladder.feedback).slice(0, 800) });
+        const rb = revertAppliedFiles(res.revert);
+        recordOutcome({ passed: false, rungs: rungs.length, feedback: String(ladder.feedback).slice(0, 800) }, { rolledBack: rb });
         fail(
-          `Applied intents but the required gates FAIL:\n${ladder.feedback}\n` +
+          `Applied intents but the required gates FAIL — the replay was ROLLED BACK (${rb.restored} file(s) restored to pre-apply bytes, ${rb.removed} replay-created file(s) removed) and the intents remain pending for a corrected re-replay:\n${ladder.feedback}\n` +
             '(outcome recorded — check anytime with `uap deliver --pending-status`)'
         );
       }
+      commitPendingIntents(res.deferredCommit ?? []);
       recordOutcome({ passed: true, rungs: rungs.length, feedback: '' });
       console.log(chalk.green('  ✓ gates pass'));
     } else {
+      commitPendingIntents(res.deferredCommit ?? []);
       recordOutcome(null);
-      console.log(chalk.yellow('  (no required fast gates detected — applied without verification)'));
+      if (options.allowUnverifiedReplace && res.revert.modified.length > 0) {
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const origDir = join(projectRoot, '.uap', 'pending-replay-originals', stamp);
+        for (const m of res.revert.modified) {
+          mkdirSync(dirname(join(origDir, m.rel)), { recursive: true });
+          writeFileSync(join(origDir, m.rel), m.bytes);
+        }
+        console.log(chalk.yellow(`  (pre-apply originals preserved under ${relative(projectRoot, origDir)})`));
+      }
+      console.log(
+        chalk.yellow(
+          '  (no required fast gates detected — committed ' +
+            (options.allowUnverifiedReplace
+              ? 'with --allow-unverified-replace'
+              : 'new-file intents only; nothing replaced an existing file') +
+            ')'
+        )
+      );
     }
     return;
   }

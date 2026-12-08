@@ -20,8 +20,9 @@
  * remain loudly visible.
  */
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync, appendFileSync } from 'fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync, appendFileSync, unlinkSync } from 'fs';
 import { join, resolve, relative, isAbsolute, dirname } from 'path';
+import { detectRungs, tierOf } from './verifier-ladder.js';
 import { protectedWritePathReason } from './applier.js';
 
 export interface PendingIntent {
@@ -35,6 +36,24 @@ export interface PendingIntent {
 export interface PendingApplyResult {
   applied: Array<{ file: string; ts: number; kind: 'replace' | 'write' }>;
   skipped: Array<{ file: string; ts: number; reason: string }>;
+  /** Existing-file intents the refusal policy declined (2026-12-09): the
+   * target already exists and no required fast gate can verify the result,
+   * so the replay applied NOTHING and kept every original — the shape that
+   * would otherwise destroy a working artifact the way run
+   * 20261208T121550-1f4954 destroyed a working index.html. */
+  refusedUnverified: Array<{ file: string; ts: number; reason: string }>;
+  /** In-memory revert set: the original bytes of every EXISTING file an
+   * applied intent overwrote or edited, plus the absolute paths of files
+   * this replay created. Process-lifetime only — the caller must run its
+   * post-apply gates and call revertAppliedFiles on failure, or the failed
+   * writes stay in the tree (the exact destruction mechanism of the run
+   * above). */
+  revert: { modified: Array<{ abs: string; rel: string; bytes: Buffer }>; created: string[] };
+  /** When opts.deferConsumption: the intents this replay would consume, per
+   * pending log, NOT yet removed from the logs. Commit with
+   * commitPendingIntents once the post-apply gates PASS; on failure drop
+   * them — the intents stay pending and re-runnable. */
+  deferredCommit?: Array<{ logRoot: string; intents: PendingIntent[] }>;
 }
 
 const PENDING_LOG = '.uap/pending-deliver.jsonl';
@@ -244,10 +263,19 @@ function consumeIntents(root: string, consumed: PendingIntent[]): void {
  * pre-D1 skips are NOT consumed: they stay visible until an operator resolves
  * or clears them.
  */
-export function applyPendingIntents(projectRoot: string, file?: string): PendingApplyResult {
+export function applyPendingIntents(
+  projectRoot: string,
+  file?: string,
+  opts?: { deferConsumption?: boolean; refuseUnverifiedReplace?: boolean },
+): PendingApplyResult {
   const root = resolve(projectRoot);
   const wanted = file ? resolve(root, file) : null;
-  const result: PendingApplyResult = { applied: [], skipped: [] };
+  const result: PendingApplyResult = {
+    applied: [],
+    skipped: [],
+    refusedUnverified: [],
+    revert: { modified: [], created: [] },
+  };
   const consumedByRoot = new Map<string, PendingIntent[]>();
 
   // Merged oldest-first across levels, so a lower log cannot reorder history.
@@ -262,6 +290,44 @@ export function applyPendingIntents(projectRoot: string, file?: string): Pending
     }
   }
   rooted.sort((a, b) => a.intent.ts - b.intent.ts);
+
+  // Unverified-replacement refusal (2026-12-09 incident, voxel-pagoda-ds4.1-10):
+  // a replay replaced the operator's WORKING index.html with a failed run's
+  // boot shim under "no required fast gates detected — applied without
+  // verification". Replacing an EXISTING artifact is the STRONGER trust case:
+  // when no required fast gate can verify the result, the whole replay is
+  // refused ATOMICALLY — nothing written, nothing consumed, originals kept.
+  // New-file creation stays replayable (scaffolding has no original to destroy).
+  if (opts?.refuseUnverifiedReplace) {
+    const absOf = (ri: RootedIntent): string =>
+      isAbsolute(ri.intent.file_path) ? ri.intent.file_path : resolve(ri.root, ri.intent.file_path);
+    const replays = rooted.filter((ri) => ri.intent.edit && (!wanted || resolve(absOf(ri)) === wanted));
+    const existingTarget = replays.find((ri) => existsSync(absOf(ri)));
+    if (existingTarget) {
+      let dir = dirname(absOf(existingTarget));
+      let gated = false;
+      for (let hops = 0; hops < 16 && !gated; hops++) {
+        try {
+          gated = detectRungs(dir).some((r) => r.required && tierOf(r) === 'fast');
+        } catch {
+          /* detection failure = no gates known */
+        }
+        if (dir === root) break;
+        dir = dirname(dir);
+      }
+      if (!gated) {
+        for (const ri of replays) {
+          result.refusedUnverified.push({
+            file: relative(root, absOf(ri)),
+            ts: ri.intent.ts,
+            reason:
+              'unverified replacement refused — target exists and no required fast gate detected; original kept (register a gate, or re-run with --allow-unverified-replace)',
+          });
+        }
+        return result;
+      }
+    }
+  }
 
   const markConsumed = (logRoot: string, intent: PendingIntent): void => {
     const bucket = consumedByRoot.get(logRoot) ?? [];
@@ -318,6 +384,14 @@ export function applyPendingIntents(projectRoot: string, file?: string): Pending
         markConsumed(logRoot, intent);
         continue;
       }
+      // Capture the pre-write state BEFORE touching disk so a failed
+      // post-apply verification can restore the exact original bytes
+      // (revertAppliedFiles) — the 2026-12-09 incident had no undo path.
+      if (existsSync(abs)) {
+        result.revert.modified.push({ abs, rel, bytes: readFileSync(abs) });
+      } else {
+        result.revert.created.push(abs);
+      }
       try {
         mkdirSync(dirname(abs), { recursive: true });
         writeFileSync(abs, edit.content, 'utf-8');
@@ -361,6 +435,7 @@ export function applyPendingIntents(projectRoot: string, file?: string): Pending
       continue;
     }
     try {
+      result.revert.modified.push({ abs, rel, bytes: readFileSync(abs) });
       writeFileSync(abs, current.replace(oldStr, newStr), 'utf-8');
     } catch (err) {
       result.skipped.push({
@@ -374,8 +449,60 @@ export function applyPendingIntents(projectRoot: string, file?: string): Pending
     markConsumed(logRoot, intent);
   }
 
-  for (const [logRoot, consumed] of consumedByRoot) consumeIntents(logRoot, consumed);
+  if (opts?.deferConsumption) {
+    // Hand the caller the intents instead of removing them from the logs:
+    // consumption is only correct AFTER the post-apply verification passes
+    // (commitPendingIntents). On failure the caller drops them — the intents
+    // stay pending and the replay stays re-runnable.
+    result.deferredCommit = [...consumedByRoot].map(([logRoot, intents]) => ({ logRoot, intents }));
+  } else {
+    for (const [logRoot, consumed] of consumedByRoot) consumeIntents(logRoot, consumed);
+  }
   return result;
+}
+
+/**
+ * Commit the deferred consumption of a replay whose post-apply verification
+ * PASSED — the intents leave the pending logs and join the applied archive.
+ */
+export function commitPendingIntents(
+  deferred: NonNullable<PendingApplyResult['deferredCommit']>,
+): void {
+  for (const { logRoot, intents } of deferred) consumeIntents(logRoot, intents);
+}
+
+/**
+ * Restore the exact pre-apply tree state for the files a replay touched:
+ * original bytes written back for modified files, replay-created files
+ * removed. Used when post-apply verification FAILS — before 2026-12-09 a
+ * gate failure left the (possibly destructive) writes in place with the
+ * intents already consumed. Best-effort per file: one failed restore must
+ * not prevent the others.
+ */
+export function revertAppliedFiles(
+  revert: PendingApplyResult['revert'],
+): { restored: number; removed: number } {
+  let restored = 0;
+  let removed = 0;
+  for (const m of revert.modified) {
+    try {
+      writeFileSync(m.abs, m.bytes);
+      restored += 1;
+    } catch {
+      /* keep going — every restorable file matters */
+    }
+  }
+  for (const created of revert.created) {
+    try {
+      if (existsSync(created)) {
+        unlinkSync(created);
+        removed += 1;
+      }
+    } catch {
+      /* same */
+    }
+  }
+  return { restored, removed };
 }
 
 const LAST_REPLAY_FILE = 'pending-deliver.last.json';
@@ -390,6 +517,11 @@ export interface PendingReplayOutcome {
   skipped: Array<{ file: string; reason: string }>;
   /** Gate verification result; null when no required fast gates were detected. */
   gates: { passed: boolean; rungs: number; feedback: string } | null;
+  /** Existing-file intents refused because no gate could verify them
+   * (unverified-replacement policy) — the replay applied nothing. */
+  refusedUnverified?: Array<{ file: string; reason: string }>;
+  /** Rollback after a gate failure: files restored / replay-created files removed. */
+  rolledBack?: { restored: number; removed: number };
 }
 
 /**
@@ -445,14 +577,20 @@ export function formatPendingStatus(projectRoot: string): string {
     lines.push(`  last replay: ${last.at} — applied ${last.applied.length}, skipped ${last.skipped.length}`);
     for (const a of last.applied.slice(0, 6)) lines.push(`    ✓ applied ${a.kind}: ${a.file}`);
     for (const s of last.skipped.slice(0, 6)) lines.push(`    ⚠ skipped ${s.file}: ${s.reason}`);
+    for (const r of last.refusedUnverified ?? []) lines.push(`    ✗ refused ${r.file}: ${r.reason}`);
+    if (last.rolledBack) {
+      lines.push(`    ⟲ rolled back after gate failure: ${last.rolledBack.restored} file(s) restored, ${last.rolledBack.removed} replay-created file(s) removed`);
+    }
     if (last.gates) {
       lines.push(
         last.gates.passed
           ? `    gates: PASS (${last.gates.rungs} required fast gate(s))`
           : `    gates: FAIL (${last.gates.rungs} required fast gate(s)) — ${last.gates.feedback.slice(0, 300)}`
       );
+    } else if ((last.refusedUnverified?.length ?? 0) > 0) {
+      lines.push('    gates: none detected — existing-file replacement(s) REFUSED, originals kept');
     } else {
-      lines.push('    gates: none detected (applied without verification)');
+      lines.push('    gates: none detected (new-file intents committed without verification)');
     }
   } else {
     lines.push('  last replay: none recorded yet');

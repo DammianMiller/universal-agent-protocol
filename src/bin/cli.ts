@@ -1140,6 +1140,7 @@ program
   .option('--allow-noop', 'Permit delivery without any tree change (disables the anti-no-op acceptance rail for missions that genuinely require none)')
   .option('--pending [file]', 'Deterministically apply the edit intents recorded by the delivery gate (.uap/pending-deliver.jsonl) — exact-anchor replay, no model — then run the required gates once and exit')
   .option('--pending-status', 'Read-only write-path state (U-E): pending queue depth, the LAST deterministic replay outcome (applied / skipped / gate results), and recently archived intents — the one-command answer to "did my blocked write land?"')
+  .option('--allow-unverified-replace', 'Override the replay refusal for existing-file replacements when no required fast gate can verify the result — proceed deliberately; pre-apply originals are preserved under .uap/pending-replay-originals/')
   .option('--force', 'Run even when the trivial-mission guard would refuse: under the escalate delivery posture a mission that reads as a small single-file edit is refused (make it directly) unless two red gates say direct edits are not working')
   .option('--acceptance', 'After objective gates pass, judge spec behavioral completeness (LLM) and feed unmet requirements back so the loop completes the spec')
   .option('--executor <mode>', 'Per-turn executor: blind (one completion), agentic (tool-using read/list/bash/write loop), or auto (agentic when there is repo context/gates to inspect)', 'auto')

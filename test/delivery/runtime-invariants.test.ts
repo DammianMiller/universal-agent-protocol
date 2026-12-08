@@ -142,4 +142,34 @@ describe('runtime-invariants anti-hollowness gate (Option B3)', () => {
     expect(capturedPrompt).toContain('STATIC HOLLOWNESS');
     expect(res.passed).toBe(false);
   });
+
+  it('does not flag a name shadowed by a different binding in another scope (2026-12-09 report.ts phantom)', () => {
+    // Exactly the shape that escalated delivery edits on 2026-12-09:
+    // src/benchmarks/paired/report.ts declares a table-shaped `base` in one
+    // function while analyze() destructures an ARRAY `base` out of
+    // pairCells() and calls base.map — the scope-blind scan attributed the
+    // array access to the table's keys. A shadowed name must not be flagged.
+    writeFileSync(
+      join(root, 'src', 'shadowed.ts'),
+      [
+        'function pairCells(): { base: string[]; treat: string[] } {',
+        '  const base: string[] = [];',
+        '  const treat: string[] = [];',
+        '  return { base, treat };',
+        '}',
+        'export function summarizeArm() {',
+        '  const base = { minSuccess: 0, maxSuccess: 0, pairedCells: 0 };',
+        '  return { ...base };',
+        '}',
+        'export function analyze() {',
+        '  const { base, treat } = pairCells();',
+        '  return base.map((x) => x.length) + treat.length;',
+        '}',
+      ].join('\n'),
+      'utf-8'
+    );
+
+    const findings = scanStaticHollowness(root);
+    expect(findings).toEqual([]);
+  });
 });
