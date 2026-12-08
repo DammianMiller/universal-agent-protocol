@@ -1,9 +1,10 @@
 # UAP vs Other Agent Harnesses and Tooling
 
-> Applies to UAP v2.51.0. Competitor profiles reflect public sources as of
-> September 2026; vendor-reported numbers are flagged as such, and claims we
-> could not verify are marked or omitted. UAP's own claims in this document
-> were verified against the code.
+> Applies to UAP v2.97.4. Competitor profiles reflect public sources as of
+> December 2026 for the spec-driven-development class and September 2026 for
+> the harness rows (unchanged since); vendor-reported numbers are flagged as
+> such, and claims we could not verify are marked or omitted. UAP's own
+> claims in this document were verified against the code.
 >
 > This is the feature-level comparison. The strategy-level read (market
 > structure, moats, risks) from 2026-09 is archived in git history.
@@ -26,7 +27,7 @@ loses.
 |---|---|---|---|
 | What it is | The agent's runtime/UI | One capability (memory OR review OR orchestration) | A process layer under the harness: memory + policy + verification + coordination |
 | Model lock-in | Often (Claude Code, Codex, Jules) or partial (Cursor) | Usually none | None, frontier or local llama.cpp/Qwen |
-| Rules are | Conventions in a context file | Config of the point tool | **Executable hooks that block** (exit 2), 34 enforcers |
+| Rules are | Conventions in a context file | Config of the point tool | **Executable hooks that block** (exit 2), 33 enforcer modules |
 | "Done" means | The model says so | N/A | Your **real gates pass**, judged by a different checker than the writer |
 | Memory | Context files (CLAUDE.md / AGENTS.md / rules) | The product (Mem0, Zep, Letta) | 4-tier memory with write-gates + promotion, built in |
 | Multi-agent | Subagents, cloud task pools | N/A or framework | Live file-claim blocking across worktrees + deploy batching |
@@ -151,6 +152,11 @@ abstractions for novel agent topologies.
 | **GitHub spec-kit** | Structured specify → plan → tasks → implement workflow with a project "constitution" | Prompt-level templates and checklists | MIT |
 | **AWS Kiro** | Spec workflow (EARS requirements → design → tasks) + event-driven agent hooks | **Mixed**: hooks are executable; specs/steering are prompt-level | Proprietary |
 | **Tessl** | Pivoted Jan 2026 to an "Agent Enablement Platform" (skills registry); spec-driven skills remain | Prompt-level + eval scenarios | Proprietary |
+| **OpenSpec** | Lightweight change-proposal workflow: proposal → delta specs under `openspec/`, archived on completion | Prompt-level; verification is whatever the host harness runs | Open source (per vendor docs, Dec 2026) |
+| **BMAD Method** | Persona-driven document chain (analyst → PM → architect → dev → QA) producing specs, designs, stories | Prompt-level, end to end | Open source (per vendor docs, Dec 2026) |
+| **Task Master** | PRD parsed into a dependency-ordered task DAG; MCP server integration | Prompt-level; tasks are marked done by the agent that did them | Open source (per vendor docs, Dec 2026) |
+| **Agent OS** | Layered spec standards (profile → product → feature) injected into agent context | Prompt-level | Open source (per vendor docs, Dec 2026) |
+| **CodeMySpec** | Spec-as-code platform with a team spec-review workflow | Mixed: platform workflow, enforcement not deterministic | Commercial (per vendor docs, Dec 2026) |
 | **AGENTS.md convention** | The de facto standard agent-readme; 60k+ repos, 20+ tools read it | None, convention only | Open format |
 | **UAP** | Reads the same instruction files (CLAUDE.md/AGENTS.md) *and* binds their rules to hook-enforced gates; plan validation gate; P35 decoder-first pre-execution check | **Executable** for the rules it covers (edit/commit/ship plane); prompt-level for everything else | MIT |
 
@@ -161,6 +167,54 @@ an executable component; Kiro's hooks automate *tasks* (on file save, run X),
 while UAP's hooks *gate the action itself* (block the write, the push, the
 merge). They compose fine, a spec-kit constitution can name UAP's gates as
 the enforcement mechanism.
+
+### Where the boundary is, decided it
+
+Every tool above gates *document generation* — the constitution, the EARS
+requirements, the task list. None of them gates *implementation*: the agent
+can build while ignoring the spec it just wrote. UAP's spec-side machinery
+sits at the two boundaries the class leaves open:
+
+- **Plan → build.** `validate_plan_on_change` allows creating or editing a
+  plan freely, then **blocks any build/execute/deploy command** while a plan
+  is pending, or while a plan that was validated has since drifted on disk.
+  It keys on the sha256 of the reviewed bytes, not a clock: validating an
+  empty file and then writing the real plan (the bypass that defeated the
+  gate's own v1 time-window design, documented in the enforcer source) is
+  structurally impossible in the current design.
+- **Gates → ship.** Evidence-bound ship blocks every ship action (commit,
+  push, merge, PR) unless `.uap/evidence/<head-sha>.json` proves the gates
+  passed for exactly that commit: sha-bound, staleness-windowed, rejecting
+  backdated artifacts, fail-closed on every ambiguity. The agent cannot write
+  the artifact (interpreter-mediated writes to `.uap/evidence/` are refused);
+  only the deliver CLI can. **The generator never grades its own homework, and
+  that is mechanically enforced** — no other tool in this class enforces
+  generator≠evaluator at all; they rely on the same model that wrote the code
+  to also assert the checklist is satisfied.
+
+### Where UAP is weaker in this class
+
+- **No spec-authoring methodology.** Spec-kit ships a constitution template,
+  Kiro has the EARS requirement grammar, BMAD supplies personas and a document
+  chain. UAP *verifies* plans but has no opinion on how you write them. A
+  greenfield team that wants the spec process starts with spec-kit or Kiro
+  and bolts UAP on as enforcement.
+- **Recognition, not declaration.** The plan gate finds plan-like files by
+  filename regex (`plan`, `foo-plan`, `implementation_plan` stems). A spec
+  named `ROADMAP.md`, or requirements living in a ticketing system, are
+  invisible to it. Kiro's steering files and OpenSpec's `openspec/` directory
+  are the better contract here.
+- **All-or-nothing ceremony.** Blocking every build command on a pending
+  plan taxes one-line fixes; the escape hatch (`UAP_PLAN_VALIDATE_OFF=1`)
+  exists precisely because that tax is real. OpenSpec's whole pitch is the
+  opposite trade.
+- **Declared-gates verification misses undeclared requirements.** The
+  evidence artifact proves "the gates I declared passed," not "the
+  requirement was met." UAP's own T4 paradigm bench is the live example:
+  governed runs scored 100% on inner gates while the frozen outer eval
+  failed on the P6 auto-start contract no gate checked. Spec-kit's checklist
+  model at least forces *writing down* all requirements; UAP's declared-gates
+  model silently omits the undeclared ones.
 
 ---
 
@@ -222,10 +276,128 @@ the enforcement mechanism.
 8. **Vendor momentum elsewhere.** The 2026 market moved fast (Windsurf → Devin
    Desktop, Gemini CLI → Antigravity, AutoGen → Agent Framework, Tessl's
    pivot); harness-specific UAP integrations can lag those shifts.
+9. **Gate overhead on baselines that already self-verify.** The controlled
+   paired runs put it at +25k to +49k tokens per task for 0pp accuracy gain
+   against opencode, and the Qwen3.8-27B replication pooled the raw-adapter
+   gate loop to an exact wash (82.9% vs 82.9%, Δ 0.0pp [−5.5, +6.9]). The
+   gate is priced honestly only where no self-verification sits underneath
+   (+20pp vs single-shot).
+10. **The deliver loop ceilings on real multi-gate tasks.** The descriptive
+    O1 corpus shows the local arm peaking at 83% of gates and delivering
+    once in five recorded runs; the T4 paradigm bench (11 governed runs)
+    plateaus at 67–75% of gates, with outer acceptance at 1/11 under the
+    honest stack. Two compounding causes: the hand-rolled CDP gate driver
+    intermittently dies (`Runtime.enable wasn't found`), so inner scores do
+    not always reflect artifact state, and ~5-turn budgets are too small for
+    behavioral convergence. Findings-level evidence (one bench, one operator
+    floor), not a paired result.
+11. **Plan-gate recognition is filename-regex.** See the spec-class section:
+    no declared spec location means non-plan-named specs are ungoverned.
+12. **Memory recall degrades silently without the embedding backend.** When
+    the semantic tier is unreachable, recall falls back to keyword matching
+    over the daily-log store and labels the results non-semantic — observed
+    live on 2026-12-08. The fallback is honest, but it is a runtime
+    dependency on Docker/Qdrant that surfaces as degraded recall, not a
+    hard failure an operator is forced to notice.
 
 ---
 
-## 7. Choosing
+## 7. Resolving the losses: options on the table
+
+The losses above are current facts, not a permanent shape. Each gets the
+options under consideration, same honesty rules as the rest of this
+document: costs named, evidence labeled by discrimination status, and none
+of it committed roadmap — it is the menu the trade-offs come from. Items 2
+and 3 get no options because they are identity, not defect.
+
+**1. Single-operator (no teams, no hosted tier).**
+- *Option A — composition, not a team tier.* Publish the recipe for pairing
+  UAP with OPA (org-wide tool authorization) and CodeRabbit/Greptile (PR
+  stage) so multi-tenant needs are met by the surrounding tools rather than
+  a new UAP surface. Cost: UAP's ceiling stays local; no new code.
+- *Option B — portable evidence.* An `uap evidence export` that emits a
+  signed, redacted attestation CI can consume, relaxing the ".uap/ never
+  reaches CI" rule. Cost: a signature scheme and a new trust root — the
+  forgery-resistance section explains why that is nontrivial, and it dilutes
+  the "only this checkout" honesty of the current artifact.
+- *Status:* both are design options, neither scheduled.
+
+**2–3. Not a harness, not a framework.** No action. Both are positioning,
+not gaps; the blueprint's graph-view revision addresses internal legibility
+without pretending UAP is a runtime or a topology framework.
+
+**4. Memory not benchmarked.**
+- *Option A — benchmark it.* Run LoCoMo/LongMemEval subsets through UAP
+  memory and publish with the same paired discipline as delivery uplift,
+  using the existing eval-CI pattern (`routing-evals.yml`) as precedent.
+  Prerequisite: the embedding backend must be healthy first (see 12).
+- *Option B — keep the discipline on delivery uplift* and label memory
+  "not benchmarked" everywhere it is claimed. Cheaper, stays honest, cedes
+  the memory conversation to vendors.
+- *Verdict:* A is the move the document's own evidence culture points at.
+
+**5. Platform breadth.**
+- *Option A — a per-harness degradation contract.* `uap hooks doctor`
+  already knows each harness's support matrix; make it emit the concrete
+  "what is hard-gated vs advisory here" statement per install, so hook-depth
+  variance is legible instead of discovered.
+- *Option B — macOS sandbox spike* (sandbox-exec) before any cross-platform
+  claim. Cost: a research spike with a real chance of "not worth it."
+
+**6 + 8. Ecosystem size and vendor momentum.**
+- *Option A — harness-drift watcher.* A CI job that exercises the hook
+  fixtures for each of the 9 targets so upstream harness changes surface on
+  the collaboration board instead of inside broken installs. Directly
+  answers loss 8 (integration lag) with automation rather than headcount.
+- *Option B — plugin/registry route.* The larger community play; not a
+  one-operator task, listed for completeness.
+
+**7. Enforcement escape hatch.**
+- *Option A — detect and telemeter.* Generalize the interpreter-tamper
+  pattern: the policy chain records skip-permissions relaunches and harness
+  config mutations as integrity events. Does not close the hole (the harness
+  allows it by design) but makes its use a recorded fact.
+- *Option B — accept and document* (current state). The bwrap sandbox
+  already covers the highest-risk plane.
+
+**9. Gate overhead on agentic baselines.**
+- *Option A — capability-keyed gate tiering.* The self-gate chain already
+  computes `selfGateWillVerify`; generalize it: when the underlying harness
+  demonstrably self-verifies, deliver runs a reduced ladder and records the
+  discrimination, making the 25–49k-token overhead opt-in rather than
+  ambient. Risk: mis-detecting a weak harness as strong is fail-open tiering,
+  so the detection must default conservative.
+- *Option B — always-on gates with honest pricing in the docs* (current
+  state). The never-regress value is real but unmeasured on strong baselines.
+
+**10. Deliver-loop ceiling.** These are the T4 board's named follow-ups;
+evidence status is findings-level (one bench, 11 governed runs).
+- *Option A — adaptive turn budgets:* scale the budget with task
+  criticality/complexity instead of a flat ~5 turns.
+- *Option B — robust gate driver:* replace the hand-rolled CDP client with
+  playwright-core (already present on the bench host) so inner scores stop
+  being capped by driver deaths.
+- *Option C — generation-time requirement contracts:* the P6 lesson — a
+  requirement that only exists as a verification check arrives too late;
+  compile gates from the mission's declared requirements so undeclared
+  requirements cannot silently pass.
+
+**11. Plan recognition.**
+- *Option A — declared spec paths.* A `.uap.json` key the plan gate reads
+  alongside the stem regex (zero-config stays the default; explicit globs
+  stop false negatives). Cost: small — the gate already reads repo config.
+
+**12. Silent recall degradation.**
+- *Option A — loud degradation.* `uap doctor` gates on embedding-backend
+  health and session-start injection shows a degraded-recall banner (memory
+  status already reports it; the injected context does not).
+- *Option B — ship a small local embedder* so the semantic tier never
+  requires Docker/Qdrant. Cost: model packaging and a quality regression
+  risk on recall, which is exactly what Option A under 4 would measure.
+
+---
+
+## 8. Choosing
 
 - **Building an agent product in code** → LangGraph / Google ADK (+ Mem0 or
   Zep for memory). UAP is irrelevant to your runtime, useful for your repo.
@@ -239,9 +411,20 @@ the enforcement mechanism.
 
 ## Sources & method
 
-UAP capabilities verified against the v2.51.0 codebase (see
+UAP capabilities verified against the v2.97.4 codebase: enforcer count from
+`src/policies/enforcers/` (33 modules excluding the shared helper), harness
+list from `ALL_TARGETS` in `src/cli/hooks.ts` (9 targets, see
+[PLATFORMS.md](PLATFORMS.md)), plan-gate and evidence semantics from the
+enforcer and gate-evidence sources (see
 [FEATURES.md](FEATURES.md), [architecture](../architecture/OVERVIEW.md)).
-Competitor profiles compiled September 2026 from vendor docs and secondary
-reviews; vendor-reported benchmark and adoption figures are flagged inline,
-and market events we could not confirm from primary sources (e.g. a reported
-Cursor–Continue acquisition) were omitted. Corrections welcome via PR.
+Competitor profiles: harness rows carried from the September 2026 compile;
+the spec-driven-development rows were recompiled December 2026 from vendor
+docs and the December 2026 secondary comparisons (AgileAI Labs, SpecsGraph,
+spec-compare), with the hands-on BMAD/Spec-Kit/OpenSpec review (ranthebuilder,
+April 2026) as DX cross-reference; vendor-reported figures are flagged
+inline, and market events we could not confirm from primary sources were
+omitted. UAP-side performance claims come from the controlled paired runs
+([PAIRED_FINDINGS](../benchmarks/PAIRED_FINDINGS.md)), the descriptive O1
+deliver corpus ([deliver-outcomes](../performance/deliver-outcomes.md)), and
+the T4 paradigm-bench findings recorded on the collaboration board — each
+labeled with its discrimination status. Corrections welcome via PR.
