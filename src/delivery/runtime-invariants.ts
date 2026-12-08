@@ -32,6 +32,10 @@ interface ConstTableDef {
   keys: Set<string>;
   exported: boolean;
   file: string;
+  /** Raw-source span of the table's own declaration (`const name = {`),
+   *  used to exclude the declaration itself from shadow detection. */
+  declStart: number;
+  declEnd: number;
 }
 
 const SKIP_DIRS = new Set([
@@ -257,7 +261,7 @@ function extractConstTablesFromFile(src: string, relFile: string): ConstTableDef
     const body = src.slice(openBrace + 1, closeBrace);
     const keys = extractTopLevelLiteralKeys(body);
     if (keys) {
-      defs.push({ name, keys, exported, file: relFile });
+      defs.push({ name, keys, exported, file: relFile, declStart: match.index, declEnd: openBrace });
     }
   }
   return defs;
@@ -269,6 +273,47 @@ function isTableMutated(codeSurface: string, name: string): boolean {
   if (assignRe.test(codeSurface)) return true;
   const objAssignRe = new RegExp(`Object\\.assign\\(\\s*${escaped}\\b`);
   return objAssignRe.test(codeSurface);
+}
+
+/**
+ * True when `name` is bound again somewhere in the file besides the table's
+ * own declaration — a shadowed identifier can resolve to a DIFFERENT binding
+ * at an access site, and this text-based scanner cannot resolve lexical
+ * scope. Observed 2026-12-09: src/benchmarks/paired/report.ts declares a
+ * table-shaped `base` (minSuccess/pairedCells/…) in one function while
+ * another function destructures an ARRAY `base` out of pairCells(); the
+ * scanner then flagged `base.map` against the TABLE's keys — a false
+ * positive that escalated delivery edits on a phantom. High-precision
+ * contract ("only provably undefined keys"): when shadowing is even
+ * possible, do not flag. stripStringsAndComments preserves character
+ * positions, so raw-source declaration spans align with the scanned surface.
+ */
+function isNameShadowedInFile(surface: string, name: string, declStart: number, declEnd: number): boolean {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // All patterns carry 'g': exec() advances lastIndex across matches; without
+  // it exec returns the same first match forever (infinite loop).
+  const patterns = [
+    // const/let/var FIRST declarator — incl. type annotations
+    // (`const base: T = …`), for-of/in heads, and multi-declarator heads.
+    // Two LINEAR alternatives instead of one nested-quantifier pattern: a
+    // `(?:name\s*,\s*)*` group backtracks exponentially on a long
+    // comma-separated list followed by a non-match.
+    new RegExp(`(?<![.\\w$])(?:const|let|var)\\s+${escaped}\\s*(?::[^=\\n]+)?\\s*(?:=|\\bof\\b|\\bin\\b|[,;{])`, 'g'),
+    // subsequent declarator in a list: `const a = 1, base = 2` / `let x, base;`
+    new RegExp(`[,;]\\s*${escaped}\\s*(?::[^=\\n]+)?\\s*(?:=|[,;)])`, 'g'),
+    // destructured binding: const { a, name, b } = …  /  const [ …, name, … ] = …
+    new RegExp(`(?<![.\\w$])(?:const|let|var)\\s+[{[][^}[]*\\b${escaped}\\b[^}[]*[}\\]]\\s*=`, 'g'),
+    // parameter position: function f(name) { … }  /  (x, name) => …
+    new RegExp(`\\([^()]*\\b${escaped}\\b[^()]*\\)\\s*(?:=>|\\{)`, 'g'),
+  ];
+  for (const re of patterns) {
+    re.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(surface)) !== null) {
+      if (m.index < declStart || m.index >= declEnd) return true;
+    }
+  }
+  return false;
 }
 
 function scanStubbedExports(src: string, relFile: string): StaticHollownessFinding[] {
@@ -352,15 +397,19 @@ export function scanStaticHollowness(projectRoot: string): StaticHollownessFindi
     const localMap = localByFile.get(f.rel) ?? new Map<string, ConstTableDef>();
     const imports = parseNamedImports(f.raw);
 
-    // Build effective table map in scope for this file.
+    // Build effective table map in scope for this file. A name that is
+    // re-bound anywhere in the file (shadowed) is dropped: the access scan
+    // cannot tell WHICH binding a given `name.key` read resolves to.
     const inScope = new Map<string, ConstTableDef>();
     for (const [name, def] of localMap) {
-      if (!isTableMutated(f.surface, name)) inScope.set(name, def);
+      if (isTableMutated(f.surface, name)) continue;
+      if (isNameShadowedInFile(f.surface, name, def.declStart, def.declEnd)) continue;
+      inScope.set(name, def);
     }
     for (const [localName, exportedName] of imports) {
       if (inScope.has(localName)) continue;
       const exp = exportedByName.get(exportedName);
-      if (exp && !isTableMutated(f.surface, localName)) {
+      if (exp && !isTableMutated(f.surface, localName) && !isNameShadowedInFile(f.surface, localName, -1, -1)) {
         inScope.set(localName, exp);
       }
     }
