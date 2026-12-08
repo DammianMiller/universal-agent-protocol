@@ -997,6 +997,58 @@ class TestMalformedToolGuardrail(unittest.TestCase):
         finally:
             setattr(proxy, "TOOL_CALL_GRAMMAR_TOOLS_COMPATIBLE", old_tools_compatible)
 
+    def test_maybe_disable_grammar_for_tools_error_matches_basalt_2026_12_08_shape(
+        self,
+    ):
+        old_tools_compatible = getattr(proxy, "TOOL_CALL_GRAMMAR_TOOLS_COMPATIBLE")
+        try:
+            setattr(proxy, "TOOL_CALL_GRAMMAR_TOOLS_COMPATIBLE", True)
+
+            request = {
+                "tools": [{"type": "function", "function": {"name": "Read"}}],
+                "grammar": 'root ::= "x"',
+            }
+
+            # Basalt 0.6.1 DQ8 arm (:8080 restored 2026-12-08 19:51): the
+            # engine's native tool-calling collides with the raw grammar
+            # field under this wording. Before this shape was recognized the
+            # 400 fell through to the 529 overloaded wrapper and the client
+            # retried forever.
+            retried = proxy._maybe_disable_grammar_for_tools_error(
+                request,
+                400,
+                '{"error":{"type":"invalid_request_error","message":"grammar, grammar_schema: a request cannot hold both tools and a grammar"}}',
+                "unit-test",
+            )
+
+            self.assertTrue(retried)
+            self.assertNotIn("grammar", request)
+            self.assertFalse(getattr(proxy, "TOOL_CALL_GRAMMAR_TOOLS_COMPATIBLE"))
+        finally:
+            setattr(proxy, "TOOL_CALL_GRAMMAR_TOOLS_COMPATIBLE", old_tools_compatible)
+
+    def test_grammar_tools_incompatibility_rejects_unrelated_400(self):
+        self.assertFalse(
+            proxy._is_grammar_tools_incompatibility(
+                400,
+                '{"error":{"message":"max_tokens must be at least 1"}}',
+            )
+        )
+        # Thinking-grammar/response_format conflict wording (the 2026-12-06
+        # shape) carries no tools clause — it is a different recovery.
+        self.assertFalse(
+            proxy._is_grammar_tools_incompatibility(
+                400,
+                '{"error":{"message":"grammar, grammar_schema: a request cannot hold both"}}',
+            )
+        )
+        self.assertFalse(
+            proxy._is_grammar_tools_incompatibility(
+                500,
+                "a request cannot hold both tools and a grammar",
+            )
+        )
+
     def test_clean_guardrail_response_does_not_promise_future_tool_call(self):
         guardrail = proxy._build_clean_guardrail_openai_response(
             {"model": "test-model"}
