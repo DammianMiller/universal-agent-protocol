@@ -1,0 +1,43 @@
+{
+ "_profile": "qwen38-nvfp4",
+ "_description": "Qwen3.8 NVFP4 fleet arms — the miller-tech-prime 5090 Blackwell box (basalt-fn / basalt-fn-q4xl / basalt-fn-dq8 / infernix-fn pair / basalt-27b QUASAR). Split off from qwen38 (2026-12-08) because that profile's per-session cap (114688) was calibrated for the cogtek 3090 / HyperQwen-131072-pool era and every NVFP4 arm serves a 262144-cell pool: Droid sessions on this box were compacting at ~90k real tokens (~35% of the arm) and re-compacting every few minutes — the post-compaction baseline alone (system prompt + UAP hook injections, ~49k observed live) ate 43% of the old cap. This profile raises the session cap to 245760, which is the SAME figure the fleet registry's client_caps already advertise for these arms (262144 pool minus the registry's 16384 client margin), so the proxy's per-session cap and the panel's client-facing caps finally agree.",
+ "_why_not_qwen38": "The qwen38 profile stays the default for every other qwen3.8 id — cogtek's 3090 fleet (strata/speedy GSQ-RCO, unsloth GGUF, abliterated arms) runs 131072-cell pools where a 245760 cap would over-cap sessions past the real rail (the profile cap overwrites detection at session start — it is authoritative, not clamped). NVFP4 packs are Blackwell-only, so no cogtek alias can match this profile's keys.",
+ "_matches": [
+  "nvidia-nvfp4  (Qwen3.8-Flash-Next NVIDIA-NVFP4, ...-NVIDIA-NVFP4-QAD-Dense8-Infernix)",
+  "nvfp4-dq8     (qwen3.8-flash-next-nvfp4-dq8)",
+  "quasar nvfp4  (Qwen3.8-27B QUASAR NVFP4)"
+ ],
+ "max_tokens": 81920,
+ "_max_tokens_comment": "The qwen35/qwen36 Flash-Next pairing (81920 against a 262144 window). Same doctrine as qwen38's max_tokens comment: Flash-Next emits chain-of-thought in a separate reasoning field that spends completion budget invisibly, so a tight cap yields an EMPTY finish=length turn, not a short answer. The proxy still clamps tool turns to PROXY_TOOL_TURN_MAX_TOKENS regardless.",
+ "temperature": 0.3,
+ "top_p": 0.9,
+ "top_k": 20,
+ "min_p": 0.05,
+ "repetition_penalty": 1.0,
+ "_sampling_comment": "Carried from qwen38 unchanged: UAP's tool-call-tuned values, not the vendor chat defaults. Re-tune with `uap tune` before changing them.",
+ "stop_sequences": [
+  "<|im_end|>"
+ ],
+ "timeout_ms": 300000,
+ "context_window": 245760,
+ "_context_window_comment": "Per-session cap, load-bearing, and now in AGREEMENT with the fleet registry: the basalt NVFP4 arms run one rail over the full 262144-cell int8-KV pool, and the panel's client_caps for these arms advertise 245760 (= pool − 16384 client margin). This profile pins the same number, so a Droid session compacts at ~209k real (prune threshold 85% of the cap) while the engine keeps 16384 cells of working room. The old qwen38 cap (114688) remains correct for the cogtek-era pools it was sized for. Detection note: unlike the HyperQwen vLLM arm (no /slots), the basalt arms expose /slots and /health with the real pool, so the process-level detection reads 262144 — this cap deliberately sits 16384 under it.",
+ "optimize_for_tool_calls": true,
+ "mode_switch_buffer_tokens": 500,
+ "enable_thinking": true,
+ "_thinking_comment": "Top-level; the proxy probes the backend and adapts (PROXY_CHAT_TEMPLATE_KWARGS=auto|on|off), correct across the basalt and infernix NVFP4 arms.",
+ "dynamic_temperature": {
+  "enabled": true,
+  "decay": 0.5,
+  "floor": 0.2,
+  "_comment": "On retry, temp = max(floor, base_temp * decay^attempt). Carried from qwen38."
+ },
+ "tool_call_batching": {
+  "enabled": true,
+  "system_prompt_suffix": "When multiple tools are needed, call ALL of them in a single response. Do not call one tool and wait - emit all tool calls together.",
+  "_comment": "Carried from qwen38: reduces round-trips by encouraging multi-tool emission in one turn."
+ },
+ "routing": {
+  "endpoint": "http://127.0.0.1:4000/v1",
+  "_comment": "Route through the anthropic-proxy, NOT the :8080 arm directly — the proxy applies the tool/finalize guardrails and, via this profile, the per-session context window clients size their history to. No `model` field on purpose: this profile spans several NVFP4 arms (dq8, dense8, quasar 27B) and the proxy maps every requested id onto whichever arm serves :8080 — a single rewrite would lie about three of them."
+ }
+}
