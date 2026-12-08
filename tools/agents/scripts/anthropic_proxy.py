@@ -4155,6 +4155,19 @@ def _is_grammar_tools_incompatibility(status_code: int, error_text: str) -> bool
     # the same contract is covered without a capability map.
     if "standard json output formats" in lowered and "structured_outputs" in lowered:
         return True
+    # Basalt shape (measured 2026-12-08, basalt v0.6.1 Qwen3.8-FN-NVFP4-DQ8
+    # arm restored at :8080 after the paradigm bench): the engine maps its
+    # native tool-calling onto an internal grammar_schema, so a request
+    # carrying both `tools` and a raw `grammar` field is refused with
+    # "grammar, grammar_schema: a request cannot hold both tools and a
+    # grammar". Same remedy as the shapes above: drop the grammar and let
+    # the tool call ride on the chat template's native tool-call training.
+    if (
+        "cannot hold both" in lowered
+        and "tools" in lowered
+        and "grammar" in lowered
+    ):
+        return True
     return False
 
 
