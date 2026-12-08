@@ -1,10 +1,14 @@
 # UAP vs Other Agent Harnesses and Tooling
 
-> Applies to UAP v2.97.4. Competitor profiles reflect public sources as of
-> December 2026 for the spec-driven-development class and September 2026 for
-> the harness rows (unchanged since); vendor-reported numbers are flagged as
-> such, and claims we could not verify are marked or omitted. UAP's own
-> claims in this document were verified against the code.
+> Applies to UAP v2.98.0. Recompiled 2026-12-08 after the loss-remediation
+> round (PR #1018): every loss in section 6 was re-verified against the
+> shipped code, and the ones with landed mitigations now carry their current
+> state — the residual fact, what shipped, and what is still unmeasured.
+> Competitor profiles reflect public sources as of December 2026 for the
+> spec-driven-development class and September 2026 for the harness rows
+> (unchanged since); vendor-reported numbers are flagged as such, and claims
+> we could not verify are marked or omitted. UAP's own claims in this
+> document were verified against the code.
 >
 > This is the feature-level comparison. The strategy-level read (market
 > structure, moats, risks) from 2026-09 is archived in git history.
@@ -94,7 +98,7 @@ UAP is not the thing to install first.
 | **Context7** | MCP server | None, doc injection, not memory | Server-side curation | MCP | None published | OSS + freemium |
 | **LLMLingua line** | Library | None, prompt compression | N/A | pip | 20× compression (EMNLP'23) | MIT; stable, low momentum |
 | **LangMem / LlamaIndex memory** | Framework modules | Semantic/episodic/procedural | Configurable extractors | SDK | None public | OSS |
-| **UAP memory** | Built into the discipline layer | **4 tiers**: working (SQLite FTS5) → session → semantic (Qdrant, 768-dim) → knowledge graph | Score-gated writes + consolidation + promotion; dedup by hash + embedding similarity | CLI + hook injection into 9 harnesses | Not independently benchmarked on LoCoMo/LongMemEval | MIT |
+| **UAP memory** | Built into the discipline layer | **4 tiers**: working (SQLite FTS5) → session → semantic (Qdrant, 768-dim) → knowledge graph | Score-gated writes + consolidation + promotion; dedup by hash + embedding similarity | CLI + hook injection into 9 harnesses | Planted-case recall-pipeline eval, CI-enforced (`eval:memory`); **not** run on LoCoMo/LongMemEval | MIT |
 
 ### Where the specialists win
 
@@ -199,11 +203,15 @@ sits at the two boundaries the class leaves open:
   chain. UAP *verifies* plans but has no opinion on how you write them. A
   greenfield team that wants the spec process starts with spec-kit or Kiro
   and bolts UAP on as enforcement.
-- **Recognition, not declaration.** The plan gate finds plan-like files by
-  filename regex (`plan`, `foo-plan`, `implementation_plan` stems). A spec
-  named `ROADMAP.md`, or requirements living in a ticketing system, are
-  invisible to it. Kiro's steering files and OpenSpec's `openspec/` directory
-  are the better contract here.
+- **Recognition, not declaration — fixed at the declared-paths layer.** The
+  plan gate finds plan-like files by filename regex (`plan`, `foo-plan`,
+  `implementation_plan` stems) or by any file under a `plans/` directory.
+  Since v2.98.0 a `.uap.json` `spec.paths` key adds explicit globs (a spec
+  named `ROADMAP.md`, a `docs/specs/**` tree), with zero-config unchanged and
+  malformed keys failing open. The residual gap is narrower but real:
+  requirements living in a ticketing system are still invisible to the gate.
+  Kiro's steering files and OpenSpec's `openspec/` directory remain the
+  better contract for spec-native repos.
 - **All-or-nothing ceremony.** Blocking every build command on a pending
   plan taxes one-line fixes; the escape hatch (`UAP_PLAN_VALIDATE_OFF=1`)
   exists precisely because that tax is real. OpenSpec's whole pitch is the
@@ -212,9 +220,14 @@ sits at the two boundaries the class leaves open:
   evidence artifact proves "the gates I declared passed," not "the
   requirement was met." UAP's own T4 paradigm bench is the live example:
   governed runs scored 100% on inner gates while the frozen outer eval
-  failed on the P6 auto-start contract no gate checked. Spec-kit's checklist
-  model at least forces *writing down* all requirements; UAP's declared-gates
-  model silently omits the undeclared ones.
+  failed on the P6 auto-start contract no gate checked. Since v2.98.0 the
+  declared set is compiled at generation time — criteria become build-now
+  requirement contracts the epic builder sees before the first build turn,
+  and acceptance checks no declared criterion covers are flagged instead of
+  silently omitted — but that closes the silent-omission direction only for
+  requirements that made it into a plan's criteria. Spec-kit's checklist
+  model still forces writing down ALL requirements up front; UAP compiles
+  what was written down and flags what wasn't.
 
 ---
 
@@ -256,49 +269,92 @@ sits at the two boundaries the class leaves open:
 
 ## 6. Where UAP loses, honest trade-offs
 
+Recompiled against v2.98.0. Items the loss-remediation round touched carry
+their current state: the residual fact first, then what shipped, then what
+remains unmeasured or unshipped. Shipped mechanisms are facts; re-run
+measurements are the only thing that retires a measured number, and none of
+these have been re-measured yet.
+
 1. **Single-operator tool.** No user auth, no teams, no hosted service, no
    enterprise compliance story (Zep/Mem0/Cognition all have one). The
-   dashboard binds unauthenticated; it's a local console.
+   dashboard binds unauthenticated; it's a local console. The composition
+   recipe ([COMPOSITION.md](../guides/COMPOSITION.md), shipped v2.98.0)
+   routes multi-tenant needs to OPA at the tool plane and PR reviewers at
+   the PR — that meets the needs with surrounding tools; it does not change
+   UAP's own ceiling.
 2. **Not a harness.** You still need Claude Code/OpenCode/etc. underneath;
    UAP alone runs no agent.
 3. **Not a framework.** No graph builder, no replay durability, no agent-topology
    abstractions, LangGraph/ADK territory.
-4. **Memory is not benchmarked.** Mem0/Zep publish LoCoMo/LongMemEval/DMR
-   numbers (vendor caveats aside); UAP's memory has none. Its benchmark
-   discipline is applied to *delivery uplift* instead (paired A/B with CIs).
-5. **Platform breadth.** The kernel sandbox is Linux-only (bubblewrap); hook
-   depth varies by harness; the full memory tier wants Docker/Qdrant.
+4. **Memory is not benchmarked on the vendor corpora.** Mem0/Zep publish
+   LoCoMo/LongMemEval/DMR numbers (vendor caveats aside). UAP's memory now
+   has a CI-enforced planted-case recall eval (`npm run eval:memory`, 90%
+   rank-1 threshold, shipped v2.98.0) — but that measures UAP's own
+   retrieval pipeline against controlled ground truth, not the standard
+   memory benchmarks. The vendor-corpus runs remain unrun, gated on a
+   healthy embedding backend; until then, no vendor-comparable number
+   exists and none is claimed.
+5. **Platform breadth.** The kernel sandbox is still Linux-only (bubblewrap);
+   the full memory tier still wants Docker/Qdrant; the macOS sandbox spike
+   has not been run. What changed (v2.98.0): hook-depth variance is now
+   legible instead of discovered — `uap hooks doctor` prints the per-install
+   degradation contract (what is hard-gated vs advisory per harness), and
+   degraded recall is surfaced at session start and by `uap doctor` rather
+   than found mid-task.
 6. **Ecosystem size.** One vendor, MIT, small community vs LangChain-scale
-   ecosystems; fewer integrations, fewer eyes.
+   ecosystems; fewer integrations, fewer eyes. The harness-drift watcher
+   (weekly CI over all 9 hook fixtures, shipped v2.98.0) and the plugin
+   registry groundwork (manifest contract only; nothing consumes it, signing
+   is a merge prerequisite) address the integration-lag symptom, not the
+   ecosystem-size fact.
 7. **Enforcement has a known escape hatch.** `--dangerously-skip-permissions`
-   bypasses harness hooks by design; UAP's compensating control is the bwrap
-   sandbox, not the hook plane.
+   still bypasses harness hooks by design; the bwrap sandbox is still the
+   compensating control. What changed (v2.98.0): its use is now a recorded
+   fact — `uap integrity session-scan` logs gateless-flag relaunches and
+   harness-config mutations as integrity events and surfaces them in the
+   session-start banner. Recording is not closing; the hole is open.
 8. **Vendor momentum elsewhere.** The 2026 market moved fast (Windsurf → Devin
    Desktop, Gemini CLI → Antigravity, AutoGen → Agent Framework, Tessl's
-   pivot); harness-specific UAP integrations can lag those shifts.
+   pivot); harness-specific UAP integrations can lag those shifts. The
+   drift watcher narrows the detection lag to a weekly CI cycle; it does not
+   add headcount to fix what it finds.
 9. **Gate overhead on baselines that already self-verify.** The controlled
    paired runs put it at +25k to +49k tokens per task for 0pp accuracy gain
    against opencode, and the Qwen3.8-27B replication pooled the raw-adapter
-   gate loop to an exact wash (82.9% vs 82.9%, Δ 0.0pp [−5.5, +6.9]). The
-   gate is priced honestly only where no self-verification sits underneath
-   (+20pp vs single-shot).
-10. **The deliver loop ceilings on real multi-gate tasks.** The descriptive
-    O1 corpus shows the local arm peaking at 83% of gates and delivering
-    once in five recorded runs; the T4 paradigm bench (11 governed runs)
-    plateaus at 67–75% of gates, with outer acceptance at 1/11 under the
-    honest stack. Two compounding causes: the hand-rolled CDP gate driver
-    intermittently dies (`Runtime.enable wasn't found`), so inner scores do
-    not always reflect artifact state, and ~5-turn budgets are too small for
-    behavioral convergence. Findings-level evidence (one bench, one operator
-    floor), not a paired result.
-11. **Plan-gate recognition is filename-regex.** See the spec-class section:
-    no declared spec location means non-plan-named specs are ungoverned.
-12. **Memory recall degrades silently without the embedding backend.** When
-    the semantic tier is unreachable, recall falls back to keyword matching
-    over the daily-log store and labels the results non-semantic — observed
-    live on 2026-12-08. The fallback is honest, but it is a runtime
-    dependency on Docker/Qdrant that surfaces as degraded recall, not a
-    hard failure an operator is forced to notice.
+   gate loop to an exact wash (82.9% vs 82.9%, Δ 0.0pp [−5.5, +6.9]). What
+   changed (v2.98.0): the overhead is now opt-in rather than ambient when
+   the operator declares the harness self-verifying
+   (`delivery.harnessSelfVerifies` — declaration-only, because auto-detection
+   would be fail-open tiering); the runtime execution gate never drops, and
+   explicit `--tiers`/`--deploy-dev` choices pass through. The numbers above
+   were measured with tiering unavailable; tiering has not been re-measured
+   on a strong baseline.
+10. **The deliver loop ceilings on real multi-gate tasks.** The measured
+    state is unchanged: the descriptive O1 corpus shows the local arm peaking
+    at 83% of gates and delivering once in five recorded runs; the T4
+    paradigm bench (11 governed runs) plateaus at 67–75% of gates, with
+    outer acceptance at 1/11 under the honest stack. All three named causes
+    now have shipped mechanisms (v2.98.0): adaptive turn budgets (effort
+    profiles scale the budget up for high/critical tasks), raw-CDP authored
+    gates rejected at authoring time (the fn10-fn12 driver-death class), and
+    generation-time requirement contracts (a criterion the builder never saw
+    can no longer pass or fail silently). But the mechanisms are unexercised
+    by the bench: the numbers above describe the pre-mitigation stack, and
+    until a re-run says otherwise, the ceiling stands. Findings-level
+    evidence (one bench, one operator floor), not a paired result.
+11. **Plan-gate recognition needs declaration for non-plan names.** The
+    filename stem regex and the `plans/` directory rule are unchanged, and
+    `spec.paths` (shipped v2.98.0) now covers the declared-shape gap; the
+    residual is that undeclared non-plan-named specs stay ungoverned — the
+    declaration is what makes them governed.
+12. **Memory recall degrades without the embedding backend — now loudly.**
+    When the semantic tier is unreachable, recall still falls back to
+    keyword matching over the daily-log store. No longer silent: the
+    session-start injection carries a `[RECALL]` banner, `uap doctor`
+    reports memory-recall (RED under `--strict`), and `uap memory
+    recall-health` exits 1 with the degradation detail. The runtime
+    dependency itself remains — shipping a small local embedder (the
+    declined option) is what would remove it.
 
 ---
 
@@ -309,6 +365,11 @@ options under consideration, same honesty rules as the rest of this
 document: costs named, evidence labeled by discrimination status, and none
 of it committed roadmap — it is the menu the trade-offs come from. Items 2
 and 3 get no options because they are identity, not defect.
+
+The first remediation round shipped 2026-12-08 (PR #1018, v2.98.0): options
+1:A, 4:A (step 1), 5:A, 6+8:A+B (groundwork), 7:A, 9:A, 10:A+B+C, 11:A, and
+12:A. Each item's *Status* line below records what shipped and what remains
+a design option.
 
 **1. Single-operator (no teams, no hosted tier).**
 - *Option A — composition, not a team tier.* Publish the recipe for pairing
@@ -410,29 +471,40 @@ evidence status is findings-level (one bench, 11 governed runs).
 - **Building an agent product in code** → LangGraph / Google ADK (+ Mem0 or
   Zep for memory). UAP is irrelevant to your runtime, useful for your repo.
 - **Running coding agents on a real codebase and tired of unverified "done"** →
-  UAP under your current harness; add CodeRabbit/Greptile at the PR if you
-  want a second, post-hoc net.
+  UAP under your current harness; the composition recipe
+  ([COMPOSITION.md](../guides/COMPOSITION.md)) shows how to add CodeRabbit or
+  Greptile at the PR as a second, post-hoc net.
 - **Regulated / multi-tenant agent authorization** → OPA as the policy engine;
-  UAP's enforcers are the coding-agent-specific complement.
+  UAP's enforcers are the coding-agent-specific complement — same recipe.
 - **Local-model shop** → UAP's proxy + guardrails + routing are the differentiator;
   nothing else in this document is built for that floor.
+- **Multi-harness fleets** → UAP's cross-harness consistency is the pitch, and
+  since v2.98.0 the per-harness enforcement depth is printed, not guessed:
+  `uap hooks doctor` shows exactly what is hard-gated vs advisory wherever
+  you install it.
 
 ## Sources & method
 
-UAP capabilities verified against the v2.97.4 codebase: enforcer count from
+UAP capabilities verified against the v2.98.0 codebase: enforcer count from
 `src/policies/enforcers/` (33 modules excluding the shared helper), harness
 list from `ALL_TARGETS` in `src/cli/hooks.ts` (9 targets, see
 [PLATFORMS.md](PLATFORMS.md)), plan-gate and evidence semantics from the
 enforcer and gate-evidence sources (see
 [FEATURES.md](FEATURES.md), [architecture](../architecture/OVERVIEW.md)).
-Competitor profiles: harness rows carried from the September 2026 compile;
-the spec-driven-development rows were recompiled December 2026 from vendor
-docs and the December 2026 secondary comparisons (AgileAI Labs, SpecsGraph,
-spec-compare), with the hands-on BMAD/Spec-Kit/OpenSpec review (ranthebuilder,
-April 2026) as DX cross-reference; vendor-reported figures are flagged
-inline, and market events we could not confirm from primary sources were
-omitted. UAP-side performance claims come from the controlled paired runs
-([PAIRED_FINDINGS](../benchmarks/PAIRED_FINDINGS.md)), the descriptive O1
-deliver corpus ([deliver-outcomes](../performance/deliver-outcomes.md)), and
-the T4 paradigm-bench findings recorded on the collaboration board — each
-labeled with its discrimination status. Corrections welcome via PR.
+The v2.98.0 loss-remediation claims (recognition contracts, integrity
+events, capability tiering, adaptive budgets, raw-CDP lint, requirement
+contracts, recall-health surfaces, degradation contract, drift watcher,
+recall eval) were verified against the merged PR #1018 diff and its test
+suites. Competitor profiles: harness rows carried from the September 2026
+compile; the spec-driven-development rows were recompiled December 2026
+from vendor docs and the December 2026 secondary comparisons (AgileAI Labs,
+SpecsGraph, spec-compare), with the hands-on BMAD/Spec-Kit/OpenSpec review
+(ranthebuilder, April 2026) as DX cross-reference; vendor-reported figures
+are flagged inline, and market events we could not confirm from primary
+sources were omitted. UAP-side performance claims come from the controlled
+paired runs ([PAIRED_FINDINGS](../benchmarks/PAIRED_FINDINGS.md)), the
+descriptive O1 deliver corpus
+([deliver-outcomes](../performance/deliver-outcomes.md)), and the T4
+paradigm-bench findings recorded on the collaboration board — each labeled
+with its discrimination status, and none re-measured against the v2.98.0
+mitigations. Corrections welcome via PR.
