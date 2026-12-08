@@ -32,6 +32,14 @@ jobs:
         # No lifecycle scripts — PR-controlled lockfile must not execute code.
         run: npm ci --ignore-scripts
 
+      # The memory recall eval seeds its fixture stores through better-sqlite3,
+      # whose native binding --ignore-scripts leaves unbuilt. Rebuild ONLY that
+      # pinned dependency (the same lockfile-vendored package deploy-verify's
+      # plain `npm ci` already builds and runs on every PR) instead of
+      # enabling arbitrary lifecycle scripts repo-wide.
+      - name: Rebuild better-sqlite3 native binding
+        run: npm rebuild better-sqlite3
+
       - name: Run routing evals (90% rank-1 threshold)
         run: npm run eval:routing
 
