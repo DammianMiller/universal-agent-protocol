@@ -25,6 +25,7 @@
     "test:coverage": "vitest --coverage",
     "bench": "vitest --config vitest.bench.config.ts",
     "eval:routing": "tsx scripts/eval-routing.ts",
+    "eval:memory": "tsx scripts/eval-memory-recall.ts",
     "lint": "eslint src --ext .ts",
     "lint:fix": "eslint src --ext .ts --fix",
     "format": "prettier --write src/**/*.ts",

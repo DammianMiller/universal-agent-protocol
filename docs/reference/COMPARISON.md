@@ -320,7 +320,7 @@ and 3 get no options because they are identity, not defect.
   reaches CI" rule. Cost: a signature scheme and a new trust root — the
   forgery-resistance section explains why that is nontrivial, and it dilutes
   the "only this checkout" honesty of the current artifact.
-- *Status:* both are design options, neither scheduled.
+- *Status:* Option A shipped (guides/COMPOSITION.md — the OPA + PR-review recipe). Option B remains a design option, neither scheduled.
 
 **2–3. Not a harness, not a framework.** No action. Both are positioning,
 not gaps; the blueprint's graph-view revision addresses internal legibility
@@ -335,6 +335,7 @@ without pretending UAP is a runtime or a topology framework.
   "not benchmarked" everywhere it is claimed. Cheaper, stays honest, cedes
   the memory conversation to vendors.
 - *Verdict:* A is the move the document's own evidence culture points at.
+- *Status:* A shipped as step 1 — `npm run eval:memory` (planted-case recall-pipeline eval, CI-enforced at 90%, backend labeled honestly as the keyword-fallback pipeline). The LoCoMo/LongMemEval subset run stays gated on a healthy embedding backend (loss 12).
 
 **5. Platform breadth.**
 - *Option A — a per-harness degradation contract.* `uap hooks doctor`
@@ -343,6 +344,7 @@ without pretending UAP is a runtime or a topology framework.
   variance is legible instead of discovered.
 - *Option B — macOS sandbox spike* (sandbox-exec) before any cross-platform
   claim. Cost: a research spike with a real chance of "not worth it."
+- *Status:* A shipped — `uap hooks doctor` now prints the per-install degradation contract (hard-gate mechanism, session-start injection mode, advisory-only surfaces per harness).
 
 **6 + 8. Ecosystem size and vendor momentum.**
 - *Option A — harness-drift watcher.* A CI job that exercises the hook
@@ -351,6 +353,7 @@ without pretending UAP is a runtime or a topology framework.
   answers loss 8 (integration lag) with automation rather than headcount.
 - *Option B — plugin/registry route.* The larger community play; not a
   one-operator task, listed for completeness.
+- *Status:* A shipped — `.github/workflows/hooks-drift-watch.yml` installs and audits all 9 targets on a weekly schedule and on hooks-touching PRs. B shipped as groundwork only: the manifest contract a future registry would validate lives in reference/REGISTRY.md; nothing consumes it yet and signing stays a merge prerequisite.
 
 **7. Enforcement escape hatch.**
 - *Option A — detect and telemeter.* Generalize the interpreter-tamper
@@ -359,6 +362,7 @@ without pretending UAP is a runtime or a topology framework.
   allows it by design) but makes its use a recorded fact.
 - *Option B — accept and document* (current state). The bwrap sandbox
   already covers the highest-risk plane.
+- *Status:* A shipped — `uap integrity session-scan` records gateless-flag relaunches and harness-config drift as integrity events (`.uap/integrity-events.jsonl` + the session-start `[INTEGRITY]` banner). Advisory by design: it records, it does not close.
 
 **9. Gate overhead on agentic baselines.**
 - *Option A — capability-keyed gate tiering.* The self-gate chain already
@@ -367,6 +371,7 @@ without pretending UAP is a runtime or a topology framework.
   discrimination, making the 25–49k-token overhead opt-in rather than
   ambient. Risk: mis-detecting a weak harness as strong is fail-open tiering,
   so the detection must default conservative.
+- *Status:* A shipped — `delivery.harnessSelfVerifies` (or `UAP_HARNESS_SELF_VERIFIES=1`) is the ONLY source; unknown stays full-ladder. When declared, the ambient costly tiers (integration, deploy-dev) become opt-in, the runtime execution gate never drops, and the discrimination is printed on the run. Explicit `--tiers`/`--deploy-dev` pass through untouched.
 - *Option B — always-on gates with honest pricing in the docs* (current
   state). The never-regress value is real but unmeasured on strong baselines.
 
@@ -381,16 +386,19 @@ evidence status is findings-level (one bench, 11 governed runs).
   requirement that only exists as a verification check arrives too late;
   compile gates from the mission's declared requirements so undeclared
   requirements cannot silently pass.
+- *Status:* all three shipped. A: effort-profile budgets replace the flat 5-turn default for high/critical tasks (scale-UP only; explicit --max-turns wins). B: `detectRawCdpClient` rejects authored gates that hand-roll a raw ws CDP client (the fn10-fn12 driver-death class) at authoring and repair time. C: `requirement-contracts.ts` compiles declared criteria into build-now contracts the epic builder sees before the first build turn, and `findUndeclaredRequirements` flags acceptance checks no declared criterion covers.
 
 **11. Plan recognition.**
 - *Option A — declared spec paths.* A `.uap.json` key the plan gate reads
   alongside the stem regex (zero-config stays the default; explicit globs
   stop false negatives). Cost: small — the gate already reads repo config.
+- *Status:* A shipped — `spec.paths` in `.uap.json` (fnmatch globs; malformed keys fail open to the stem regex; declared writes get the full pending/block contract).
 
 **12. Silent recall degradation.**
 - *Option A — loud degradation.* `uap doctor` gates on embedding-backend
   health and session-start injection shows a degraded-recall banner (memory
   status already reports it; the injected context does not).
+- *Status:* A shipped — `uap memory recall-health` (exit 1 + banner when degraded, quiet when healthy), consumed by the session-start `[RECALL]` banner; `uap doctor` reports memory-recall and `--strict` treats degraded recall as RED.
 - *Option B — ship a small local embedder* so the semantic tier never
   requires Docker/Qdrant. Cost: model packaging and a quality regression
   risk on recall, which is exactly what Option A under 4 would measure.

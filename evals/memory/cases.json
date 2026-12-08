@@ -1,0 +1,90 @@
+[
+  {
+    "id": "worktree-gate",
+    "query": "worktree gate strict ensure before editing source files",
+    "corpus": [
+      { "id": "exp", "content": "worktree gate: run uap worktree ensure --strict before editing any source file; never edit files in the project root directory" },
+      { "id": "d1", "content": "the build gate runs npm run build and the test gate runs vitest before shipping" },
+      { "id": "d2", "content": "memory query searches the short-term store and the long-term qdrant index" },
+      { "id": "d3", "content": "the design token gate blocks off-token hex colors in new UI code" }
+    ],
+    "expect": ["exp"]
+  },
+  {
+    "id": "qdrant-degraded-recall",
+    "query": "qdrant unreachable memory recall falls back keyword matching daily log",
+    "corpus": [
+      { "id": "exp", "content": "when qdrant is unreachable memory recall degrades to keyword matching over the daily log store and labels results non-semantic" },
+      { "id": "d1", "content": "docker compose starts the qdrant container on port 6333" },
+      { "id": "d2", "content": "the embedding server converts text into vectors for semantic search" },
+      { "id": "d3", "content": "the dashboard renders session cost and token usage for the operator" }
+    ],
+    "expect": ["exp"]
+  },
+  {
+    "id": "deliver-turn-budget",
+    "query": "deliver convergence loop max turns budget stagnation escalation",
+    "corpus": [
+      { "id": "exp", "content": "the deliver convergence loop stops after max turns with stagnation detection and escalates the model on repeated gate failures" },
+      { "id": "d1", "content": "the orchestrator splits large missions into epics with dependency edges" },
+      { "id": "d2", "content": "quality budgets police cyclomatic complexity and coverage per function" },
+      { "id": "d3", "content": "the turn count breaker ends an attempt after too many wasted turns" }
+    ],
+    "expect": ["exp"]
+  },
+  {
+    "id": "proxy-env-config",
+    "query": "proxy env autoload anthropic upstream configuration tests",
+    "corpus": [
+      { "id": "exp", "content": "the anthropic proxy loads upstream configuration from the env file with UAP_PROXY_ENV_AUTOLOAD disabled in tests" },
+      { "id": "d1", "content": "the inference panel lists model backends with their context windows" },
+      { "id": "d2", "content": "sandbox bubblewrap restricts writes to the working directory" },
+      { "id": "d3", "content": "the merge queue serializes landing for worktrees that touch shared files" }
+    ],
+    "expect": ["exp"]
+  },
+  {
+    "id": "plan-validate-pending",
+    "query": "plan validation pending state blocks build until validated",
+    "corpus": [
+      { "id": "exp", "content": "a plan write is recorded as pending and every build command blocks until uap plan validate records the plan" },
+      { "id": "d1", "content": "the merge gate verifies the ledger hash before allowing a merge" },
+      { "id": "d2", "content": "expert review requires an artifact under the reviews directory before a waiver applies" },
+      { "id": "d3", "content": "the schema diff gate compares API contracts before and after a change" }
+    ],
+    "expect": ["exp"]
+  },
+  {
+    "id": "coordination-board",
+    "query": "coordination board post finding dead-end flag peers",
+    "corpus": [
+      { "id": "exp", "content": "agents post findings dead-ends and flags to the shared coordination board so peers compound progress instead of rediscovering" },
+      { "id": "d1", "content": "hooks install wires the policy gate into every supported harness target" },
+      { "id": "d2", "content": "the session dashboard shows active agents tasks and memory counts" },
+      { "id": "d3", "content": "the worktree hygiene command reports unmerged or uncommitted drift" }
+    ],
+    "expect": ["exp"]
+  },
+  {
+    "id": "evidence-bound-ship",
+    "query": "evidence artifact proves declared gates passed shipping",
+    "corpus": [
+      { "id": "exp", "content": "the evidence artifact records that the declared gates passed and ships with the delivery for the acceptance judge" },
+      { "id": "d1", "content": "the quality gate runs deterministic budgets over complexity coverage and duplication" },
+      { "id": "d2", "content": "the review council runs parallel reviewers over the finished diff" },
+      { "id": "d3", "content": "the self-gate authors a verification script before the first build turn" }
+    ],
+    "expect": ["exp"]
+  },
+  {
+    "id": "loop-steer-hazards",
+    "query": "error loop steering groups recurring failures distinct sessions hazards",
+    "corpus": [
+      { "id": "exp", "content": "loop steer groups recurring error classes counted across distinct sessions so a fresh session skips known tool hazards" },
+      { "id": "d1", "content": "the tool call wrapper profiles narrow tool arguments per harness" },
+      { "id": "d2", "content": "telemetry records turn quality and cost for every delivery run" },
+      { "id": "d3", "content": "the stuck breaker reattaches a session whose stream went silent" }
+    ],
+    "expect": ["exp"]
+  }
+]

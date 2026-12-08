@@ -37,3 +37,12 @@ jobs:
 
       - name: Run routing eval unit tests
         run: npx vitest run test/routing-eval.test.ts
+
+      # Memory recall eval (loss 4 remediation): the recall pipeline gets the
+      # same planted-case discipline — CI fails when rank-1 accuracy or
+      # recall@k regresses below threshold.
+      - name: Run memory recall eval (90% threshold)
+        run: npm run eval:memory
+
+      - name: Run memory recall eval unit tests
+        run: npx vitest run test/memory-recall-eval.test.ts

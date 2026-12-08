@@ -379,6 +379,8 @@ export function repairedGateIsSound(projectRoot: string): string | null {
   if (!parse.ok) return `the repaired gate script does not parse (${parse.error ?? 'syntax error'})`;
   const never = neverExecutesReason(script, projectRoot);
   if (never) return `the repaired gate never executes the artifact (${never})`;
+  const rawCdp = detectRawCdpClient(script);
+  if (rawCdp) return `the repaired gate is driver-fragile: ${rawCdp}`;
   if (triviallyPassingScript(script)) {
     return 'the repaired gate is trivially passing (vacuous) — it can no longer discriminate done from not-done';
   }
@@ -406,6 +408,32 @@ function triviallyPassingScript(script: string): boolean {
 export function detectExtractionMiss(output: string): string | null {
   for (const sig of EXTRACTION_MISS_SIGNALS) {
     if (sig.re.test(output)) return sig.what;
+  }
+  return null;
+}
+
+/**
+ * Structural lint on an AUTHORED gate script: a hand-rolled CDP client over
+ * the raw `ws` WebSocket (T4 fn10-fn12, 2026-12-07) intermittently dies with
+ * '"Runtime.enable" wasn't found', capping inner gate scores with driver
+ * deaths instead of artifact verdicts. playwright-core is a runtime
+ * dependency and the authoring prompt steers toward it; this makes the steer
+ * a contract — raw-CDP gates are rejected and regenerated (last attempt
+ * degrades to installed-but-flagged rather than killing the run).
+ */
+export function detectRawCdpClient(script: string): string | null {
+  const usesPlaywright =
+    /playwright-core|playwright/.test(script) &&
+    /require\(|from\s+['"]|import\s/.test(script);
+  const rawWsClient =
+    /\brequire\(\s*['"]ws['"]\s*\)|\bfrom\s+['"]ws['"]|\bnew\s+WebSocket\s*\(/.test(script);
+  const speaksCdp =
+    /Runtime\.enable|Target\.createTarget|webSocketDebuggerUrl|Page\.navigate/.test(script);
+  if (rawWsClient && speaksCdp && !usesPlaywright) {
+    return (
+      'hand-rolled CDP client over the raw ws WebSocket — use playwright-core ' +
+      '(pre-installed) for browser automation'
+    );
   }
   return null;
 }
@@ -540,6 +568,21 @@ export async function authorAcceptanceGate(opts: SelfGateOptions): Promise<SelfG
     // Wrong-path probes make the gate structurally unwinnable — reject before
     // the fails-on-unsolved check, which a mis-anchored gate satisfies for the
     // wrong reason (everything looks "missing").
+    const rawCdp = detectRawCdpClient(script);
+    if (rawCdp) {
+      if (attempt < attempts) {
+        notes.push(`attempt ${attempt}: gate hand-rolls a raw CDP client — regenerating`);
+        priorFeedback =
+          'the script speaks raw CDP over a hand-rolled WebSocket client. Measured on paradigm-bench T4 ' +
+          "(fn10-fn12): that client intermittently dies with '\"Runtime.enable\" wasn't found' and the gate " +
+          'then reports a driver error instead of pass/fail, so the run cannot converge on evidence. ' +
+          'Use playwright-core (pre-installed in this project) for browser automation instead.';
+        continue;
+      }
+      // Last attempt: a driver-fragile gate still beats no gate — install it
+      // flagged rather than hard-fail the run on the authoring budget.
+      notes.push(`attempt ${attempt}: gate still hand-rolls raw CDP — installing anyway (degraded, driver-fragile)`);
+    }
     const misanchored = findMisanchoredPaths(script, projectRoot, tree);
     if (misanchored.length > 0) {
       const detail = misanchored

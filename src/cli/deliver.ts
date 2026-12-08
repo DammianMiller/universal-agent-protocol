@@ -45,6 +45,8 @@ import { measureQueryComplexity } from '../utils/query-complexity.js';
 import { RoutingPresets, resolvePresetModel, resolvePhaseChain } from '../models/types.js';
 import type { TaskComplexity } from '../models/types.js';
 import { classifyComplexity, tierToRouting } from '../models/complexity.js';
+import { resolveAdaptiveTurnBudget } from '../delivery/adaptive-budget.js';
+import { applyCapabilityTiering, resolveHarnessCapability } from '../delivery/harness-capability.js';
 import { promptSelectionFromConfig } from '../self-tuning/prompt-variants.js';
 import { authorAcceptanceGate } from '../delivery/self-gate.js';
 import {
@@ -2174,6 +2176,22 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
       fail(`--max-turns must be an integer between 1 and ${MAX_TURNS_LIMIT}, got '${options.maxTurns}'`);
     }
   }
+  // Adaptive budget (loss 10 remediation): with no operator --max-turns, the
+  // flat 5-turn default is replaced by the effort profile's tier budget when
+  // the task classifies high or critical (the measured ceiling: T4 runs
+  // plateaued at 67-75% of gates on ~5-turn budgets). Scale-up only; an
+  // explicit --max-turns is untouched.
+  if (maxTurns === undefined && !resumeState) {
+    const budget = resolveAdaptiveTurnBudget({ tier: classifyComplexity({ instruction }).tier });
+    if (budget.maxTurns !== undefined) {
+      maxTurns = budget.maxTurns;
+      console.log(
+        chalk.dim(
+          `  adaptive turn budget: ${budget.maxTurns} turns (${budget.source}: task classified high/critical)`
+        )
+      );
+    }
+  }
 
   // Loop-until-delivered is ON BY DEFAULT for every coding agent using UAP, so
   // deliveries run to verified completion. Opt out per-run with
@@ -2263,6 +2281,21 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
   } else if (options.integration !== false && rungs.some((r) => tierOf(r) === 'integration')) {
     // Integration is on-by-default when a suite is detected (like lint).
     maxTier = 'integration';
+  }
+
+  // Capability-keyed tiering (loss 9 remediation): when the operator has
+  // declared the executing harness self-verifying (the ONLY source — auto-
+  // detection would be fail-open), the costly tiers stop being ambient and
+  // become opt-in. Explicit tier choices (--tiers / --deploy-dev) are already
+  // opt-in and pass through untouched. The runtime execution gate never drops.
+  const tiering = applyCapabilityTiering(
+    resolveHarnessCapability(projectRoot),
+    maxTier,
+    Boolean(options.tiers || options.deployDev)
+  );
+  if (tiering.discrimination) {
+    maxTier = tiering.maxTier;
+    console.log(chalk.dim(`  ${tiering.discrimination}`));
   }
 
   // Drop rungs outside the resolved local scope so feedback never lists tiers
