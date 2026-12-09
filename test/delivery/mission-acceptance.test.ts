@@ -44,6 +44,30 @@ function makeDeps(over: Partial<MissionAcceptanceDeps>): MissionAcceptanceDeps {
 }
 
 describe('buildMissionAcceptanceGate', () => {
+  it('SECONDARY: blocks a failed declared scene contract with requirement feedback', async () => {
+    const gate = buildMissionAcceptanceGate(makeDeps({
+      visualGate: async () => ({
+        ...visualOk,
+        skipped: false,
+        passed: false,
+        feedback: 'index.html: dome-count: expected eq 3, got 2',
+        pages: [{
+          ...renderedPage,
+          problems: ['dome-count: expected eq 3, got 2'],
+          sceneProbe: {
+            passed: false,
+            reportGlobal: '__scene',
+            results: [{ id: 'dome-count', path: 'scene.domes', passed: false, message: 'expected eq 3, got 2' }],
+          },
+        }],
+      }),
+      judge: async () => { throw new Error('judge must not run after a scene-contract failure'); },
+    }));
+    const verdict = await gate('/proj');
+    expect(verdict.passed).toBe(false);
+    expect(verdict.feedback).toContain('dome-count');
+  });
+
   it('SECONDARY: hands the judge the objective-gates-green evidence note and the resolved spec', async () => {
     const judgeArgs: Array<{ spec: string; runtimeNote?: string }> = [];
     const specs = createSpecRegistry({ initialSpec: 'MISSION', sharedRoot: '/proj', flipLimit: 2 });
@@ -163,6 +187,38 @@ describe('buildMissionAcceptanceGate', () => {
     expect(verdict.passed).toBe(true);
     // Secondary mode used to discard the observation entirely; it is evidence now.
     expect(notes[0]).toContain('visual floor');
+  });
+
+  it('SECONDARY MAX: a failed declared scene contract blocks before judge evidence', async () => {
+    const previous = process.env.UAP_FIDELITY;
+    process.env.UAP_FIDELITY = 'max';
+    let judged = 0;
+    try {
+      const gate = buildMissionAcceptanceGate(makeDeps({
+        primary: false,
+        executionGate: async () => execOk,
+        interactionGate: async () => ({ skipped: true, passed: true, feedback: '', probes: [] }),
+        visualGate: async (): Promise<VisualVerdict> => ({
+          passed: false, skipped: false, structural: false,
+          feedback: 'scene assertion failed', screenshotDir: null,
+          pages: [{
+            ...renderedPage,
+            sceneProbe: {
+              passed: false, errors: [], viewErrors: [],
+              results: [{ id: 'domes', passed: false, message: 'expected 3 domes, observed 2' }],
+            },
+          }],
+        }),
+        judge: async () => { judged++; return judgePass; },
+      }));
+      const verdict = await gate('/proj', { ladderPassed: true });
+      expect(verdict.passed).toBe(false);
+      expect(verdict.feedback).toContain('scene assertion failed');
+      expect(judged).toBe(0);
+    } finally {
+      if (previous === undefined) delete process.env.UAP_FIDELITY;
+      else process.env.UAP_FIDELITY = previous;
+    }
   });
 
   it('a SKIPPED visual gate never blocks, even when it reports structural', async () => {
@@ -299,7 +355,7 @@ describe('fidelity-max vision convergence (run Y delivered-vs-verify divergence,
       executionGate: (async () => ({ passed: true, exitCode: 0, outputTail: '', durationMs: 1, via: 'vm-dom' })) as never,
       visualGate: stubVisual,
       visionReview: async (_root, _spec, shots) => {
-        expect(shots).toEqual(['/tmp/shot-b.png']);
+        expect(shots).toEqual(['/tmp/shot-a.png', '/tmp/shot-b.png']);
         return 'VISION REVIEW FAILED — the rendered UI scores 2/10 (max-fidelity threshold 6).\n- empty bordered canvas';
       },
     });

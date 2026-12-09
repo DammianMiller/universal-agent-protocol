@@ -33,6 +33,7 @@ import {
 } from '../delivery/capability-profile.js';
 import type { LoopExecutor } from '../delivery/convergence-loop.js';
 import { loadOutcomeBlueprint, renderBlueprintMarkdown } from '../delivery/outcome-blueprint.js';
+import { selectTemporalEvidence } from '../delivery/visual-evidence.js';
 import { scanStaticHollowness, type StaticHollownessFinding } from '../delivery/runtime-invariants.js';
 import {
   formatAdversarialReport,
@@ -403,7 +404,11 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
   const interactionGreen = !interaction || interaction.passed || interaction.skipped;
   const visualSkippedForLadder = visualWanted && hasEntryPages && (!ladderGreen || !interactionGreen);
   if (visualWanted && hasEntryPages && ladderGreen && interactionGreen) {
-    visual = await runVisualGate(dir, verifySpec ? { specText: verifySpec } : {});
+    const sceneContract = loadOutcomeBlueprint(dir)?.sceneContract;
+    visual = await runVisualGate(dir, {
+      ...(verifySpec ? { specText: verifySpec } : {}),
+      ...(sceneContract ? { sceneContract } : {}),
+    });
   }
   // Standard: a no-browser SKIP fails open. Max: fail CLOSED — a project with
   // entry pages that could not be visually observed is NOT verified.
@@ -456,7 +461,7 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
     try {
       const tierGate = runTierGate({
         projectRoot: dir,
-        captures: visual.pages.flatMap((pg) => pg.screenshots.slice(-1)),
+        captures: selectTemporalEvidence(visual.pages.map((pg) => pg.screenshots)),
         mode: resolveTierGateMode(process.env),
         maxFidelity: fidelity.max,
       });
@@ -491,7 +496,7 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
       if (!visionJudgeConfigured()) await autodetectLocalVision();
       if (visionJudgeConfigured()) {
         visionAvailable = true;
-        const shots = visual.pages.flatMap((pg) => pg.screenshots.slice(-1));
+        const shots = selectTemporalEvidence(visual.pages.map((pg) => pg.screenshots), 4, 4);
         // U-B: extract the configured reference target (if any) so the judge
         // grades against the reference bar instead of in a vacuum. Fail-soft:
         // no reference configured → unchanged behavior.
@@ -519,16 +524,18 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
         // invites claims about animation and hit-feedback it cannot show. Each
         // finding goes back with the image and is dropped unless the model can
         // point to what shows it.
+        let visionCorroborated = false;
         if (verdict && verdict.findings.length > 0) {
           try {
             const { corroborateFindings } = await import('../delivery/vision-judge.js');
             const { kept, dropped } = await corroborateFindings(verdict.findings, shots);
             verdict.findings = kept;
+            visionCorroborated = true;
             if (dropped.length > 0) {
-              visualReport += `\n(${dropped.length} vision finding(s) discarded — the model could not point to anything in the frame that shows them.)`;
+              visualReport += `\n(${dropped.length} vision finding(s) discarded — the model could not point to anything in the temporal frames that shows them.)`;
             }
           } catch {
-            /* corroboration is best-effort; fall back to the raw findings */
+            visualReport += '\n(vision corroboration unavailable; findings remain advisory and cannot block.)';
           }
         }
         const summary = visionSummary(verdict);
@@ -548,9 +555,17 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
             `than gates. Set fidelity.visionBlocking = "block" to make it gate again.`;
         }
         if (
+          fidelity.max && fidelity.visionBlocking === 'block' && verdict &&
+          verdict.score < fidelity.visionMinScore && (!visionCorroborated || verdict.findings.length === 0)
+        ) {
+          visualReport += '\n⚠ aesthetic score is below threshold but has no corroborated finding; reported, not blocking.';
+        }
+        if (
           fidelity.max &&
           fidelity.visionBlocking === 'block' &&
+          visionCorroborated &&
           verdict &&
+          verdict.findings.length > 0 &&
           verdict.score < fidelity.visionMinScore
         ) {
           visionBlocks = true;
@@ -633,7 +648,7 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
       const criticMinScore = opts.criticMinScore ?? resolveCriticBudget(dir).minScore;
       const criticScreenshots =
         visual && !visual.skipped && visionAvailable
-          ? visual.pages.flatMap((pg) => pg.screenshots.slice(-1))
+          ? selectTemporalEvidence(visual.pages.map((pg) => pg.screenshots))
           : [];
       critic = await runAdversarialCritic({
         spec: criticSpec,

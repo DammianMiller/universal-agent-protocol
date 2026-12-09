@@ -12,6 +12,12 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { extractJsonObject } from './acceptance-judge.js';
+import {
+  formatSceneContract,
+  parseSceneContract,
+  type SceneContract,
+  type SceneJsonValue,
+} from './scene-contract.js';
 import { measureQueryComplexity } from '../utils/query-complexity.js';
 import {
   REGIMES_INJECTION_TEXT,
@@ -80,6 +86,8 @@ export interface OutcomeBlueprint {
   qualityRegimes?: BlueprintQualityRegime[];
   /** The one chosen art direction; absent in older blueprints (U-I). */
   artDirection?: BlueprintArtDirection;
+  /** Executable visual/runtime scene requirements; absent for nonvisual and legacy tasks. */
+  sceneContract?: SceneContract;
   verificationPerspectives: string[];
   antiPatterns: string[];
   generatedAt: string;
@@ -125,6 +133,8 @@ interface RawContinuityFlow {
 
 interface RawBlueprintPayload extends RegimePayload {
   summary?: string;
+  sceneContract?: SceneJsonValue;
+  scene_contract?: SceneJsonValue;
   subsystems?: RawBlueprintSubsystem[];
   fidelityTargets?: string[];
   fidelity_targets?: string[];
@@ -303,12 +313,13 @@ export function buildBlueprintPrompt(instruction: string, repoHints?: string): s
     '7. "impliedRequirements": scan the task language for QUALITATIVE or INTENSIVE terms (adjectives of quality, motion, richness, realism, or completeness — and intensifiers attached to them). For EACH, derive what a flagship implementation concretely REQUIRES beyond the literal feature list — the systems and behaviors that make the term TRUE at runtime, not merely named. Capture as {"term","requirement","howRealized"}. These are binding: the build is incomplete until each is realized. For any artifact that runs in a browser/UI runtime, headless importability is a STANDING implied requirement: browser-only APIs (document/window/canvas) must sit behind lazy initialization so the module graph imports under Node and automated gates can exercise its logic without a DOM.',
     '8. "continuityFlows": NO ORPHAN FLOWS. For every element the task names that flows, moves, streams, feeds, animates, emits, or depends on another, declare its SOURCE (what produces it), its PATH (the observable route it travels), its SINK (what receives/terminates it), and HOW the whole chain is observable at runtime. An effect with no visible upstream producer — or a producer with no path to its effect — is a hollow artifact. Capture each as {"element","source","path","sink","howObservable"}.',
     ...REGIMES_PROMPT_ITEMS,
+    'SCENE CONTRACT (optional): for interactive, rendered, animated, simulation, game, or other visual-runtime tasks, add "sceneContract". Describe OBSERVABLE requirements, not a renderer implementation: {"reportGlobal":"__uapSceneReport","viewGlobal":"__uapSceneView","views":[{"id":"...","description":"canonical camera/state and safe framing"}],"assertions":[{"id":"stable-requirement-id","path":"dotted.report.path","operator":"eq|neq|gt|gte|lt|lte|includes|exists","expected":true,"view":"optional-view-id","description":"..."}]}. Use assertions for required/forbidden objects, exact or bounded counts, materials, lighting/post-processing, and animation state. Use several views for temporal or multi-angle evidence. The report must contain only measured live state, never hardcoded assertion answers. Omit sceneContract for nonvisual tasks.',
     '',
     `TASK SPECIFICATION:\n${instruction.slice(0, 6000)}`,
     repoHints ? `\nEXISTING REPO CONTEXT:\n${repoHints.slice(0, 2000)}` : '',
     '',
     'Respond with a single JSON object matching this exact schema:',
-    '{"summary":"...","subsystems":[{"name":"...","purpose":"...","keyArtifacts":["..."]}],"fidelityTargets":["..."],"runtimeInvariants":[{"subsystem":"...","invariant":"...","howToVerify":"..."}],"impliedRequirements":[{"term":"...","requirement":"...","howRealized":"..."}],"continuityFlows":[{"element":"...","source":"...","path":"...","sink":"...","howObservable":"..."}],"qualityRegimes":[{"axis":"...","range":"...","howMeasured":"..."}],"artDirection":{"stance":"...","principles":["..."]},"verificationPerspectives":["..."],"antiPatterns":["..."]}',
+    '{"summary":"...","sceneContract":{"reportGlobal":"__uapSceneReport","viewGlobal":"__uapSceneView","views":[{"id":"canonical","description":"..."}],"assertions":[{"id":"...","path":"...","operator":"gte","expected":1,"description":"..."}]},"subsystems":[{"name":"...","purpose":"...","keyArtifacts":["..."]}],"fidelityTargets":["..."],"runtimeInvariants":[{"subsystem":"...","invariant":"...","howToVerify":"..."}],"impliedRequirements":[{"term":"...","requirement":"...","howRealized":"..."}],"continuityFlows":[{"element":"...","source":"...","path":"...","sink":"...","howObservable":"..."}],"qualityRegimes":[{"axis":"...","range":"...","howMeasured":"..."}],"artDirection":{"stance":"...","principles":["..."]},"verificationPerspectives":["..."],"antiPatterns":["..."]}',
   ]
     .filter(Boolean)
     .join('\n');
@@ -353,6 +364,9 @@ export function parseOutcomeBlueprint(raw: string): OutcomeBlueprint | null {
   );
   const antiPatterns = cleanStringList(obj.antiPatterns ?? obj.anti_patterns, 8);
   const summary = typeof obj.summary === 'string' ? obj.summary.trim() : '';
+  // Scene contract is optional: absent for nonvisual/legacy tasks; an invalid
+  // payload degrades to absence rather than rejecting the blueprint.
+  const sceneContract = parseSceneContract(obj.sceneContract ?? obj.scene_contract);
   const impliedRequirements = parseImpliedRequirements(obj);
   const continuityFlows = parseContinuityFlows(obj);
 
@@ -369,6 +383,7 @@ export function parseOutcomeBlueprint(raw: string): OutcomeBlueprint | null {
     continuityFlows,
     qualityRegimes: parseQualityRegimes(obj),
     artDirection: parseArtDirection(obj),
+    ...(sceneContract ? { sceneContract } : {}),
     verificationPerspectives,
     antiPatterns,
     generatedAt: new Date().toISOString(),
@@ -419,6 +434,10 @@ export function renderBlueprintMarkdown(bp: OutcomeBlueprint): string {
     lines.push('');
   }
   lines.push(...regimesMarkdownLines(bp.qualityRegimes), ...artDirectionMarkdownLines(bp.artDirection));
+  const sceneMarkdown = formatSceneContract(bp.sceneContract);
+  if (sceneMarkdown) {
+    lines.push('## Scene Contract', '', sceneMarkdown, '');
+  }
   if (bp.verificationPerspectives.length > 0) {
     lines.push('## Verification Perspectives');
     for (const v of bp.verificationPerspectives) lines.push(`- ${v}`);
@@ -477,6 +496,8 @@ export function formatBlueprintContract(bp: OutcomeBlueprint): string {
   if (regimesSection) sections.push(regimesSection);
   const artSection = artDirectionContractSection(bp.artDirection);
   if (artSection) sections.push(artSection);
+  const sceneSection = formatSceneContract(bp.sceneContract);
+  if (sceneSection) sections.push(sceneSection);
   if (bp.antiPatterns.length > 0) {
     sections.push('Avoid these hollow shortcuts:\n' + bp.antiPatterns.map((a) => `  - ${a}`).join('\n'));
   }
@@ -498,7 +519,9 @@ export function loadOutcomeBlueprint(projectRoot: string): OutcomeBlueprint | nu
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf-8')) as OutcomeBlueprint;
     if (parsed && typeof parsed === 'object' && Array.isArray(parsed.subsystems)) {
-      return parsed;
+      const { sceneContract: rawScene, ...rest } = parsed;
+      const sceneContract = parseSceneContract(rawScene as SceneJsonValue | undefined);
+      return { ...rest, ...(sceneContract ? { sceneContract } : {}) };
     }
   } catch {
     /* ignore malformed blueprint file */
