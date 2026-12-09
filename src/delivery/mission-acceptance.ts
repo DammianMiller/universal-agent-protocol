@@ -32,7 +32,8 @@ import {
   readCapabilityBaseline,
   readCapabilityCurrent,
 } from './capability-profile.js';
-import { runVisualGate, visualRuntimeNote, structuralFeedback } from './visual-gate.js';
+import { runVisualGate, visualRuntimeNote, structuralFeedback, type SceneCaptureEvidence } from './visual-gate.js';
+import type { ReferenceVisionPair } from './reference-evidence.js';
 import { loadOutcomeBlueprint } from './outcome-blueprint.js';
 import { selectTemporalEvidence } from './visual-evidence.js';
 import { runInteractionGate } from './interaction-gate.js';
@@ -134,7 +135,8 @@ export interface MissionAcceptanceDeps {
 export async function visionAcceptanceFeedback(
   root: string,
   spec: string,
-  screenshots: string[]
+  screenshots: string[],
+  captureEvidenceByPage: readonly (readonly SceneCaptureEvidence[])[] = []
 ): Promise<string | null> {
   try {
     if (process.env.UAP_EPIC_NONFINAL === '1') return null;
@@ -154,23 +156,38 @@ export async function visionAcceptanceFeedback(
     // U-B: when a reference target is configured, extract its frames and grade
     // the screenshots AGAINST that bar (fail-soft: no reference → vacuum mode).
     let referencePaths: string[] | undefined;
+    const referencePairs: ReferenceVisionPair[] = [];
     if (fidelity.referencePath) {
       const rm = await import('./reference-media.js');
       const ref = await rm.extractReferenceImages(
         fidelity.referencePath,
         join(root, '.uap', 'reference-frames')
       );
-      referencePaths = ref.images.length > 0 ? ref.images : undefined;
+      const { pairReferenceEvidence, referenceVisionPairs } = await import('./reference-evidence.js');
+      const captures = loadOutcomeBlueprint(root)?.sceneContract?.captures ?? [];
+      for (const page of captureEvidenceByPage) {
+        const outputs = page.flatMap((capture) => capture.screenshot
+          ? [{ id: capture.id, path: capture.screenshot, actualAtMs: capture.actualAtMs }]
+          : []);
+        referencePairs.push(...referenceVisionPairs(pairReferenceEvidence(captures, ref.frames, outputs)));
+      }
+      referencePaths = captures.length === 0 && ref.images.length > 0 ? ref.images : undefined;
     }
     const verdict = await vj.judgeScreenshots(
       screenshots,
       spec,
       vj.readDesignContext(root),
       undefined,
-      referencePaths
+      referencePaths,
+      referencePairs
     );
     if (!verdict || verdict.score >= fidelity.visionMinScore || verdict.findings.length === 0) return null;
-    const { kept } = await vj.corroborateFindings(verdict.findings, screenshots);
+    const { kept } = await vj.corroborateFindings(
+      verdict.findings,
+      screenshots,
+      undefined,
+      referencePairs
+    );
     if (kept.length === 0) return null;
     return (
       `VISION REVIEW FAILED — the rendered UI scores ${verdict.score}/10 (max-fidelity threshold ${fidelity.visionMinScore}). ` +
@@ -331,7 +348,12 @@ export function buildMissionAcceptanceGate(deps: MissionAcceptanceDeps): Accepta
           if (!visual.skipped && (deps.primary || fidelity.max)) {
             const visionReview = deps.visionReview ?? visionAcceptanceFeedback;
             const shots = selectTemporalEvidence(visual.pages.map((pg) => pg.screenshots), 4, 4);
-            const visionFail = await visionReview(root, deps.specs.resolve(root), shots);
+            const visionFail = await visionReview(
+              root,
+              deps.specs.resolve(root),
+              shots,
+              visual.pages.map((page) => page.captureEvidence ?? [])
+            );
             if (visionFail) {
               return { passed: false, feedback: visionFail };
             }

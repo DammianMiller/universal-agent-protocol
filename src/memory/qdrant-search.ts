@@ -114,3 +114,362 @@ export async function searchByVector(
   }
   throw new QdrantSearchUnsupportedError();
 }
+
+// ---------------------------------------------------------------------------
+// Embedding-free cross-project payload recall
+// ---------------------------------------------------------------------------
+
+type ScrollFn = (collection: string, params: never) => Promise<unknown>;
+
+/** Minimal injectable client surface for embedding-free payload recall. */
+export interface QdrantScrollCapable {
+  getCollections: () => Promise<unknown>;
+  scroll: ScrollFn;
+}
+
+export type QdrantIncompleteReason =
+  | 'collection-list-failed'
+  | 'malformed-page'
+  | 'scroll-failed'
+  | 'repeated-offset'
+  | 'deadline-exceeded'
+  | 'budget-exhausted';
+
+/** One payload hit recovered by the non-semantic cross-project scan. */
+export interface QdrantKeywordHit {
+  id?: string | number;
+  content: string;
+  type: string;
+  timestamp: string;
+  score: number;
+  project?: string;
+  collection: string;
+  source: 'qdrant';
+  tags: string[];
+}
+
+/** Scan budgets. Every field is optional; the defaults bound a single CLI query. */
+export interface QdrantKeywordRecallOptions {
+  pageSize?: number;
+  maxPages?: number;
+  maxPoints?: number;
+  /** Overall wall-clock budget, including collection discovery. */
+  deadlineMs?: number;
+}
+
+export interface QdrantKeywordRecallResult {
+  hits: QdrantKeywordHit[];
+  complete: boolean;
+  incompleteReasons: QdrantIncompleteReason[];
+}
+
+const DEFAULT_KEYWORD_DEADLINE_MS = 1500;
+const DEADLINE = Symbol('keyword-recall-deadline');
+
+/** Select base, prepopulated, and every width-pinned sibling, in stable order. */
+export function qdrantCollectionFamily(configured: string, available: readonly string[]): string[] {
+  const escaped = configured.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const dimensioned = new RegExp(`^${escaped}_v\\d+$`);
+  const rank = (name: string): number => name === configured ? 0 : name === `${configured}_prepopulated` ? 1 : 2;
+  return [...new Set(available)]
+    .filter((name) => name === configured || name === `${configured}_prepopulated` || dimensioned.test(name))
+    .sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0));
+}
+
+function isPayloadRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function textField(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function boundedScanOption(value: number | undefined, fallback: number, maximum: number): number {
+  return Number.isFinite(value) ? Math.max(1, Math.min(maximum, Math.floor(value ?? fallback))) : fallback;
+}
+
+function boundedDeadlineOption(value: number | undefined): number {
+  return Number.isFinite(value) ? Math.max(0, Math.min(600_000, Math.floor(value ?? 0))) : DEFAULT_KEYWORD_DEADLINE_MS;
+}
+
+function compareKeywordHits(a: QdrantKeywordHit, b: QdrantKeywordHit): number {
+  return b.score - a.score || compareText(b.timestamp, a.timestamp) ||
+    compareText(a.content, b.content) || compareText(a.project ?? '', b.project ?? '') ||
+    compareText(a.collection, b.collection) || compareText(String(a.id ?? ''), String(b.id ?? ''));
+}
+
+/** Await one operation without ever leaving its deadline timer armed. */
+async function awaitBeforeDeadline<T>(operation: Promise<T>, deadline: number): Promise<T | typeof DEADLINE> {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    // Attach a rejection handler even when no race is needed.
+    void operation.catch(() => undefined);
+    return DEADLINE;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<typeof DEADLINE>((resolve) => {
+      timer = setTimeout(() => resolve(DEADLINE), remaining);
+      timer.unref?.();
+    });
+    return await Promise.race([operation, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/** Stable JSON for object offsets and collision-free structural dedup keys. */
+function structuralJson(value: unknown): string | null {
+  const ancestors = new Set<object>();
+  const visit = (current: unknown): unknown => {
+    if (current === null || typeof current === 'string' || typeof current === 'boolean') return current;
+    if (typeof current === 'number') return Number.isFinite(current) ? current : null;
+    if (typeof current === 'bigint') return current.toString();
+    if (Array.isArray(current)) {
+      if (ancestors.has(current)) throw new Error('cyclic structural value');
+      ancestors.add(current);
+      const result = current.map(visit);
+      ancestors.delete(current);
+      return result;
+    }
+    if (isPayloadRecord(current)) {
+      if (ancestors.has(current)) throw new Error('cyclic structural value');
+      ancestors.add(current);
+      const result: Record<string, unknown> = {};
+      for (const key of Object.keys(current).sort()) {
+        const normalized = visit(current[key]);
+        if (normalized !== undefined) result[key] = normalized;
+      }
+      ancestors.delete(current);
+      return result;
+    }
+    return undefined;
+  };
+  try {
+    const normalized = visit(value);
+    return normalized === undefined ? null : JSON.stringify(normalized) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+interface CollectionListing {
+  collections: string[];
+  malformed: boolean;
+}
+
+function usableCollections(configured: string, raw: unknown): CollectionListing {
+  if (!isPayloadRecord(raw) || !Array.isArray(raw.collections)) {
+    return { collections: [], malformed: true };
+  }
+  let malformed = false;
+  const names: string[] = [];
+  for (const entry of raw.collections) {
+    const name = isPayloadRecord(entry) ? textField(entry.name) : undefined;
+    if (name) names.push(name);
+    else malformed = true;
+  }
+  return { collections: qdrantCollectionFamily(configured, names), malformed };
+}
+
+function toKeywordHit(
+  point: unknown,
+  collection: string,
+  query: string,
+  scoreOf: (query: string, content: string) => number,
+): QdrantKeywordHit | null {
+  if (!isPayloadRecord(point) || !isPayloadRecord(point.payload)) return null;
+  const payload = point.payload;
+  const content = textField(payload.content);
+  if (!content) return null;
+  const project = textField(payload.project);
+  const tags = Array.isArray(payload.tags)
+    ? payload.tags.filter((tag): tag is string => typeof tag === 'string')
+    : [];
+  const timestamp = textField(payload.timestamp) ?? textField(payload.stored_at) ?? '';
+  const score = scoreOf(query, [content, tags.join(' '), project ?? ''].join(' '));
+  if (score <= 0) return null;
+  const id = typeof point.id === 'string' || typeof point.id === 'number' ? point.id : undefined;
+  return {
+    ...(id === undefined ? {} : { id }),
+    content,
+    type: textField(payload.type) ?? 'unknown',
+    timestamp,
+    score,
+    ...(project === undefined ? {} : { project }),
+    collection,
+    source: 'qdrant',
+    tags,
+  };
+}
+
+interface ScanCursor {
+  offset: unknown;
+  seenOffsets: Set<string>;
+  done: boolean;
+}
+
+/** Scan one page per collection in rotation, sharing every global budget fairly. */
+async function scanCollections(
+  client: QdrantScrollCapable,
+  collections: readonly string[],
+  query: string,
+  options: QdrantKeywordRecallOptions,
+  deadline: number,
+  reasons: Set<QdrantIncompleteReason>,
+): Promise<QdrantKeywordHit[]> {
+  const pageSize = boundedScanOption(options.pageSize, 128, 512);
+  const maxPages = boundedScanOption(options.maxPages, 32, 256);
+  const maxPoints = boundedScanOption(options.maxPoints, 4096, 100_000);
+  const imported = await awaitBeforeDeadline(import('./recall-health.js'), deadline);
+  if (imported === DEADLINE) {
+    reasons.add('deadline-exceeded');
+    return [];
+  }
+  const { keywordOverlapScore } = imported;
+  const deduped = new Map<string, QdrantKeywordHit>();
+  const cursors = collections.map<ScanCursor>(() => ({ offset: undefined, seenOffsets: new Set(), done: false }));
+  let cursorIndex = 0;
+  let pages = 0;
+  let scanned = 0;
+
+  while (cursors.some((cursor) => !cursor.done)) {
+    if (Date.now() >= deadline) {
+      reasons.add('deadline-exceeded');
+      break;
+    }
+    if (pages >= maxPages) {
+      reasons.add('budget-exhausted');
+      break;
+    }
+    if (scanned >= maxPoints) {
+      reasons.add('budget-exhausted');
+      break;
+    }
+
+    let index = -1;
+    for (let step = 0; step < cursors.length; step++) {
+      const candidate = (cursorIndex + step) % cursors.length;
+      if (!cursors[candidate].done) {
+        index = candidate;
+        break;
+      }
+    }
+    if (index < 0) break;
+
+    const cursor = cursors[index];
+    const collection = collections[index];
+    const activeCount = cursors.filter((candidate) => !candidate.done).length;
+    const remainingPoints = maxPoints - scanned;
+    const fairShare = Math.max(1, Math.floor(remainingPoints / activeCount));
+    const requestLimit = Math.min(pageSize, remainingPoints, fairShare);
+    let page: unknown;
+    try {
+      const outcome = await awaitBeforeDeadline(client.scroll.call(client, collection, {
+        limit: requestLimit,
+        with_payload: true,
+        with_vector: false,
+        ...(cursor.offset === undefined ? {} : { offset: cursor.offset }),
+      } as never), deadline);
+      if (outcome === DEADLINE) {
+        reasons.add('deadline-exceeded');
+        break;
+      }
+      page = outcome;
+    } catch {
+      reasons.add('scroll-failed');
+      cursor.done = true;
+      cursorIndex = (index + 1) % cursors.length;
+      continue;
+    }
+
+    pages++;
+    cursorIndex = (index + 1) % cursors.length;
+    if (!isPayloadRecord(page) || !Array.isArray(page.points)) {
+      reasons.add('malformed-page');
+      cursor.done = true;
+      continue;
+    }
+
+    const points = page.points.slice(0, maxPoints - scanned);
+    scanned += points.length;
+    for (const point of points) {
+      const hit = toKeywordHit(point, collection, query, keywordOverlapScore);
+      if (!hit) continue;
+      // JSON tuple identity cannot collide on embedded NUL characters.
+      const key = JSON.stringify([hit.project ?? null, hit.content]);
+      const prior = deduped.get(key);
+      if (!prior || compareKeywordHits(hit, prior) < 0) deduped.set(key, hit);
+    }
+
+    const next = page.next_page_offset;
+    if (next === null || next === undefined) {
+      cursor.done = true;
+      continue;
+    }
+    if (points.length === 0) {
+      reasons.add('malformed-page');
+      cursor.done = true;
+      continue;
+    }
+    const nextKey = structuralJson(next);
+    if (!nextKey) {
+      reasons.add('malformed-page');
+      cursor.done = true;
+      continue;
+    }
+    if (cursor.seenOffsets.has(nextKey)) {
+      reasons.add('repeated-offset');
+      cursor.done = true;
+      continue;
+    }
+    cursor.seenOffsets.add(nextKey);
+    cursor.offset = next;
+  }
+
+  return [...deduped.values()];
+}
+
+/** Recall payloads across projects with scroll only: no vectors or embedding calls. */
+export async function keywordRecallQdrant(
+  client: QdrantScrollCapable,
+  configuredCollection: string,
+  query: string,
+  limit: number,
+  options: QdrantKeywordRecallOptions = {},
+): Promise<QdrantKeywordRecallResult> {
+  const deadline = Date.now() + boundedDeadlineOption(options.deadlineMs);
+  const reasons = new Set<QdrantIncompleteReason>();
+  const resultLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
+  let collections: string[] = [];
+
+  if (resultLimit > 0) {
+    if (typeof client.getCollections !== 'function' || typeof client.scroll !== 'function') {
+      reasons.add('collection-list-failed');
+    } else {
+      try {
+        const outcome = await awaitBeforeDeadline(client.getCollections(), deadline);
+        if (outcome === DEADLINE) {
+          reasons.add('deadline-exceeded');
+        } else {
+          const usable = usableCollections(configuredCollection, outcome);
+          collections = usable.collections;
+          if (usable.malformed) reasons.add('collection-list-failed');
+        }
+      } catch {
+        reasons.add('collection-list-failed');
+      }
+    }
+  }
+
+  const found = resultLimit === 0 || collections.length === 0 || reasons.has('deadline-exceeded')
+    ? []
+    : await scanCollections(client, collections, query, options, deadline, reasons);
+  const hits = [...found].sort(compareKeywordHits).slice(0, resultLimit);
+  const incompleteReasons = [...reasons];
+  return { hits, complete: incompleteReasons.length === 0, incompleteReasons };
+}

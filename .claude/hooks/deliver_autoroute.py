@@ -8,8 +8,8 @@ the block carries route == "deliver", the helper:
      intent is never lost).
   2. If the intent is REPLAYABLE (plan D1 recorded the blocked edit's exact
      content) and UAP_DELIVER_PENDING_REPLAY is on (default), spawns
-     `uap deliver --pending <file>` detached — a DETERMINISTIC replay that
-     writes the content to disk (no model) and runs the gates once. This is what
+     queue-scoped `uap deliver --pending` detached — a DETERMINISTIC replay that
+     writes the pending snapshot as one transaction and runs verification once. This is what
      actually lands the blocked write; without it the recorded intent is never
      applied and the model re-emits it forever (0 files change).
   3. Else, if UAP_DELIVER_AUTOROUTE is on, spawns `uap deliver "<hint>"` detached
@@ -23,12 +23,15 @@ intent is logged AND routed. The hook still blocks (exit 2); this only enriches
 the block message and kicks off the sanctioned path in the background.
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
+import stat
 import re
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 PENDING_LOG = "pending-deliver.jsonl"
@@ -254,6 +257,67 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
+@contextmanager
+def _secure_uap_dir(root: Path):
+    """Open .uap without following a final-component symlink."""
+    directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    root_fd = os.open(str(root), directory_flags)
+    try:
+        try:
+            os.mkdir(UAP_DIR, mode=0o700, dir_fd=root_fd)
+        except FileExistsError:
+            pass
+        uap_fd = os.open(UAP_DIR, directory_flags, dir_fd=root_fd)
+    finally:
+        os.close(root_fd)
+    try:
+        yield uap_fd
+    finally:
+        os.close(uap_fd)
+
+
+@contextmanager
+def _pending_queue_lock(root: Path):
+    """Serialize JSONL appends and Node consumption on one persistent inode."""
+    with _secure_uap_dir(root) as uap_fd:
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(PENDING_LOG + ".lock", flags, 0o600, dir_fd=uap_fd)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise OSError("pending queue lock is not a regular file")
+        with os.fdopen(fd, "r+") as handle:
+            deadline = time.monotonic() + 5.0
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("timed out waiting for pending queue lock: " + str(root / UAP_DIR / (PENDING_LOG + ".lock")))
+                    time.sleep(0.005)
+            try:
+                yield uap_fd
+            finally:
+                # Never unlink the lock file: waiters must queue on this same inode.
+                # Process death releases flock automatically, so no stale reclaimer
+                # can delete a replacement lock acquired by a competing runtime.
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _append_pending_intent(root: Path, intent: dict) -> None:
+    with _pending_queue_lock(root) as uap_fd:
+        flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(PENDING_LOG, flags, dir_fd=uap_fd)
+        except FileNotFoundError:
+            fd = os.open(PENDING_LOG, flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=uap_fd)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise OSError("pending queue is not a regular file")
+        with os.fdopen(fd, "ab") as f:
+            f.write((json.dumps(intent) + "\n").encode("utf-8"))
+
+
 def _deliver_wedge_timeout() -> int:
     """Seconds of heartbeat silence after which a holder counts as wedged.
 
@@ -421,33 +485,27 @@ def _resolve_replay_cwd(root: Path, file_arg: str) -> Path:
     return root
 
 
-def _spawn_pending_replay(root: Path, file_arg: str) -> None:
-    """Spawn `uap deliver --pending <file>` detached: DETERMINISTICALLY replay
-    the recorded edit intent(s) for this file to disk (writeFileSync of the
-    captured content — no model), then run the required gates once. This is the
-    plan-D1 path that actually lands the blocked write. Serialized behind the
-    same one-in-flight lock as _spawn_deliver so concurrent blocked writes do
-    not pile up runs; the model's retry of any still-unwritten file re-triggers
-    a replay once the lock frees. Best-effort; never raises."""
+def _spawn_pending_replay(root: Path, file_arg: str) -> bool:
+    """Spawn queue-scoped `uap deliver --pending` detached: replay the whole
+    pending snapshot as ONE transaction (no model), then verify it once. The
+    target still chooses replay_cwd so nested worktrees/packages keep their
+    gates. Serialized behind the same one-in-flight lock as _spawn_deliver so
+    concurrent blocked writes do not pile up runs; the model's retry of any
+    still-unwritten file re-triggers a replay once the lock frees.
+    Best-effort; never raises."""
     import subprocess
     if not file_arg or file_arg.startswith("-"):
-        return  # need a path, and never let one be parsed as a flag
+        return False  # need a target to choose cwd, and never let one be parsed as a flag
     if not _acquire_slot(root):
-        return  # a replay/deliver is already converging in this repo
+        return False  # leave the change unseen so a later retry can drain it
     try:
         log = (root / UAP_DIR / LOG_FILE).open("a")
     except Exception:
         log = subprocess.DEVNULL
     try:
         replay_cwd = _resolve_replay_cwd(root, file_arg)
-        resolved_arg = file_arg
-        if replay_cwd != root and not Path(file_arg).is_absolute():
-            try:
-                resolved_arg = str((root / file_arg).resolve())
-            except Exception:
-                resolved_arg = file_arg
         proc = subprocess.Popen(
-            ["uap", "deliver", "--pending", resolved_arg],
+            ["uap", "deliver", "--pending"],
             cwd=str(replay_cwd),
             stdout=log, stderr=log, stdin=subprocess.DEVNULL,
             start_new_session=True,
@@ -456,8 +514,9 @@ def _spawn_pending_replay(root: Path, file_arg: str) -> None:
             (root / UAP_DIR / LOCK_FILE).write_text(str(proc.pid))
         except Exception:
             pass
+        return True
     except Exception:
-        pass
+        return False
 
 
 def _recover_mission(root: Path) -> str:
@@ -547,14 +606,13 @@ def main() -> None:
     d = decide(out, ns.tool, args, autoroute_effective, _load_seen(root), _replay_enabled(),
                _deliver_inflight(root))
 
+    prefix = ("[UAP policy blocked: " + ns.policy + "] ") if ns.policy else ""
     if d["intent"] is not None:
         try:
-            uap_dir = root / UAP_DIR
-            uap_dir.mkdir(parents=True, exist_ok=True)
-            with (uap_dir / PENDING_LOG).open("a") as f:
-                f.write(json.dumps(d["intent"]) + "\n")
+            _append_pending_intent(root, d["intent"])
         except Exception:
-            pass
+            sys.stdout.write(prefix + d["message"] + " [FAILED to record the pending intent; no replay or autoroute was started. Fix the .uap queue and retry the blocked write — the change remains retry-eligible]")
+            return
 
     # PHASE 1 (opt-in): route the whole mission to ONE coherent agentic epic run
     # instead of the per-file side-channel. When it takes over, the single
@@ -572,26 +630,24 @@ def main() -> None:
             message = d["message"] + " [a coherent `uap deliver --epics` run is already building this mission — intent recorded, not re-routed]"
 
     if not coherent and (d["replay"] or d["spawn"]):
-        try:
-            # Dedup on the SAME key `decide` gated on (file when present, else the
-            # hint) — writing file_path here would record "" for a bash-routed
-            # intent and never dedup it. Both paths (deterministic replay and the
-            # model-spawn autoroute) mark the change seen so a retry does not
-            # double-run.
-            key = d.get("dedup_key") or d["file_path"] or d["hint"]
-            with _seen_path(root).open("a") as f:
-                f.write(key.replace("\n", " ").replace("\r", " ") + "\n")
-        except Exception:
-            pass
+        started = False
         if d["replay"]:
-            # Deterministic path: the blocked write's content is recorded, so
-            # replay it to disk exactly (no model). This is what makes the block
-            # productive instead of an infinite record-and-re-block loop.
-            _spawn_pending_replay(root, d["file_path"])
+            # A busy/failed spawn must remain unseen: the next blocked retry may
+            # then start a drain instead of being swallowed by the seen-set.
+            started = _spawn_pending_replay(root, d["file_path"])
+            if not started:
+                message = d["message"] + " [replay could not start; intent remains pending and eligible for retry]"
         else:
             _spawn_deliver(root, d["hint"], with_critic=is_escalation)
+            started = True
+        if started:
+            try:
+                key = d.get("dedup_key") or d["file_path"] or d["hint"]
+                with _seen_path(root).open("a") as f:
+                    f.write(key.replace("\n", " ").replace("\r", " ") + "\n")
+            except Exception:
+                pass
 
-    prefix = ("[UAP policy blocked: " + ns.policy + "] ") if ns.policy else ""
     sys.stdout.write(prefix + message)
 
 

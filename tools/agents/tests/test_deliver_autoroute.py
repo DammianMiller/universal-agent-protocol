@@ -1,9 +1,11 @@
 """Tests for deliver-autoroute (R1 follow-up): consume route:deliver."""
 import importlib.util
+import io
 import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HELPER = Path(__file__).resolve().parents[3] / "templates" / "hooks" / "deliver_autoroute.py"
@@ -303,6 +305,164 @@ class DeliverSingleFlightTest(unittest.TestCase):
         self.assertFalse(held["spawn"])
         self.assertIn("already in progress", held["message"])
 
+
+class PendingReplaySpawnTest(unittest.TestCase):
+    def test_spawn_is_queue_scoped_and_target_selects_cwd(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".uap").mkdir()
+            with (
+                mock.patch.object(mod, "_acquire_slot", return_value=True),
+                mock.patch.object(mod, "_resolve_replay_cwd", return_value=root) as resolve_cwd,
+                mock.patch("subprocess.Popen") as popen,
+            ):
+                popen.return_value.pid = 4321
+                self.assertTrue(mod._spawn_pending_replay(root, "nested/index.html"))
+
+                resolve_cwd.assert_called_once_with(root, "nested/index.html")
+                popen.assert_called_once()
+                self.assertEqual(popen.call_args.args[0], ["uap", "deliver", "--pending"])
+                self.assertEqual(popen.call_args.kwargs["cwd"], str(root))
+                popen.call_args.kwargs["stdout"].close()
+
+    def test_busy_slot_returns_false_without_spawning(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with (
+                mock.patch.object(mod, "_acquire_slot", return_value=False),
+                mock.patch("subprocess.Popen") as popen,
+            ):
+                self.assertFalse(mod._spawn_pending_replay(root, "index.html"))
+                popen.assert_not_called()
+
+    def test_locked_append_preserves_intent_and_releases_lock(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            intent = {"ts": 1, "tool": "Write", "file_path": "a.js", "edit": {"content": "x"}}
+            mod._append_pending_intent(root, intent)
+            log = root / ".uap" / "pending-deliver.jsonl"
+            self.assertEqual(json.loads(log.read_text()), intent)
+            lock = Path(str(log) + ".lock")
+            self.assertTrue(lock.is_file())
+            mod._append_pending_intent(root, {**intent, "ts": 2})
+            self.assertEqual(len(log.read_text().splitlines()), 2)
+
+    def test_concurrent_python_appenders_never_lose_records(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            import subprocess
+            import sys
+            worker = (
+                "import importlib.util, sys\n"
+                "spec = importlib.util.spec_from_file_location('hook', sys.argv[1])\n"
+                "hook = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(hook)\n"
+                "from pathlib import Path\n"
+                "root = Path(sys.argv[2])\n"
+                "worker = int(sys.argv[3])\n"
+                "for i in range(20):\n"
+                "    hook._append_pending_intent(root, {'ts': worker * 100 + i, 'tool': 'Write', 'file_path': 'a.js', 'edit': {'content': str(i)}})\n"
+            )
+            processes = [
+                subprocess.Popen([sys.executable, "-c", worker, str(HELPER), str(root), str(worker_id)])
+                for worker_id in range(4)
+            ]
+            for process in processes:
+                self.assertEqual(process.wait(timeout=15), 0)
+            lines = (root / ".uap" / "pending-deliver.jsonl").read_text().splitlines()
+            records = [json.loads(line) for line in lines]
+            self.assertEqual(len(records), 80)
+            self.assertEqual({record["ts"] for record in records}, set(range(20)) | set(range(100, 120)) | set(range(200, 220)) | set(range(300, 320)))
+
+    def test_active_slot_does_not_mark_replay_seen(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".uap").mkdir()
+            (root / ".uap" / "autoroute.lock").write_text(str(os.getpid()))
+            import subprocess, sys
+            env = dict(os.environ)
+            env["UAP_DELIVER_PENDING_REPLAY"] = "1"
+            p = subprocess.run(
+                [sys.executable, str(HELPER), "--tool", "Write",
+                 "--args", json.dumps(ReplayIntentTest.REPLAY_ARGS), "--root", str(root),
+                 "--policy", "delivery-enforcement"],
+                input=json.dumps(BLOCK_OUT), capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("replay could not start", p.stdout)
+            self.assertFalse((root / ".uap" / "autoroute-seen").exists())
+            self.assertTrue((root / ".uap" / "pending-deliver.jsonl").exists())
+
+
+    def test_failed_append_does_not_spawn_or_claim_retry_state(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            argv = [
+                str(HELPER), "--tool", "Write", "--args", json.dumps({**ARGS, "content": "x"}),
+                "--root", str(root), "--policy", "delivery-enforcement",
+            ]
+            with (
+                mock.patch.object(mod.sys, "argv", argv),
+                mock.patch.object(mod.sys, "stdin", io.StringIO(json.dumps(BLOCK_OUT))),
+                mock.patch.object(mod.sys, "stdout", new_callable=io.StringIO) as stdout,
+                mock.patch.object(mod, "_append_pending_intent", side_effect=OSError("queue read-only")),
+                mock.patch.object(mod, "_replay_enabled", return_value=True),
+                mock.patch.object(mod, "_coherent_enabled", return_value=False),
+                mock.patch("subprocess.Popen") as popen,
+            ):
+                mod.main()
+            self.assertIn("FAILED to record", stdout.getvalue())
+            self.assertIn("retry-eligible", stdout.getvalue())
+            popen.assert_not_called()
+            self.assertFalse((root / ".uap" / "autoroute.lock").exists())
+            self.assertFalse((root / ".uap" / "autoroute-seen").exists())
+
+    def test_uap_symlink_cannot_redirect_pending_append(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            root = base / "root"
+            outside = base / "outside"
+            root.mkdir()
+            outside.mkdir()
+            (root / ".uap").symlink_to(outside, target_is_directory=True)
+            with self.assertRaises(OSError):
+                mod._append_pending_intent(root, {"ts": 1, "file_path": "a.js"})
+            self.assertFalse((outside / "pending-deliver.jsonl").exists())
+            self.assertFalse((outside / "pending-deliver.jsonl.lock").exists())
+
+    def test_pending_symlink_cannot_redirect_pending_append(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            root = base / "root"
+            outside = base / "outside.jsonl"
+            (root / ".uap").mkdir(parents=True)
+            outside.write_text("sentinel\n", encoding="utf-8")
+            (root / ".uap" / "pending-deliver.jsonl").symlink_to(outside)
+            with self.assertRaises(OSError):
+                mod._append_pending_intent(root, {"ts": 1, "file_path": "a.js"})
+            self.assertEqual(outside.read_text(encoding="utf-8"), "sentinel\n")
+
+    def test_pending_special_files_are_refused_without_blocking(self):
+        import socket
+        for kind in ("directory", "fifo", "socket"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                (root / ".uap").mkdir()
+                queue = root / ".uap" / "pending-deliver.jsonl"
+                sock = None
+                if kind == "directory":
+                    queue.mkdir()
+                elif kind == "fifo":
+                    os.mkfifo(queue)
+                else:
+                    sock = socket.socket(socket.AF_UNIX)
+                    sock.bind(str(queue))
+                try:
+                    with self.assertRaises(OSError):
+                        mod._append_pending_intent(root, {"ts": 1, "file_path": "a.js"})
+                finally:
+                    if sock is not None:
+                        sock.close()
 
 class WorktreeReplayCwdTest(unittest.TestCase):
     """Item 9: resolve the nearest worktree or package root for pending replay."""

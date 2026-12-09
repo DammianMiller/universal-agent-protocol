@@ -21,11 +21,24 @@ const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 const VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov', '.mkv', '.avi', '.m4v', '.gif']);
 const MAX_FRAMES = 4;
 
+export interface ReferenceFrame {
+  id: string;
+  path: string;
+  atMs?: number;
+}
+
 export interface ReferenceImages {
   /** Extracted reference image paths (PNG after video sampling; original files for image inputs). */
   images: string[];
+  /** Optional for source compatibility with legacy { images, note } producers. */
+  frames?: ReferenceFrame[];
   /** Human-readable provenance for logs/evidence (also surfaces extraction failures). */
   note: string;
+}
+
+/** Extraction always enriches references with stable frame identities. */
+export interface ExtractedReferenceImages extends ReferenceImages {
+  frames: ReferenceFrame[];
 }
 
 function ext(name: string): string {
@@ -67,30 +80,35 @@ function probeDurationSeconds(videoPath: string): number | null {
   return Number.isFinite(dur) && dur > 0 ? dur : null;
 }
 
-function sampleVideoFrames(videoPath: string, outDir: string, maxFrames: number): ReferenceImages | null {
+function sampleVideoFrames(videoPath: string, outDir: string, maxFrames: number): ExtractedReferenceImages | null {
   const dur = probeDurationSeconds(videoPath);
   if (dur === null) {
-    return { images: [], note: 'reference video duration unavailable (ffprobe failed or reported none)' };
+    return { images: [], frames: [], note: 'reference video duration unavailable (ffprobe failed or reported none)' };
   }
   mkdirSync(outDir, { recursive: true });
   const images: string[] = [];
+  const frames: ReferenceFrame[] = [];
   // Even sampling across the duration, offset to the middle of each slice so
   // intros/fades are less likely to dominate the reference bar.
   for (let i = 0; i < maxFrames; i++) {
     const t = Math.min(dur - 0.05, ((i + 0.5) / maxFrames) * dur);
-    const out = join(outDir, `ref-${i + 1}.png`);
+    const id = `ref-${i + 1}`;
+    const out = join(outDir, `${id}.png`);
     const seek = Math.max(0, t);
     const res = runTool(
       'ffmpeg',
       ['-y', '-loglevel', 'error', '-ss', seek.toFixed(3), '-i', videoPath, '-frames:v', '1', out],
       60000
     );
-    if (res.ok && existsSync(out)) images.push(out);
+    if (res.ok && existsSync(out)) {
+      images.push(out);
+      frames.push({ id, path: out, atMs: Math.round(seek * 1000) });
+    }
   }
   if (images.length === 0) {
-    return { images: [], note: 'reference video yielded no frames (ffmpeg extraction failed)' };
+    return { images: [], frames: [], note: 'reference video yielded no frames (ffmpeg extraction failed)' };
   }
-  return { images, note: `${images.length} frame(s) sampled evenly across ${dur.toFixed(1)}s of reference video` };
+  return { images, frames, note: `${images.length} frame(s) sampled evenly across ${dur.toFixed(1)}s of reference video` };
 }
 
 /**
@@ -101,36 +119,40 @@ export async function extractReferenceImages(
   inputPath: string,
   outDir: string,
   maxFrames: number = MAX_FRAMES
-): Promise<ReferenceImages> {
+): Promise<ExtractedReferenceImages> {
   try {
     if (!existsSync(inputPath)) {
-      return { images: [], note: `reference path not found: ${inputPath}` };
+      return { images: [], frames: [], note: `reference path not found: ${inputPath}` };
     }
     const cap = Math.max(1, Math.min(4, maxFrames));
     const st = statSync(inputPath);
     if (st.isDirectory()) {
-      const files = readdirSync(inputPath)
+      const allFiles = readdirSync(inputPath)
         .filter((f) => IMAGE_EXTS.has(ext(f)))
         .sort()
-        .slice(0, cap)
         .map((f) => join(inputPath, f));
+      const files = allFiles.slice(0, cap);
       if (files.length === 0) {
-        return { images: [], note: `reference directory has no images (.png/.jpg/.jpeg/.webp): ${inputPath}` };
+        return { images: [], frames: [], note: `reference directory has no images (.png/.jpg/.jpeg/.webp): ${inputPath}` };
       }
-      return { images: files, note: `${files.length} reference image(s) from directory` };
+      return {
+        images: files,
+        frames: allFiles.map((path, index) => ({ id: `ref-${index + 1}`, path })),
+        note: `${files.length} reference image(s) from directory`,
+      };
     }
     const e = ext(inputPath);
     if (IMAGE_EXTS.has(e)) {
-      return { images: [inputPath], note: '1 reference image' };
+      return { images: [inputPath], frames: [{ id: 'ref-1', path: inputPath }], note: '1 reference image' };
     }
     if (VIDEO_EXTS.has(e)) {
       const sampled = sampleVideoFrames(inputPath, outDir, cap);
-      return sampled ?? { images: [], note: 'reference video sampling failed' };
+      return sampled ?? { images: [], frames: [], note: 'reference video sampling failed' };
     }
-    return { images: [], note: `unsupported reference input (use an image, an image directory, or a video): ${e || 'no extension'}` };
+    return { images: [], frames: [], note: `unsupported reference input (use an image, an image directory, or a video): ${e || 'no extension'}` };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    return { images: [], note: `reference extraction failed: ${msg}` };
+    return { images: [], frames: [], note: `reference extraction failed: ${msg}` };
   }
 }
 

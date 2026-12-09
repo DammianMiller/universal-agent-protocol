@@ -142,10 +142,9 @@ describe('E2E: agent tool call → gate → enforcer → autoroute → `uap deli
 
     const spawned = waitForSpawn(env.spawnLog);
     expect(spawned).toContain('deliver');      // ...and deliver ACTUALLY ran
-    // A Write carries the file content, so the intent is REPLAYABLE: it is
-    // applied DETERMINISTICALLY via `uap deliver --pending <file>` (no model),
-    // not the model-spawn autoroute. This is what actually lands the file.
-    expect(spawned).toContain('--pending');
+    // A Write carries content, so autoroute replays the WHOLE queue snapshot
+    // as one transaction. The target chooses cwd but is NOT a file argument.
+    expect(spawned.trim()).toBe('deliver --pending');
   });
 
   it('CLAUDE payload (snake_case file_path) also spawns deliver', () => {

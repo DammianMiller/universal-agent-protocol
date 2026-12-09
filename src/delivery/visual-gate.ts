@@ -28,7 +28,12 @@ import { join } from 'path';
 import { PNG } from 'pngjs';
 import { startStaticServer } from './execution-gate.js';
 import { mergeSceneProbeReports, sampleSceneContract, sceneProbeProblems } from './scene-probe.js';
-import type { SceneContract, SceneProbeReport } from './scene-contract.js';
+import {
+  resolveSceneViewport,
+  type SceneCaptureObservation,
+  type SceneContract,
+  type SceneProbeReport,
+} from './scene-contract.js';
 
 /** Browser surface the gate needs (satisfied by src/browser WebBrowser). */
 export interface VisualBrowserDriver {
@@ -70,6 +75,14 @@ export interface VisualGateOptions {
   sceneContract?: SceneContract;
 }
 
+export interface SceneCaptureEvidence extends SceneCaptureObservation {
+  screenshot: string | null;
+  /** Fraction of applicable structural assertions that passed in this capture. */
+  score: number;
+  failedIds: string[];
+  error?: string;
+}
+
 export interface PageVisualReport {
   file: string;
   loaded: boolean;
@@ -96,6 +109,8 @@ export interface PageVisualReport {
   screenshots: string[];
   /** Aggregated live scene assertions across the temporal samples. */
   sceneProbe?: SceneProbeReport;
+  /** Scheduled output evidence; screenshots[] keeps its legacy shape. */
+  captureEvidence?: SceneCaptureEvidence[];
   /** Failures for THIS page (empty = visually sound). */
   problems: string[];
   /**
@@ -762,6 +777,11 @@ export function structuralFeedback(verdict: VisualVerdict): string {
  * Run the visual gate over the project's entry pages. Fail-open (skipped=true)
  * only when no browser can launch.
  */
+function skippedVisualVerdict(feedback: string, pages: PageVisualReport[]): VisualVerdict {
+  const structural = pages.some((page) => !page.unservable && structuralProblems(page).length > 0);
+  return { passed: !structural, skipped: true, structural, feedback, pages, screenshotDir: null };
+}
+
 export async function runVisualGate(
   projectRoot: string,
   options: VisualGateOptions = {}
@@ -817,7 +837,11 @@ export async function runVisualGate(
           // the losing launch cannot leak a Chromium that holds the event
           // loop open — the outer race alone returns `skipped` while the
           // process hangs past the verify harness timeout.
-          browser.launch({ headless: true, launchTimeoutMs }),
+          browser.launch({
+            headless: true,
+            launchTimeoutMs,
+            ...(options.sceneContract ? { viewport: resolveSceneViewport(options.sceneContract) } : {}),
+          }),
           delay(launchTimeoutMs).then(() => {
             throw new Error(`launch timed out after ${launchTimeoutMs}ms`);
           }),
@@ -828,14 +852,10 @@ export async function runVisualGate(
         } catch {
           /* ignore */
         }
-        return {
-          passed: true,
-          skipped: true,
-          structural: false,
-          feedback: `visual gate skipped: browser unavailable (${String(e).slice(0, 120)})`,
+        return skippedVisualVerdict(
+          `visual gate skipped: browser unavailable (${String(e).slice(0, 120)})`,
           pages,
-          screenshotDir: null,
-        };
+        );
       }
 
       const start = Date.now();
@@ -850,6 +870,7 @@ export async function runVisualGate(
       const hasCanvas = /<canvas[\s/>]/i.test(src);
       const shots: string[] = [];
       const sceneSamples: SceneProbeReport[] = [];
+      const captureEvidence: SceneCaptureEvidence[] = [];
       // The pre-interaction (menu) screenshot, kept as EVIDENCE for the vision
       // reviewer but NOT fed into the floor/motion stats — the floor is judged on
       // the playing frames. Without this, a game whose menu is broken but whose
@@ -887,6 +908,102 @@ export async function runVisualGate(
         }
 
         if (loaded) {
+          const scene = options.sceneContract;
+          const scheduled = scene?.captures ?? [];
+          if (scene && scheduled.length > 0) {
+            const ordered = scheduled.map((capture, index) => ({ capture, index }))
+              .sort((a, b) => a.capture.atMs - b.capture.atMs || a.index - b.index);
+            const captureStart = Date.now();
+            for (let orderIndex = 0; orderIndex < ordered.length; orderIndex++) {
+              const scheduledEntry = ordered[orderIndex];
+              if (!scheduledEntry) continue;
+              const { capture, index } = scheduledEntry;
+              const waitMs = capture.atMs - (Date.now() - captureStart);
+              const remainingMs = timeoutMs - (Date.now() - start);
+              const deadlineReached = remainingMs <= 0 || waitMs >= remainingMs;
+              if (waitMs > 0 && !deadlineReached) await delay(waitMs);
+              if (deadlineReached || Date.now() - start >= timeoutMs) {
+                for (const pending of ordered.slice(orderIndex)) {
+                  captureEvidence.push({
+                    id: pending.capture.id,
+                    requestedAtMs: pending.capture.atMs,
+                    actualAtMs: Date.now() - captureStart,
+                    ...(pending.capture.view ? { view: pending.capture.view } : {}),
+                    ...(pending.capture.reference ? { reference: pending.capture.reference } : {}),
+                    screenshot: null,
+                    score: 0,
+                    failedIds: scene.assertions.map((assertion) => assertion.id),
+                    error: `page timeout after ${timeoutMs}ms before scheduled capture`,
+                  });
+                }
+                break;
+              }
+              const activeView = capture.view
+                ? scene.views.find((view) => view.id === capture.view)
+                : undefined;
+              const observation: SceneCaptureObservation = {
+                id: capture.id,
+                requestedAtMs: capture.atMs,
+                actualAtMs: Date.now() - captureStart,
+                ...(capture.view ? { view: capture.view } : {}),
+                ...(capture.reference ? { reference: capture.reference } : {}),
+              };
+              const probeTimeoutMs = Math.max(1, Math.min(5000, timeoutMs - (Date.now() - start)));
+              const sampled = await sampleSceneContract(browser, scene, activeView, probeTimeoutMs, observation);
+              sceneSamples.push(sampled);
+              try {
+                const raw = await browser.evaluate<string>(PIXEL_PROBE);
+                probes.push(JSON.parse(raw) as PixelProbeResult);
+              } catch {
+                probes.push({ canvas: false });
+              }
+              const shotBase = file.replace(/.html$/i, '').replace(/[/\\]+/g, '_');
+              const safeId = capture.id.replace(/[^A-Za-z0-9_-]+/g, '_');
+              const shot = join(screenshotDir, `${shotBase}-capture-${index + 1}-${safeId}.png`);
+              let screenshot: string | null = null;
+              try {
+                if (Date.now() - start < timeoutMs) {
+                  await browser.screenshot(shot);
+                  shots.push(shot);
+                  screenshot = shot;
+                }
+              } catch {
+                // A required scheduled screenshot is not best-effort evidence.
+              }
+              observation.actualAtMs = Date.now() - captureStart;
+              const failedIds = sampled.results.filter((result) => !result.passed).map((result) => result.id);
+              const score = sampled.error ? 0 : sampled.results.length === 0 ? 1 :
+                (sampled.results.length - failedIds.length) / sampled.results.length;
+              captureEvidence.push({
+                ...observation,
+                screenshot,
+                score,
+                failedIds,
+                ...(sampled.error ? { error: sampled.error } : {}),
+              });
+            }
+            // A single declared capture cannot measure motion. Supplement it
+            // with a timed playing sample, leaving scheduled evidence unchanged.
+            if (shots.length < 2 && Date.now() - start < timeoutMs) {
+              await delay(Math.min(intervalMs, timeoutMs - (Date.now() - start)));
+              if (Date.now() - start < timeoutMs) {
+                try {
+                  const raw = await browser.evaluate<string>(PIXEL_PROBE);
+                  probes.push(JSON.parse(raw) as PixelProbeResult);
+                } catch {
+                  probes.push({ canvas: false });
+                }
+                const shotBase = file.replace(/.html$/i, '').replace(/[/\\]+/g, '_');
+                const motionShot = join(screenshotDir, `${shotBase}-motion.png`);
+                try {
+                  await browser.screenshot(motionShot);
+                  shots.push(motionShot);
+                } catch {
+                  // The scheduled capture remains the required evidence.
+                }
+              }
+            }
+          } else {
           for (let i = 0; i < samples && Date.now() - start < timeoutMs; i++) {
             if (i > 0) await delay(intervalMs);
             if (options.sceneContract) {
@@ -910,6 +1027,7 @@ export async function runVisualGate(
             } catch {
               // screenshots are best-effort evidence
             }
+          }
           }
         }
       } catch (e) {
@@ -963,9 +1081,12 @@ export async function runVisualGate(
         ...(options.sceneContract
           ? { sceneProbe: mergeSceneProbeReports(options.sceneContract, sceneSamples) }
           : {}),
+        ...(captureEvidence.length > 0 ? { captureEvidence } : {}),
       };
       const pageTargets = { ...visualTargets, ...(visualTargets.pages?.[file] ?? {}) };
-      const problems = judgePage(base, pageTargets);
+      const missingCaptures = captureEvidence.filter((capture) => !capture.screenshot)
+        .map((capture) => `capture ${capture.id}: required screenshot is missing`);
+      const problems = [...judgePage(base, pageTargets), ...missingCaptures];
       // Servability policy: the gate only applies to files that are servable
       // from the project root. A page that failed AND has same-origin failed
       // requests missing on disk is measuring a docroot/build mismatch (its
@@ -979,14 +1100,7 @@ export async function runVisualGate(
       }
     }
   } catch (e) {
-    return {
-      passed: true,
-      skipped: true,
-      structural: false,
-      feedback: `visual gate skipped: ${String(e).slice(0, 160)}`,
-      pages,
-      screenshotDir: null,
-    };
+    return skippedVisualVerdict(`visual gate skipped: ${String(e).slice(0, 160)}`, pages);
   } finally {
     server?.close();
     // Reaps a browser leaked by any throw between launch and the per-iteration

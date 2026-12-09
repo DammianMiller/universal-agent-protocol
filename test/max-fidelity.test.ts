@@ -106,6 +106,7 @@ describe('resolveFidelity', () => {
   const saved = { ...process.env };
   beforeEach(() => {
     delete process.env.UAP_FIDELITY;
+    delete process.env.UAP_DELIVER_REFERENCE;
     delete process.env.UAP_VISION_ENDPOINT;
     delete process.env.UAP_VISION_MODEL;
     delete process.env.UAP_INFERENCE_ENDPOINT;
@@ -136,6 +137,36 @@ describe('resolveFidelity', () => {
     const f = resolveFidelity(d);
     expect(f.max).toBe(false);
     expect(f.source).toBe('env');
+  });
+
+  it('routes an environment reference target to max fidelity ahead of standard config', () => {
+    const d = tmp();
+    writeFileSync(join(d, '.uap.json'), JSON.stringify({
+      version: '1.0.0', project: { name: 't' }, fidelity: { mode: 'standard' },
+    }));
+    process.env.UAP_DELIVER_REFERENCE = '/tmp/flagship-reference.mp4';
+    const f = resolveFidelity(d);
+    expect(f.mode).toBe('max');
+    expect(f.max).toBe(true);
+    expect(f.source).toBe('reference');
+    expect(f.referencePath).toBe('/tmp/flagship-reference.mp4');
+  });
+
+  it('routes config references to max unless UAP_FIDELITY explicitly overrides them', () => {
+    const d = tmp();
+    writeFileSync(join(d, '.uap.json'), JSON.stringify({
+      version: '1.0.0', project: { name: 't' },
+      fidelity: { mode: 'standard', reference: '/tmp/sota-reference.png' },
+    }));
+    const referenced = resolveFidelity(d);
+    expect(referenced.max).toBe(true);
+    expect(referenced.source).toBe('reference');
+
+    process.env.UAP_FIDELITY = 'standard';
+    const overridden = resolveFidelity(d);
+    expect(overridden.max).toBe(false);
+    expect(overridden.source).toBe('env');
+    expect(overridden.referencePath).toBe('/tmp/sota-reference.png');
   });
 
   it('falls back to the inference endpoint for vision when unset', () => {

@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { chunkSpecification, mergeBlueprintChunks } from '../../src/delivery/blueprint-chunks.js';
 import {
   buildBlueprintPrompt,
   formatBlueprintContract,
@@ -146,12 +147,16 @@ describe('outcome-blueprint (Option B1)', () => {
     expect(injected).not.toBeNull();
     expect(injected).toContain('Phase 0 Outcome Blueprint');
 
-    // When .uap/blueprint.md exists, it surfaces the saved blueprint directly even on short prompts.
+    // Existing JSON is authoritative even on short prompts; Markdown is legacy fallback.
     const bp = parseOutcomeBlueprint(SAMPLE_BLUEPRINT_JSON) as OutcomeBlueprint;
     saveOutcomeBlueprint(root, bp);
     const fromDisk = maybeBlueprintInjection(root, 'continue');
-    expect(fromDisk).toContain('.uap/blueprint.md');
+    expect(fromDisk).toContain('.uap/blueprint.json');
     expect(fromDisk).toContain('Parser Engine');
+    rmSync(join(root, '.uap', 'blueprint.json'));
+    const fromLegacyMarkdown = maybeBlueprintInjection(root, 'continue');
+    expect(fromLegacyMarkdown).toContain('.uap/blueprint.md');
+    expect(fromLegacyMarkdown).toContain('Parser Engine');
   });
 
   it('wires into reactor.resolve with blueprint:phase0 deduplication', () => {
@@ -220,6 +225,236 @@ describe('outcome-blueprint (Option B1)', () => {
     const loaded = loadOutcomeBlueprint(root);
     expect(loaded?.sceneContract).toBeUndefined();
     expect(loaded?.sceneContract?.views.length ?? 0).toBe(0);
+  });
+
+  it('preserves text beyond 6000 characters and requirements across generated chunks', async () => {
+    const sentinel = 'SENTINEL-AFTER-6000: preserve the ceremonial roof finial';
+    const instruction = `Build an animated pagoda. ${'Detailed requirement with spacing. '.repeat(210)}${sentinel}`;
+    expect(instruction.indexOf(sentinel)).toBeGreaterThan(6000);
+    const chunks = chunkSpecification(instruction);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.join('')).toBe(instruction);
+    expect(chunks.every((chunk) => chunk.length <= 5500)).toBe(true);
+    const lastChunk = chunks[chunks.length - 1];
+    if (!lastChunk) throw new Error('expected a final specification chunk');
+    expect(buildBlueprintPrompt(lastChunk)).toContain(sentinel);
+
+    let call = 0;
+    const bp = await generateOutcomeBlueprint({
+      instruction,
+      projectRoot: root,
+      executor: async () => {
+      call += 1;
+      return JSON.stringify({
+        ...JSON.parse(SAMPLE_BLUEPRINT_JSON),
+        sceneContract: {
+          reportGlobal: '__scene',
+          viewGlobal: '__view',
+          views: [{ id: 'overview', description: 'Complete pagoda including roof finial' }],
+          assertions: [{
+            id: `requirement-${call}`,
+            path: `scene.requirements[${call - 1}]`,
+            operator: 'eq',
+            expected: true,
+            description: `Requirement from chunk ${call}`,
+          }],
+        },
+      });
+      },
+    });
+    expect(call).toBe(chunks.length);
+    if (!bp) throw new Error('expected merged blueprint');
+    expect(bp.sceneContract?.assertions.map((assertion) => assertion.id))
+      .toEqual(chunks.map((_, index) => `requirement-${index + 1}`));
+    expect(renderBlueprintMarkdown(bp)).toContain('Requirement from chunk 2');
+  });
+
+  it('round-trips 90 merged assertions, 12 views, and later-chunk singleton metadata', () => {
+    const makeChunk = (assertionStart: number, viewStart: number, laterMetadata: boolean): OutcomeBlueprint => {
+      const parsed = parseOutcomeBlueprint(JSON.stringify({
+        ...JSON.parse(SAMPLE_BLUEPRINT_JSON),
+        ...(laterMetadata ? { artDirection: {
+          stance: 'restrained-premium',
+          principles: ['Use exact geometry and quiet lighting'],
+        } } : {}),
+        sceneContract: {
+          reportGlobal: '__scene',
+          ...(laterMetadata ? { viewGlobal: '__view', viewport: { width: 960, height: 960 } } : {}),
+          views: Array.from({ length: 6 }, (_, index) => ({
+            id: `view-${viewStart + index}`,
+            description: `Canonical view ${viewStart + index}`,
+          })),
+          assertions: Array.from({ length: 45 }, (_, index) => ({
+            id: `requirement-${assertionStart + index}`,
+            path: `scene.requirements[${assertionStart + index - 1}]`,
+            operator: 'eq',
+            expected: true,
+          })),
+          ...(laterMetadata ? { captures: [{ id: 'final', view: 'view-12', atMs: 1200 }] } : {}),
+        },
+      }));
+      if (!parsed) throw new Error('expected scene chunk');
+      return parsed;
+    };
+    const merged = mergeBlueprintChunks([
+      makeChunk(1, 1, false),
+      makeChunk(46, 7, true),
+    ]);
+    if (!merged) throw new Error('expected merged scene blueprint');
+    expect(merged.artDirection?.stance).toBe('restrained-premium');
+    expect(merged.sceneContract?.viewport).toEqual({ width: 960, height: 960 });
+    expect(merged.sceneContract?.viewGlobal).toBe('__view');
+    expect(merged.sceneContract?.views).toHaveLength(12);
+    expect(merged.sceneContract?.assertions).toHaveLength(90);
+    expect(merged.sceneContract?.captures?.[0]?.view).toBe('view-12');
+
+    saveOutcomeBlueprint(root, merged);
+    const loaded = loadOutcomeBlueprint(root);
+    if (!loaded?.sceneContract) throw new Error('persisted scene contract was dropped');
+    expect(loaded.artDirection?.stance).toBe('restrained-premium');
+    expect(loaded.sceneContract.viewport).toEqual({ width: 960, height: 960 });
+    expect(loaded.sceneContract.viewGlobal).toBe('__view');
+    expect(loaded.sceneContract.views.map((view) => view.id)).toEqual(
+      Array.from({ length: 12 }, (_, index) => `view-${index + 1}`),
+    );
+    expect(loaded.sceneContract.assertions.map((assertion) => assertion.id)).toEqual(
+      Array.from({ length: 90 }, (_, index) => `requirement-${index + 1}`),
+    );
+    expect(loaded.sceneContract.captures?.[0]).toMatchObject({ id: 'final', view: 'view-12', atMs: 1200 });
+  });
+
+  describe('merged scene-wide limits', () => {
+    const makeSceneChunk = (
+      chunk: number,
+      counts: { assertions: number; views: number; captures: number },
+    ): string => JSON.stringify({
+      ...JSON.parse(SAMPLE_BLUEPRINT_JSON),
+      sceneContract: {
+        reportGlobal: '__scene',
+        views: Array.from({ length: counts.views }, (_, index) => ({
+          id: `view-${chunk}-${index}`,
+          description: `Canonical view ${chunk}-${index}`,
+        })),
+        assertions: Array.from({ length: counts.assertions }, (_, index) => ({
+          id: `requirement-${chunk}-${index}`,
+          path: `scene.requirements[${index}]`,
+          operator: 'eq',
+          expected: true,
+        })),
+        ...(counts.captures > 0 ? {
+          captures: Array.from({ length: counts.captures }, (_, index) => ({
+            id: `capture-${chunk}-${index}`,
+            atMs: index,
+          })),
+        } : {}),
+      },
+    });
+
+    it('round-trips exactly 4096 assertions, 256 views, and 4096 captures', () => {
+      const counts = { assertions: 2048, views: 128, captures: 2048 };
+      const first = parseOutcomeBlueprint(makeSceneChunk(1, counts));
+      const second = parseOutcomeBlueprint(makeSceneChunk(2, counts));
+      if (!first || !second) throw new Error('expected valid boundary chunks');
+      const merged = mergeBlueprintChunks([first, second]);
+      if (!merged?.sceneContract) throw new Error('expected a merged boundary scene');
+      expect(merged.sceneContract.assertions).toHaveLength(4096);
+      expect(merged.sceneContract.views).toHaveLength(256);
+      expect(merged.sceneContract.captures).toHaveLength(4096);
+
+      saveOutcomeBlueprint(root, merged);
+      const loaded = loadOutcomeBlueprint(root);
+      expect(loaded?.sceneContract?.assertions).toHaveLength(4096);
+      expect(loaded?.sceneContract?.views).toHaveLength(256);
+      expect(loaded?.sceneContract?.captures).toHaveLength(4096);
+    });
+
+    it.each([
+      { dimension: 'assertions', counts: { assertions: 3000, views: 0, captures: 0 } },
+      { dimension: 'views', counts: { assertions: 1, views: 200, captures: 0 } },
+      { dimension: 'captures', counts: { assertions: 1, views: 0, captures: 3000 } },
+    ])('refuses over-budget merged $dimension without replacing existing blueprints', async ({ counts }) => {
+      const dir = join(root, '.uap');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'blueprint.json'), 'original-json\n', 'utf-8');
+      writeFileSync(join(dir, 'blueprint.md'), 'original-markdown\n', 'utf-8');
+      const instruction = `Build a bounded scene. ${'x'.repeat(6000)}`;
+      expect(chunkSpecification(instruction)).toHaveLength(2);
+      let calls = 0;
+      const bp = await generateOutcomeBlueprint({
+        instruction,
+        projectRoot: root,
+        executor: async () => {
+          calls += 1;
+          return makeSceneChunk(calls, counts);
+        },
+      });
+
+      expect(calls).toBe(2);
+      expect(bp).toBeNull();
+      expect(readFileSync(join(dir, 'blueprint.json'), 'utf-8')).toBe('original-json\n');
+      expect(readFileSync(join(dir, 'blueprint.md'), 'utf-8')).toBe('original-markdown\n');
+    });
+  });
+  it('uses first-declared singleton metadata when later chunks conflict', () => {
+    const makeChunk = (width: number, viewGlobal: string, stance: string): OutcomeBlueprint => {
+      const parsed = parseOutcomeBlueprint(JSON.stringify({
+        ...JSON.parse(SAMPLE_BLUEPRINT_JSON),
+        artDirection: { stance, principles: [`Apply ${stance}`] },
+        sceneContract: {
+          reportGlobal: '__scene', viewGlobal, viewport: { width, height: width },
+          views: [], assertions: [{ id: `safe-${width}`, path: 'scene.safe', operator: 'eq', expected: true }],
+        },
+      }));
+      if (!parsed) throw new Error('expected metadata chunk');
+      return parsed;
+    };
+    const merged = mergeBlueprintChunks([
+      makeChunk(800, '__firstView', 'first-direction'),
+      makeChunk(960, '__secondView', 'second-direction'),
+    ]);
+    expect(merged?.sceneContract?.viewport).toEqual({ width: 800, height: 800 });
+    expect(merged?.sceneContract?.viewGlobal).toBe('__firstView');
+    expect(merged?.artDirection?.stance).toBe('first-direction');
+  });
+
+  it('gives conflicting assertion IDs deterministic chunk suffixes without dropping either', () => {
+    const makeBlueprint = (expected: boolean): OutcomeBlueprint => {
+      const parsed = parseOutcomeBlueprint(JSON.stringify({
+      ...JSON.parse(SAMPLE_BLUEPRINT_JSON),
+      sceneContract: {
+        reportGlobal: '__scene',
+        viewGlobal: '__view',
+        views: [{ id: 'overview', description: 'Whole subject in frame' }],
+        assertions: [{ id: 'roof-safe', path: 'scene.roofSafe', operator: 'eq', expected }],
+        captures: [{ id: 'hero', atMs: expected ? 0 : 100, reference: 'ref-1' }],
+      },
+      }));
+      if (!parsed) throw new Error('expected parsed chunk blueprint');
+      return parsed;
+    };
+    const merged = mergeBlueprintChunks([makeBlueprint(true), makeBlueprint(false)]);
+    expect(merged?.sceneContract?.assertions.map((assertion) => assertion.id))
+      .toEqual(['roof-safe', 'roof-safe-chunk-2']);
+    expect(merged?.sceneContract?.assertions.map((assertion) => assertion.expected))
+      .toEqual([true, false]);
+    expect(merged?.sceneContract?.captures?.map((capture) => capture.id))
+      .toEqual(['hero', 'hero-chunk-2']);
+    expect(merged?.sceneContract?.captures?.map((capture) => capture.atMs))
+      .toEqual([0, 100]);
+  });
+
+  it('directs new multi-part work to required JSON and safe-framing ledgers', () => {
+    const injection = maybeBlueprintInjection(
+      root,
+      'Architect and implement a multi-stage ingestion pipeline with schema validation, streaming deduplication, retry queue, metrics exporter, and CLI inspector.'
+    );
+    if (!injection) throw new Error('expected complex prompt injection');
+    expect(injection).toContain('REQUIRED save to');
+    expect(injection).toContain('.uap/blueprint.json');
+    expect(injection).toContain('sceneContract');
+    expect(injection).toContain('roof-top-safe');
+    expect(injection).toContain('captures');
+    expect(injection).not.toContain('if helpful');
   });
 
   it('keeps legacy blueprints free of a scene-contract requirement', () => {

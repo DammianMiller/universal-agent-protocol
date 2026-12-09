@@ -35,16 +35,21 @@ describe('pending-intents apply-path verification (P9 incident fix)', () => {
 
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('refuses ATOMICALLY when no required fast gate can verify replacing an existing file', () => {
+  it('refuses ATOMICALLY when a mixed queue has an unsupported existing replacement', () => {
     const original = readFileSync(join(dir, 'index.html'), 'utf-8');
-    record([{ ts: 1, tool: 'Write', file_path: 'index.html', edit: { content: '<html>broken boot shim</html>' } }]);
+    writeFileSync(join(dir, 'notes.py'), 'original = True\n');
+    record([
+      { ts: 1, tool: 'Write', file_path: 'index.html', edit: { content: '<html>valid static candidate</html>' } },
+      { ts: 2, tool: 'Write', file_path: 'notes.py', edit: { content: 'original = False\n' } },
+    ]);
     const res = applyPendingIntents(dir, undefined, { refuseUnverifiedReplace: true });
     expect(res.applied).toHaveLength(0);
-    expect(res.refusedUnverified).toHaveLength(1);
+    expect(res.refusedUnverified).toHaveLength(2);
     expect(res.refusedUnverified[0].reason).toMatch(/unverified replacement refused/);
+    expect(res.refusedUnverified[0].reason).toContain('notes.py');
     expect(readFileSync(join(dir, 'index.html'), 'utf-8')).toBe(original);
-    // nothing was consumed — the intent stays pending for a gated re-replay
-    expect(readPendingIntents(dir)).toHaveLength(1);
+    expect(readFileSync(join(dir, 'notes.py'), 'utf-8')).toBe('original = True\n');
+    expect(readPendingIntents(dir)).toHaveLength(2);
   });
 
   it('still creates NEW files when no gates are present (scaffolding has no original to destroy)', () => {

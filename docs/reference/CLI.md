@@ -1,7 +1,6 @@
 # UAP CLI Reference
 
 > Complete command reference for the Universal Agent Protocol command-line interface (`uap`).
-> Version v2.51.0.
 
 > **🏭 Where this fits:** Every station, this is the control panel for the whole
 > line. **What it delivers:** one binary that drives each stage of your
@@ -40,6 +39,7 @@ runs, keeping `--help` fast.
 | [`generate`](#generate) | Generate or update CLAUDE.md and related files |
 | [`update`](#update) | Update CLAUDE.md, memory system, and related components |
 | [`memory`](#memory) | Manage the agent memory system |
+| [`continuity`](#continuity) | Persist and restore explicit, data-only session checkpoints |
 | [`patterns`](#patterns) | Manage pattern RAG (on-demand retrieval via Qdrant) |
 | [`worktree`](#worktree) | Manage git worktrees |
 | [`merge`](#merge) | Serialized landing of concurrent agent PRs |
@@ -249,6 +249,67 @@ uap memory query "worktree workflow" --limit 5 --threshold 0.4
 uap memory store "Qdrant runs on :6333 in a container" -t infra,memory -i 8
 uap memory correct "old endpoint" -c "endpoint is now :4000" -r "migrated proxy"
 ```
+
+---
+
+## `continuity`
+
+Persist verified session state for compaction and rehydration. Checkpoint files
+contain data only: rehydration never opens a persisted artifact or executes a
+stored command.
+
+| Subcommand | Purpose |
+|------------|---------|
+| `record` | Write a complete checkpoint, replacing prior state for the session |
+| `checkpoint` | Merge explicit state and append verified steps to prior history |
+| `rehydrate` | Print an escaped checkpoint; fails open when none is available |
+
+`record` and `checkpoint` accept these flags:
+
+| Flag | Purpose |
+|------|---------|
+| `--input <path>` | Read JSON from a file, or `-` for stdin |
+| `--json <json>` | Read a JSON checkpoint from the argument |
+| `--session-id <id>` | Session ID; defaults to the harness session environment |
+| `--objective <text>` | Current objective |
+| `--artifact-path <path>` | Artifact path stored as data only |
+| `--worktree <path>` | Worktree path stored as data only |
+| `--branch <name>` | Branch name |
+| `--requirement <id=status>` | Requirement status; repeatable |
+| `--verified-step <step\|verdict\|evidence>` | Verified step with `pass`, `fail`, `passed`, or `failed`; repeatable |
+| `--pending-job <job>` | Pending job; repeatable |
+| `--pending-intent <intent>` | Pending intent; repeatable |
+| `--current-defect <text>` | Current defect |
+| `--next-action <text>` | Next action stored as untrusted data |
+| `--quiet` | Suppress the saved-path message |
+
+`rehydrate` accepts `--session-id <id>` and `--quiet`. Direct CLI use selects
+the newest valid checkpoint from the 128 most recently modified candidates when the ID is omitted. Lifecycle hooks pass the
+current harness session ID and do not rehydrate another session when it is
+unknown.
+
+Factory and Claude rehydrate on session start and after compaction. OpenCode
+does so on `session.created` and compaction. These lifecycle paths accept
+stdout only when rehydration exits 0. If the global `uap` command fails, they
+try `node dist/bin/cli.js continuity rehydrate` with the same current ID.
+Missing IDs, empty output, command failures, and unsupported checkpoints
+produce no continuity injection.
+
+Concurrent `checkpoint` writers for one session are serialized, and their
+verified steps append in confirmed checkpoint order. Separate sessions remain
+isolated. `record` still replaces the complete checkpoint for its session.
+
+```bash
+uap continuity record --session-id sess-1 --objective "Ship recall" \
+  --next-action "Run tests" --verified-step "build|pass|npm run build: exit 0"
+uap continuity checkpoint --session-id sess-1 \
+  --verified-step "tests|pass|npm test -- --run test/memory: 12 passed"
+uap continuity rehydrate --session-id sess-1
+```
+
+A step name without a verdict and evidence is rejected. JSON-supplied and direct
+`--verified-step` values are combined during `checkpoint`, then appended to
+prior history.
 
 ---
 

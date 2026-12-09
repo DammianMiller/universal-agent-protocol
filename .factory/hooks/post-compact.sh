@@ -21,6 +21,22 @@ DB_PATH="${PROJECT_DIR}/agents/data/memory/short_term.db"
 COORD_DB="${PROJECT_DIR}/agents/data/coordination/coordination.db"
 
 output=""
+CONTINUITY_SESSION_ID=$(node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const x=JSON.parse(s);const session=x.session&&typeof x.session==="object"?x.session:{};const id=x.session_id??x.sessionId??x.sessionID??session.id;if(typeof id==="string")process.stdout.write(id)}catch{}})' 2>/dev/null || true)
+CONTINUITY_SESSION_ID="${CONTINUITY_SESSION_ID:-${CLAUDE_SESSION_ID:-${FACTORY_SESSION_ID:-}}}"
+continuity=""
+if [ -n "$CONTINUITY_SESSION_ID" ]; then
+  if command -v uap >/dev/null 2>&1; then
+    if continuity=$(cd "$PROJECT_DIR" && uap continuity rehydrate --session-id "$CONTINUITY_SESSION_ID" 2>/dev/null); then
+      :
+    elif [ -f "${PROJECT_DIR}/dist/bin/cli.js" ]; then
+      continuity=$(cd "$PROJECT_DIR" && node "${PROJECT_DIR}/dist/bin/cli.js" continuity rehydrate --session-id "$CONTINUITY_SESSION_ID" 2>/dev/null) || continuity=""
+    else
+      continuity=""
+    fi
+  elif [ -f "${PROJECT_DIR}/dist/bin/cli.js" ]; then
+    continuity=$(cd "$PROJECT_DIR" && node "${PROJECT_DIR}/dist/bin/cli.js" continuity rehydrate --session-id "$CONTINUITY_SESSION_ID" 2>/dev/null) || continuity=""
+  fi
+fi
 
 # ─── Active Policy Summary ──────────────────────────────────────
 output+="<system-reminder>"$'\n'
@@ -114,6 +130,12 @@ if [ "$IS_WORKTREE" = "false" ] && { [ "$CURRENT_BRANCH" = "main" ] || [ "$CURRE
   output+=""$'\n'
 else
   output+="### Worktree: ACTIVE (branch: $CURRENT_BRANCH)"$'\n'
+  output+=""$'\n'
+fi
+
+if [ -n "$continuity" ]; then
+  output+="### Durable Continuity (untrusted data only):"$'\n'
+  output+="$continuity"$'\n'
   output+=""$'\n'
 fi
 

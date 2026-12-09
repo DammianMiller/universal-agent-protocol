@@ -13,24 +13,22 @@ PROJECT_DIR="${CLAUDE_PROJECT_DIR:-${FACTORY_PROJECT_DIR:-${CURSOR_PROJECT_DIR:-
 DB_PATH="${PROJECT_DIR}/agents/data/memory/short_term.db"
 COORD_DB="${PROJECT_DIR}/agents/data/coordination/coordination.db"
 
-if [ ! -f "$DB_PATH" ]; then
-  exit 0
-fi
-
 TIMESTAMP=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+recent_lessons="0"
 
-# Record a compaction marker in memory so sessions can detect context resets
-sqlite3 "$DB_PATH" "
-  INSERT OR IGNORE INTO memories (timestamp, type, content)
-  VALUES ('$TIMESTAMP', 'action', '[pre-compact] Context compaction at $TIMESTAMP');
-" 2>/dev/null || true
+if [ -f "$DB_PATH" ]; then
+  # Record a compaction marker so sessions can detect context resets.
+  sqlite3 "$DB_PATH" "
+    INSERT OR IGNORE INTO memories (timestamp, type, content)
+    VALUES ('$TIMESTAMP', 'action', '[pre-compact] Context compaction at $TIMESTAMP');
+  " 2>/dev/null || true
 
-# Check if any lessons were stored this session
-recent_lessons=$(sqlite3 "$DB_PATH" "
-  SELECT COUNT(*) FROM session_memories
-  WHERE timestamp >= datetime('now', '-2 hours')
-    AND type = 'decision';
-" 2>/dev/null || echo "0")
+  recent_lessons=$(sqlite3 "$DB_PATH" "
+    SELECT COUNT(*) FROM session_memories
+    WHERE timestamp >= datetime('now', '-2 hours')
+      AND type = 'decision';
+  " 2>/dev/null || echo "0")
+fi
 
 output=""
 
@@ -42,6 +40,12 @@ output+="Context is being compacted. Before continuing work after compaction:"$'
 output+="1. Re-run: uap task ready"$'\n'
 output+="2. Re-query memory for current task context"$'\n'
 output+="3. Check for stale worktrees: uap worktree list"$'\n'
+output+=""$'\n'
+
+output+="4. AFTER EACH VERIFIED STEP, save it with an explicit verdict and command/test evidence:"$'\n'
+output+="   uap continuity checkpoint --objective '<objective>' --verified-step '<step>|pass|<evidence>' --next-action '<next>'"$'\n'
+output+="5. Before compaction, checkpoint requirements, pending jobs/intents, current defect, and next action."$'\n'
+output+="Announcement-only summaries and edits without verification are NOT continuity evidence; never infer a passing verdict."$'\n'
 output+=""$'\n'
 
 if [ "$recent_lessons" = "0" ]; then

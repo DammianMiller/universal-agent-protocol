@@ -8,7 +8,7 @@
  * in that state returns "No results in long-term memory" while the store
  * holds the answer. This module detects that state, says so loudly, and
  * degrades recall to a deterministic keyword scan over the durable
- * daily-log store instead.
+ * daily-log and Qdrant payload stores instead.
  *
  * All logic is generalized: no project, model, or machine is special-cased.
  */
@@ -44,7 +44,7 @@ export interface RecallHealth {
 export interface RecallPlan {
   /** Semantic vector search is viable (Qdrant reachable AND real embeddings). */
   useVectorSearch: boolean;
-  /** Degrade to the deterministic keyword scan over the daily-log store. */
+  /** Degrade to the deterministic keyword scan over the daily-log and Qdrant payload stores. */
   useKeywordFallback: boolean;
   /**
    * Never print "No results in long-term memory" while degraded — the
@@ -150,7 +150,7 @@ export async function probeRecallHealth(
     degraded.push({
       component: 'short-term-db',
       state: 'missing',
-      detail: `no short-term/daily-log store at ${dbPath} — keyword recall has nothing to scan`,
+      detail: `no short-term/daily-log store at ${dbPath} — local keyword recall unavailable; Qdrant payloads may still answer`,
     });
   }
 
@@ -172,7 +172,7 @@ export function formatRecallBanner(health: RecallHealth): string[] {
     lines.push(`    ${d.component}: ${d.detail}`);
   }
   lines.push(
-    '    Falling back to keyword recall over the daily-log store — results are NOT semantic.'
+    '    Falling back to keyword recall over the daily-log and Qdrant payload stores — results are NOT semantic.'
   );
   return lines;
 }
@@ -204,6 +204,10 @@ export interface KeywordRecallEntry {
   type: string;
   timestamp: string;
   score: number;
+  project?: string;
+  collection?: string;
+  source?: 'daily-log' | 'qdrant';
+  tags?: string[];
 }
 
 /** Upper bound on rows scanned per query; the daily log is a full scan. */

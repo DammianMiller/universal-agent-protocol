@@ -19,6 +19,7 @@ import {
   type SceneJsonValue,
 } from './scene-contract.js';
 import { measureQueryComplexity } from '../utils/query-complexity.js';
+import { chunkSpecification, mergeBlueprintChunks } from './blueprint-chunks.js';
 import {
   REGIMES_INJECTION_TEXT,
   REGIMES_PROMPT_ITEMS,
@@ -297,7 +298,18 @@ export function dropSpecContradictions(
 }
 
 /** Build the generalized Phase 0 Outcome Blueprint prompt for ANY task/domain. */
-export function buildBlueprintPrompt(instruction: string, repoHints?: string): string {
+export function buildBlueprintPrompt(
+  instruction: string,
+  repoHints?: string,
+  chunkContext: { chunkIndex?: number; chunkCount?: number } = {},
+): string {
+  const chunks = chunkSpecification(instruction);
+  const offset = chunkContext.chunkIndex ?? 0;
+  const total = chunkContext.chunkCount ?? chunks.length;
+  const specification = chunks.map((text, index) =>
+    `TASK SPECIFICATION — COMPLETE CHUNK ${offset + index + 1}/${total} (bounded source excerpt; preserve every requirement):
+${text}`
+  ).join('\n\n');
   return [
     'You are a Principal Systems Architect creating a Phase 0 Outcome Blueprint BEFORE any code is written.',
     'Your job is to raise the deliverable from a "minimum viable toy" to a complete, cohesive, flagship-quality outcome appropriate to the task domain.',
@@ -313,9 +325,9 @@ export function buildBlueprintPrompt(instruction: string, repoHints?: string): s
     '7. "impliedRequirements": scan the task language for QUALITATIVE or INTENSIVE terms (adjectives of quality, motion, richness, realism, or completeness — and intensifiers attached to them). For EACH, derive what a flagship implementation concretely REQUIRES beyond the literal feature list — the systems and behaviors that make the term TRUE at runtime, not merely named. Capture as {"term","requirement","howRealized"}. These are binding: the build is incomplete until each is realized. For any artifact that runs in a browser/UI runtime, headless importability is a STANDING implied requirement: browser-only APIs (document/window/canvas) must sit behind lazy initialization so the module graph imports under Node and automated gates can exercise its logic without a DOM.',
     '8. "continuityFlows": NO ORPHAN FLOWS. For every element the task names that flows, moves, streams, feeds, animates, emits, or depends on another, declare its SOURCE (what produces it), its PATH (the observable route it travels), its SINK (what receives/terminates it), and HOW the whole chain is observable at runtime. An effect with no visible upstream producer — or a producer with no path to its effect — is a hollow artifact. Capture each as {"element","source","path","sink","howObservable"}.',
     ...REGIMES_PROMPT_ITEMS,
-    'SCENE CONTRACT (optional): for interactive, rendered, animated, simulation, game, or other visual-runtime tasks, add "sceneContract". Describe OBSERVABLE requirements, not a renderer implementation: {"reportGlobal":"__uapSceneReport","viewGlobal":"__uapSceneView","views":[{"id":"...","description":"canonical camera/state and safe framing"}],"assertions":[{"id":"stable-requirement-id","path":"dotted.report.path","operator":"eq|neq|gt|gte|lt|lte|includes|exists","expected":true,"view":"optional-view-id","description":"..."}]}. Use assertions for required/forbidden objects, exact or bounded counts, materials, lighting/post-processing, and animation state. Use several views for temporal or multi-angle evidence. The report must contain only measured live state, never hardcoded assertion answers. Omit sceneContract for nonvisual tasks.',
+    'SCENE CONTRACT (optional): for interactive, rendered, animated, simulation, game, or other visual-runtime tasks, add "sceneContract". Describe OBSERVABLE requirements, not a renderer implementation: {"reportGlobal":"__uapSceneReport","viewGlobal":"__uapSceneView","viewport":{"width":960,"height":960},"views":[{"id":"...","description":"canonical camera/state and safe framing"}],"captures":[{"id":"...","view":"...","atMs":0,"reference":"optional-ref-id"}],"assertions":[{"id":"stable-requirement-id","path":"dotted.report.path","operator":"eq|neq|gt|gte|lt|lte|includes|exists","expected":true,"view":"optional-view-id","description":"..."}]}. sceneContract.assertions is the binding requirement ledger: use stable unique IDs and include safe-framing assertions proving the subject and every required extremity (including roofs/finials) remain inside the safe frame. Use assertions for required/forbidden objects, counts, materials, lighting, animation, and framing. The report must contain measured live state, never hardcoded answers. Omit sceneContract for nonvisual tasks.',
     '',
-    `TASK SPECIFICATION:\n${instruction.slice(0, 6000)}`,
+    specification,
     repoHints ? `\nEXISTING REPO CONTEXT:\n${repoHints.slice(0, 2000)}` : '',
     '',
     'Respond with a single JSON object matching this exact schema:',
@@ -534,8 +546,20 @@ export async function generateOutcomeBlueprint(
   opts: GenerateBlueprintOptions
 ): Promise<OutcomeBlueprint | null> {
   try {
-    const raw = await opts.executor(buildBlueprintPrompt(opts.instruction, opts.repoHints));
-    const parsed = parseOutcomeBlueprint(raw);
+    const chunks = chunkSpecification(opts.instruction);
+    const extracted: OutcomeBlueprint[] = [];
+    for (let index = 0; index < chunks.length; index++) {
+      const instruction = chunks[index];
+      if (instruction === undefined) return null;
+      const prompt = buildBlueprintPrompt(instruction, opts.repoHints, {
+        chunkIndex: index,
+        chunkCount: chunks.length,
+      });
+      const parsed = parseOutcomeBlueprint(await opts.executor(prompt));
+      if (!parsed) return null;
+      extracted.push(parsed);
+    }
+    const parsed = mergeBlueprintChunks(extracted);
     if (!parsed) return null;
     // Authority rule, enforced: an explicit external-dependency mandate in the
     // spec beats any derived self-containment/zero-external-request entry.
@@ -570,6 +594,12 @@ export async function generateOutcomeBlueprint(
  *   fidelity targets, and runtime invariants before editing.
  */
 export function maybeBlueprintInjection(cwd: string, promptText: string): string | null {
+  const existingJson = join(cwd, '.uap', 'blueprint.json');
+  if (existsSync(existingJson)) {
+    const bp = loadOutcomeBlueprint(cwd);
+    if (bp) return `Active Phase 0 Outcome Blueprint (.uap/blueprint.json — verify every requirement):
+${formatBlueprintContract(bp).slice(0, 2600)}`;
+  }
   const existingMd = join(cwd, '.uap', 'blueprint.md');
   if (existsSync(existingMd)) {
     try {
@@ -588,14 +618,15 @@ export function maybeBlueprintInjection(cwd: string, promptText: string): string
   if (complexity === 'simple') return null;
 
   return (
-    'Before writing code on this multi-part task, establish a brief Phase 0 Outcome Blueprint ' +
-    '(save to `.uap/blueprint.md` if helpful): ' +
+    'Before writing code on this multi-part task, establish a Phase 0 Outcome Blueprint and REQUIRED save to `.uap/blueprint.json` (Markdown alone is insufficient). ' +
+    'Minimum shape: {"summary":"...","subsystems":[{"name":"...","purpose":"...","keyArtifacts":["..."]}],"fidelityTargets":["..."],"runtimeInvariants":[{"subsystem":"...","invariant":"...","howToVerify":"..."}],"verificationPerspectives":["..."],"antiPatterns":["..."],"generatedAt":"ISO-8601"}. ' +
     '(1) list every required subsystem and artifact, ' +
     '(2) set concrete quantitative fidelity/completeness targets so the first draft is flagship quality rather than a bare-bones stub, ' +
     '(3) define runtime invariants that must hold when executed (not just compile-green), ' +
     '(4) derive IMPLIED requirements from qualitative terms in the task language (every quality/intensity word names concrete systems it takes to be true at runtime — make each binding), and ' +
     '(5) declare CONTINUITY for every element that flows/moves/feeds/depends: its source, path, and sink — an effect with no producer or a producer with no path to its effect is hollow, ' +
     '(6) plan multi-angle behavioral verification before finishing, ' +
+    'For interactive/rendered/animated/visual tasks, sceneContract is REQUIRED with reportGlobal, viewGlobal, views, captures, and sceneContract.assertions as the requirement ledger with stable unique IDs. Include safe-framing assertions for every canonical view proving the complete subject and required extremities (roof peaks/finials included) stay inside safe margins; use IDs such as roof-top-safe where applicable. ' +
     REGIMES_INJECTION_TEXT
   );
 }

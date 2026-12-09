@@ -3,6 +3,7 @@
 import { evaluateSceneContract } from './scene-assertions.js';
 import {
   type SceneAssertionResult,
+  type SceneCaptureObservation,
   type SceneContract,
   type SceneJsonValue,
   type SceneProbeReport,
@@ -58,6 +59,7 @@ export async function sampleSceneContract(
   contract: SceneContract,
   view?: SceneViewContract,
   timeoutMs = 5000,
+  capture?: SceneCaptureObservation,
 ): Promise<SceneProbeReport> {
   let viewError = '';
   const boundedMs = Math.max(1, Math.floor(timeoutMs));
@@ -74,15 +76,17 @@ export async function sampleSceneContract(
     const raw = await evaluateWithTimeout<string>(browser, reportProbe(contract.reportGlobal), boundedMs);
     const envelope = JSON.parse(raw) as SceneEnvelope;
     const error = [viewError, envelope.error].filter(Boolean).join('; ');
-    return evaluateSceneContract(contract, envelope.report, view?.id, error || undefined);
+    const report = evaluateSceneContract(contract, envelope.report, view?.id, error || undefined);
+    return capture ? { ...report, capture } : report;
   } catch (error) {
     const reportError = error instanceof Error ? error.message : String(error);
-    return evaluateSceneContract(
+    const report = evaluateSceneContract(
       contract,
       undefined,
       view?.id,
       [viewError, reportError].filter(Boolean).join('; ') || 'scene report probe failed',
     );
+    return capture ? { ...report, capture } : report;
   }
 }
 
@@ -110,11 +114,13 @@ export function mergeSceneProbeReports(
       message: `${assertion.id}: not observed; declare and sample view ${assertion.view ?? '(unscoped)'}`,
     };
   });
+  const captures = samples.flatMap((sample) => sample.capture ? [sample.capture] : []);
   return {
     passed: errors.length === 0 && results.every((result) => result.passed),
     reportGlobal: contract.reportGlobal,
     results,
     ...(errors.length > 0 ? { error: errors.join('; ') } : {}),
+    ...(captures.length > 0 ? { captures } : {}),
   };
 }
 
