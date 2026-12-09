@@ -27,6 +27,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'fs';
 import { join } from 'path';
 import { PNG } from 'pngjs';
 import { startStaticServer } from './execution-gate.js';
+import { mergeSceneProbeReports, sampleSceneContract, sceneProbeProblems } from './scene-probe.js';
+import type { SceneContract, SceneProbeReport } from './scene-contract.js';
 
 /** Browser surface the gate needs (satisfied by src/browser WebBrowser). */
 export interface VisualBrowserDriver {
@@ -64,6 +66,8 @@ export interface VisualGateOptions {
    * spec-compliant artifact instead of failing it as "blank canvas".
    */
   specText?: string;
+  /** Optional executable scene requirements; absence preserves legacy behavior. */
+  sceneContract?: SceneContract;
 }
 
 export interface PageVisualReport {
@@ -90,6 +94,8 @@ export interface PageVisualReport {
    */
   failedRequests: string[];
   screenshots: string[];
+  /** Aggregated live scene assertions across the temporal samples. */
+  sceneProbe?: SceneProbeReport;
   /** Failures for THIS page (empty = visually sound). */
   problems: string[];
   /**
@@ -635,6 +641,7 @@ export function judgePage(
     problems.push('page did not load');
     return problems;
   }
+  problems.push(...sceneProbeProblems(report.sceneProbe));
   // FIRST — before any "blank canvas" verdict. If the page's dependencies never
   // downloaded, every downstream symptom (no colors, no motion, no canvas) is a
   // CONSEQUENCE of that, and reporting those first sends the model to rewrite a
@@ -768,7 +775,7 @@ export async function runVisualGate(
       : `visual gate: all ${discovered.length} entry page(s) excluded via .uap/visual-targets.json`;
     return { passed: true, skipped: true, structural: false, feedback, pages: [], screenshotDir: null };
   }
-  const samples = Math.max(2, options.samples ?? DEFAULT_SAMPLES);
+  const samples = Math.max(2, options.samples ?? DEFAULT_SAMPLES, options.sceneContract?.views.length ?? 0);
   const intervalMs = options.intervalMs ?? DEFAULT_INTERVAL_MS;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const launchTimeoutMs = options.launchTimeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS;
@@ -842,6 +849,7 @@ export async function runVisualGate(
       // that may have a start screen to drive past".
       const hasCanvas = /<canvas[\s/>]/i.test(src);
       const shots: string[] = [];
+      const sceneSamples: SceneProbeReport[] = [];
       // The pre-interaction (menu) screenshot, kept as EVIDENCE for the vision
       // reviewer but NOT fed into the floor/motion stats — the floor is judged on
       // the playing frames. Without this, a game whose menu is broken but whose
@@ -881,6 +889,11 @@ export async function runVisualGate(
         if (loaded) {
           for (let i = 0; i < samples && Date.now() - start < timeoutMs; i++) {
             if (i > 0) await delay(intervalMs);
+            if (options.sceneContract) {
+              const views = options.sceneContract.views;
+              const activeView = views.length > 0 ? views[i % views.length] : undefined;
+              sceneSamples.push(await sampleSceneContract(browser, options.sceneContract, activeView));
+            }
             try {
               const raw = await browser.evaluate<string>(PIXEL_PROBE);
               probes.push(JSON.parse(raw) as PixelProbeResult);
@@ -947,6 +960,9 @@ export async function runVisualGate(
         // then the playing frames. The floor/motion stats above are computed
         // from `shots` (playing) ONLY, so this evidence does not sway the verdict.
         screenshots: menuShot ? [menuShot, ...shots] : shots,
+        ...(options.sceneContract
+          ? { sceneProbe: mergeSceneProbeReports(options.sceneContract, sceneSamples) }
+          : {}),
       };
       const pageTargets = { ...visualTargets, ...(visualTargets.pages?.[file] ?? {}) };
       const problems = judgePage(base, pageTargets);

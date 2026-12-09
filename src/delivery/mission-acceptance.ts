@@ -33,6 +33,8 @@ import {
   readCapabilityCurrent,
 } from './capability-profile.js';
 import { runVisualGate, visualRuntimeNote, structuralFeedback } from './visual-gate.js';
+import { loadOutcomeBlueprint } from './outcome-blueprint.js';
+import { selectTemporalEvidence } from './visual-evidence.js';
 import { runInteractionGate } from './interaction-gate.js';
 import type { ProbeMode } from './interaction/types.js';
 import { resolveFidelity } from './fidelity.js';
@@ -167,11 +169,13 @@ export async function visionAcceptanceFeedback(
       undefined,
       referencePaths
     );
-    if (!verdict || verdict.score >= fidelity.visionMinScore) return null;
+    if (!verdict || verdict.score >= fidelity.visionMinScore || verdict.findings.length === 0) return null;
+    const { kept } = await vj.corroborateFindings(verdict.findings, screenshots);
+    if (kept.length === 0) return null;
     return (
       `VISION REVIEW FAILED — the rendered UI scores ${verdict.score}/10 (max-fidelity threshold ${fidelity.visionMinScore}). ` +
-      'The page runs, but what it SHOWS is not acceptable:\n' +
-      verdict.findings.map((f) => `- ${f}`).join('\n') +
+      'These findings were independently corroborated against the temporal frames:\n' +
+      kept.map((f) => `- ${f}`).join('\n') +
       "\nFix the RENDERED OUTPUT (draw the mission's visible content: title, menu, sprites, HUD) — not just the code paths."
     );
   } catch {
@@ -214,7 +218,7 @@ export function buildMissionAcceptanceGate(deps: MissionAcceptanceDeps): Accepta
     let visualNote = '';
     let capabilityAdvisory = '';
     // Quality-tier gate (0.5) input: the captures observed THIS turn (the
-    // visual gate's last screenshot per page), collected wherever the visual
+    // visual gate's temporal captures per page), collected wherever the visual
     // gate ran so the tier gate can measure in every mode.
     let tierCaptures: string[] = [];
     // Evidence-gate (B/D) inputs: the interaction/visual outcomes observed on
@@ -295,7 +299,11 @@ export function buildMissionAcceptanceGate(deps: MissionAcceptanceDeps): Accepta
           // a spec-mandated CDN dependency is mirrored by the gate's static
           // server (cdn-mirror.ts) instead of blank-failing a compliant build.
           const rootSpec = deps.specs.resolve(root);
-          const visual = await visualGate(root, rootSpec ? { specText: rootSpec } : {});
+          const sceneContract = loadOutcomeBlueprint(root)?.sceneContract;
+          const visual = await visualGate(root, {
+            ...(rootSpec ? { specText: rootSpec } : {}),
+            ...(sceneContract ? { sceneContract } : {}),
+          });
           // STRUCTURAL findings block in EVERY mode. Previously a visual failure
           // was blocking only in primary mode, so in secondary mode a page that
           // threw or painted nothing was demoted to a note for the text judge —
@@ -310,18 +318,19 @@ export function buildMissionAcceptanceGate(deps: MissionAcceptanceDeps): Accepta
           // how that stays satisfiable), and it keeps a "renders clean" verdict
           // from ever being returned as a blocking failure.
           visualOutcome = { skipped: visual.skipped, passed: visual.passed }; // evidence audit input — do not skip recording
-          if (!visual.skipped && !visual.passed && (deps.primary || visual.structural)) {
+          const sceneContractFailed = visual.pages.some((page) => page.sceneProbe && !page.sceneProbe.passed);
+          if (!visual.skipped && !visual.passed && (deps.primary || visual.structural || sceneContractFailed)) {
             return { passed: false, feedback: structuralFeedback(visual) };
           }
           visualNote = visualRuntimeNote(visual);
-          tierCaptures = visual.pages.flatMap((pg) => pg.screenshots.slice(-1));
+          tierCaptures = selectTemporalEvidence(visual.pages.map((pg) => pg.screenshots));
           // Fidelity-max: the loop must converge against the SAME aesthetic bar
           // verify enforces, or "delivered" and "verified" diverge (run Y).
           // Runs in primary mode (always, as before) and in secondary mode under
           // max fidelity (the new path that breaks the self-gate catch-22).
           if (!visual.skipped && (deps.primary || fidelity.max)) {
             const visionReview = deps.visionReview ?? visionAcceptanceFeedback;
-            const shots = visual.pages.flatMap((pg) => pg.screenshots.slice(-1));
+            const shots = selectTemporalEvidence(visual.pages.map((pg) => pg.screenshots), 4, 4);
             const visionFail = await visionReview(root, deps.specs.resolve(root), shots);
             if (visionFail) {
               return { passed: false, feedback: visionFail };
@@ -354,14 +363,19 @@ export function buildMissionAcceptanceGate(deps: MissionAcceptanceDeps): Accepta
       // a live history of false positives, and adding a second browser pass to
       // every turn is not worth importing that risk. It stays primary/max-gated.
       const secondarySpec = deps.specs.resolve(root);
-      const visual = await visualGate(root, secondarySpec ? { specText: secondarySpec } : {});
+      const sceneContract = loadOutcomeBlueprint(root)?.sceneContract;
+      const visual = await visualGate(root, {
+        ...(secondarySpec ? { specText: secondarySpec } : {}),
+        ...(sceneContract ? { sceneContract } : {}),
+      });
       visualOutcome = { skipped: visual.skipped, passed: visual.passed }; // evidence audit input — do not skip recording
       if (!visual.skipped) {
-        if (!visual.passed && visual.structural) {
+        const sceneContractFailed = visual.pages.some((page) => page.sceneProbe && !page.sceneProbe.passed);
+        if (!visual.passed && (visual.structural || sceneContractFailed)) {
           return { passed: false, feedback: structuralFeedback(visual) };
         }
         visualNote = visualRuntimeNote(visual);
-        tierCaptures = visual.pages.flatMap((pg) => pg.screenshots.slice(-1));
+        tierCaptures = selectTemporalEvidence(visual.pages.map((pg) => pg.screenshots));
       }
     }
     // Quality-tier gate (0.5, shadow-first): measure the observed captures

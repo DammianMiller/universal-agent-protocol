@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  buildBlueprintPrompt,
   formatBlueprintContract,
   generateOutcomeBlueprint,
   loadOutcomeBlueprint,
@@ -186,5 +187,45 @@ describe('outcome-blueprint (Option B1)', () => {
     writeFileSync(join(root, '.uap', 'blueprint.md'), renderBlueprintMarkdown(bp), 'utf-8');
     const fromMd = resolveAcceptanceSpecAuto(root);
     expect(fromMd).toContain('# Outcome Blueprint');
+  });
+
+  it('generates, parses, persists, and injects an optional non-pagoda scene contract', () => {
+    const raw = JSON.stringify({
+      ...JSON.parse(SAMPLE_BLUEPRINT_JSON),
+      sceneContract: {
+        reportGlobal: '__uapSceneReport',
+        viewGlobal: '__uapSceneView',
+        views: [{ id: 'reef-overview', description: 'All three research domes fit inside the camera frame.' }],
+        assertions: [
+          { id: 'dome-count', path: 'scene.domes', operator: 'eq', expected: 3, description: 'Three research domes' },
+          { id: 'current-animation', path: 'animation.current', operator: 'eq', expected: 'flowing' },
+        ],
+      },
+    });
+    const bp = parseOutcomeBlueprint(raw);
+    expect(bp?.sceneContract?.assertions[0]?.id).toBe('dome-count');
+    expect(buildBlueprintPrompt('Build an underwater research habitat')).toContain('SCENE CONTRACT');
+    expect(renderBlueprintMarkdown(bp!)).toContain('## Scene Contract');
+    expect(formatBlueprintContract(bp!)).toContain('dome-count');
+    saveOutcomeBlueprint(root, bp!);
+    expect(loadOutcomeBlueprint(root)?.sceneContract?.views[0]?.id).toBe('reef-overview');
+    const prompt = defaultPromptBuilder({ instruction: 'Build the habitat', turn: 1, blueprintContract: formatBlueprintContract(bp!) });
+    expect(prompt).toContain('current-animation');
+  });
+
+  it('drops malformed persisted scene contracts so consumers retain legacy behavior', () => {
+    const bp = parseOutcomeBlueprint(SAMPLE_BLUEPRINT_JSON)!;
+    mkdirSync(join(root, '.uap'), { recursive: true });
+    writeFileSync(join(root, '.uap', 'blueprint.json'), JSON.stringify({ ...bp, sceneContract: {} }), 'utf-8');
+    const loaded = loadOutcomeBlueprint(root);
+    expect(loaded?.sceneContract).toBeUndefined();
+    expect(loaded?.sceneContract?.views.length ?? 0).toBe(0);
+  });
+
+  it('keeps legacy blueprints free of a scene-contract requirement', () => {
+    const bp = parseOutcomeBlueprint(SAMPLE_BLUEPRINT_JSON)!;
+    expect(bp.sceneContract).toBeUndefined();
+    expect(formatBlueprintContract(bp)).not.toContain('SCENE CONTRACT');
+    expect(renderBlueprintMarkdown(bp)).not.toContain('## Scene Contract');
   });
 });
