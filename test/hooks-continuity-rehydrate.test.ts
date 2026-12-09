@@ -63,7 +63,7 @@ process.exit(${status});
         ...process.env,
         CLAUDE_PROJECT_DIR: '', CURSOR_PROJECT_DIR: '', FACTORY_PROJECT_DIR: project,
         CLAUDE_SESSION_ID: '', FACTORY_SESSION_ID: '', UAP_SESSION_ID: '', CURSOR_SESSION_ID: '',
-        PATH: `${bin}:/usr/bin:/bin`, UAP_CALL_LOG: callLog,
+        PATH: `${dirname(process.execPath)}:${bin}:/usr/bin:/bin`, UAP_CALL_LOG: callLog,
         ...extra,
       },
     });

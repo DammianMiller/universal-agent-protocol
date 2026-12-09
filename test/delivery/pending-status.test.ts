@@ -130,9 +130,19 @@ describe('autoroute annotation (U-E)', () => {
     // verifying "did it land?" by hand).
     const hook = readFileSync(join(process.cwd(), 'templates/hooks/deliver_autoroute.py'), 'utf-8');
     expect(hook).toContain('uap deliver --pending-status');
-    // Every installed copy must stay byte-identical to the canonical template.
+    // Every INSTALLED copy must stay byte-identical to the canonical template.
+    // Some harness directories (.codex, .cursor, .forge, .opencode) are
+    // generated at install time and gitignored, so a fresh checkout only has
+    // the tracked copies; assert byte-identity wherever a copy exists, and
+    // require the tracked ones unconditionally.
+    const trackedHarnesses = ['.factory', '.claude'];
     for (const harness of ['.factory', '.claude', '.codex', '.cursor', '.forge', '.opencode']) {
-      const installed = readFileSync(join(process.cwd(), harness, 'hooks/deliver_autoroute.py'), 'utf-8');
+      const installedPath = join(process.cwd(), harness, 'hooks/deliver_autoroute.py');
+      if (!existsSync(installedPath)) {
+        expect(trackedHarnesses, `${harness} is generated at install time; tracked copies must always exist`).not.toContain(harness);
+        continue;
+      }
+      const installed = readFileSync(installedPath, 'utf-8');
       expect(installed, harness).toBe(hook);
     }
   });
