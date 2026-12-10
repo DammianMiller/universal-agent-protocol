@@ -12069,8 +12069,15 @@ def build_openai_request(
                 )
             ):
                 if state_reason == "forced_budget_exhausted":
+                    # The shared CYCLE BREAK log below reads cycling_names and
+                    # cycles in every branch; bind them here too or a budget
+                    # exhaustion with an injected hint dies on
+                    # UnboundLocalError (caught by
+                    # test_state_machine_review_cycles_increment_on_forced_budget_exhausted).
+                    cycling_names = ", ".join(_unproductive_names)
+                    cycles = 1
                     cycle_hint = (
-                        f"You have spent many {', '.join(_unproductive_names)} calls without "
+                        f"You have spent many {cycling_names} calls without "
                         "completing a change. Either make your intended change now through a "
                         "write/edit path, or produce your final answer."
                     )
