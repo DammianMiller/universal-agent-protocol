@@ -1162,6 +1162,36 @@ _WRITE_TOOL_CLASS = frozenset({
 # provides a small FIFO of result IDs that already armed the current tool loop.
 _VERIFIED_PROGRESS_RESULT_ID_LIMIT = 64
 
+# Executor tools whose input is a program payload rather than a structured
+# call. Droid's Script tool runs JS against a `tools.*` API, so a session that
+# writes files THROUGH its executor presents tool names ("Script") that never
+# match _WRITE_TOOL_CLASS — every one of its writes looked like another
+# no-write exploration turn, the forced budget drained mid-build, and the
+# machine applied wrap-up pressure to a loop that was shipping code (observed
+# live 2026-12-10: "Append pagoda.js part B", "Fix 2: dragon orientation" —
+# all real edits — draining the budget to forced review with unprod_exh=1).
+_EXECUTOR_TOOL_NAMES = frozenset({
+    "script", "execute", "bash", "shell", "run_command", "command",
+})
+
+# Structured write APIs an executor payload can call, matched lowercase
+# against the payload text. Deliberately excludes shell redirection ('>', tee)
+# and heredocs: '>' appears in grep patterns and comparisons constantly, so a
+# redirect match would mask real no-write stalls instead of surfacing them.
+_EXECUTOR_WRITE_PATTERNS = (
+    "tools.edit(", "tools.write(", "tools.multiedit(",
+    "tools.notebookedit(", "tools.str_replace",
+    "fs.writefilesync(",
+)
+
+
+def _executor_payload_writes(payload: str) -> bool:
+    """True when an executor tool's program payload calls a structured write API."""
+    if not payload:
+        return False
+    lowered = payload.lower()
+    return any(pattern in lowered for pattern in _EXECUTOR_WRITE_PATTERNS)
+
 # Open-ended exploration tools the agent uses to make a DIFFERENT move once a
 # read/grep/glob loop is broken. The code cannot enumerate every exploration
 # tool, but these are the universal escape hatches. Cycle-break narrowing must
@@ -4562,6 +4592,11 @@ class SessionMonitor:
     )
     last_tool_fingerprint: str = ""
     cycling_tool_names: list = field(default_factory=list)
+    # Recent tool names captured at a forced-budget exhaustion, for the
+    # unproductive review hint ONLY — never for narrowing (stripping a
+    # productive executor from the toolset would strand the session exactly
+    # like the exploration-escape-hatch bug did).
+    tool_state_unproductive_recent_tools: list = field(default_factory=list)
     coordination_repeat_streak: int = 0  # R4: consecutive identical coordination-tool calls
     last_coordination_fp: str = ""       # R4: fingerprint of the last coordination call
     session_banned_tools: set = field(default_factory=set)  # tools banned for entire session after repeated cycling
@@ -5131,6 +5166,7 @@ class SessionMonitor:
         self.tool_state_verified_progress_pending = False
         self.tool_state_verified_progress_result_ids.clear()
         self.cycling_tool_names = []
+        self.tool_state_unproductive_recent_tools = []
         self.last_tool_fingerprint = ""
         self.reset_tool_targets()
 
@@ -9992,6 +10028,20 @@ def _resolve_state_machine_tool_choice(
             monitor.tool_state_forced_budget_remaining = max(
                 1, PROXY_TOOL_STATE_FORCED_BUDGET // 2
             )
+            # Capture the recent tool names for the unproductive review hint.
+            # Deliberately NOT cycling_tool_names: the narrowing block reads
+            # that field unconditionally, and stripping a productive executor
+            # from the review turn's toolset would strand the session.
+            _unprod_window = max(2, PROXY_TOOL_STATE_CYCLE_WINDOW)
+            _unprod_names: list[str] = []
+            for _fp in monitor.tool_call_history[-_unprod_window:]:
+                if not _fp:
+                    continue
+                for _part in _fp.split("|"):
+                    _unprod_names.append(_part.split(":")[0])
+            monitor.tool_state_unproductive_recent_tools = list(
+                dict.fromkeys(_unprod_names)
+            )
             logger.warning(
                 "TOOL STATE MACHINE: forced budget exhausted, entering review (cycles=%d cycling=%s stagnating=%s unprod_exh=%d)",
                 monitor.tool_state_review_cycles,
@@ -10001,7 +10051,26 @@ def _resolve_state_machine_tool_choice(
             )
             return "required", "forced_budget_exhausted"
 
-        monitor.tool_state_forced_budget_remaining -= 1
+        if monitor.tool_state_verified_progress_pending:
+            # Progress recharge: a verified write since the previous act turn
+            # is concrete progress, so the act budget resets to full instead
+            # of draining. A chain of real edits (directly or through an
+            # executor payload) must never exhaust into wrap-up pressure —
+            # that pressure belongs to no-write chains, which still drain
+            # turn by turn. The pending flag is consumed here: each verified
+            # write buys one refreshed epoch, so a single write followed by a
+            # long fruitless tail still exhausts, reviews, and finalizes on
+            # the same schedule as before.
+            monitor.tool_state_verified_progress_pending = False
+            monitor.tool_state_forced_budget_remaining = max(
+                1, PROXY_TOOL_STATE_FORCED_BUDGET
+            )
+            logger.info(
+                "TOOL STATE MACHINE: verified write progress recharged act budget to %d",
+                monitor.tool_state_forced_budget_remaining,
+            )
+        else:
+            monitor.tool_state_forced_budget_remaining -= 1
         return "required", "act"
 
     if monitor.tool_turn_phase == "review":
@@ -11973,33 +12042,56 @@ def build_openai_request(
             )
             # Inject cycle-break instruction when entering review
             # Option 3 (Cycle 14): Escalate hint text based on review cycle count
+            _unproductive_names = _spinning_cycling_names(
+                monitor.tool_state_unproductive_recent_tools
+            )
             if (
                 monitor.tool_turn_phase == "review"
-                and state_reason in {"cycle_detected", "stagnation"}
+                and (
+                    state_reason in {"cycle_detected", "stagnation"}
+                    # The forced-budget path used to flip to review SILENTLY —
+                    # the model got a phase change and a halved budget with no
+                    # instruction, then burned the halved budget the same way
+                    # and was force-finalized. Say what the exhaustion means.
+                    or (
+                        state_reason == "forced_budget_exhausted"
+                        and _unproductive_names
+                    )
+                )
                 # A hint naming ONLY wait/poll tools would read "stop calling
                 # deliver, produce your final answer now" while the job it is
                 # waiting on is still running — an instruction to abandon the
                 # wait and claim a result the agent does not have yet. Hint on
                 # the genuinely-spinning tools, or say nothing.
-                and _spinning_cycling_names(monitor.cycling_tool_names)
-            ):
-                cycling_names = ", ".join(
+                and (
                     _spinning_cycling_names(monitor.cycling_tool_names)
+                    or (state_reason == "forced_budget_exhausted" and _unproductive_names)
                 )
-                cycles = monitor.tool_state_review_cycles
-                if cycles <= 1:
+            ):
+                if state_reason == "forced_budget_exhausted":
                     cycle_hint = (
-                        f"You have been repeatedly calling the same tool(s): {cycling_names}. "
-                        "This is not making progress. Use a DIFFERENT tool to advance the task, "
-                        "or call a tool that produces your final answer."
+                        f"You have spent many {', '.join(_unproductive_names)} calls without "
+                        "completing a change. Either make your intended change now through a "
+                        "write/edit path, or produce your final answer."
                     )
                 else:
-                    cycle_hint = (
-                        f"CRITICAL: You have cycled {cycling_names} for {cycles} review rounds without progress. "
-                        "State what you have accomplished so far and what the next DIFFERENT action should be. "
-                        "Do NOT call the same tool again. Choose a completely different approach or "
-                        "produce your final answer now."
+                    cycling_names = ", ".join(
+                        _spinning_cycling_names(monitor.cycling_tool_names)
                     )
+                    cycles = monitor.tool_state_review_cycles
+                    if cycles <= 1:
+                        cycle_hint = (
+                            f"You have been repeatedly calling the same tool(s): {cycling_names}. "
+                            "This is not making progress. Use a DIFFERENT tool to advance the task, "
+                            "or call a tool that produces your final answer."
+                        )
+                    else:
+                        cycle_hint = (
+                            f"CRITICAL: You have cycled {cycling_names} for {cycles} review rounds without progress. "
+                            "State what you have accomplished so far and what the next DIFFERENT action should be. "
+                            "Do NOT call the same tool again. Choose a completely different approach or "
+                            "produce your final answer now."
+                        )
                 messages = openai_body.get("messages", [])
                 messages.append({"role": "user", "content": cycle_hint})
                 openai_body["messages"] = messages
@@ -12379,6 +12471,10 @@ def _record_last_assistant_tool_calls(
     # tool_use id -> name, so the read-only content rule (note_tool_result_error)
     # can tell a Read's payload from a command's output.
     _id_to_tool: dict[str, str] = {}
+    # tool_use id -> program payload for executor tools only (Droid's Script
+    # runs JS against a tools.* API), so a write performed INSIDE the payload
+    # can still verify progress. Structured write tools need no payload scan.
+    _id_to_payload: dict[str, str] = {}
     for _m in messages:
         _c = _m.get("content")
         if not isinstance(_c, list):
@@ -12390,6 +12486,17 @@ def _record_last_assistant_tool_calls(
                 and _b.get("id")
             ):
                 _id_to_tool[_b["id"]] = _b.get("name") or ""
+                if (_b.get("name") or "").lower() in _EXECUTOR_TOOL_NAMES:
+                    _inp = _b.get("input")
+                    if isinstance(_inp, dict):
+                        _payload = (
+                            _inp.get("script")
+                            or _inp.get("command")
+                            or _inp.get("code")
+                            or ""
+                        )
+                        if isinstance(_payload, str) and _payload.strip():
+                            _id_to_payload[_b["id"]] = _payload
     for _m in reversed(messages):
         _c = _m.get("content")
         if isinstance(_c, list):
@@ -12411,7 +12518,18 @@ def _record_last_assistant_tool_calls(
                 for _result in _blocks:
                     _result_id = _result.get("tool_use_id") or ""
                     _tool_name = _id_to_tool.get(_result_id, "")
-                    if _tool_name.lower() not in _WRITE_TOOL_CLASS:
+                    # A write performed INSIDE an executor payload counts:
+                    # Droid's Script tool presents tool names ("Script") that
+                    # never match _WRITE_TOOL_CLASS, so without the payload
+                    # scan every executor write looked like another no-write
+                    # exploration turn and the forced budget drained mid-build.
+                    _writes_via_payload = _executor_payload_writes(
+                        _id_to_payload.get(_result_id, "")
+                    )
+                    if (
+                        _tool_name.lower() not in _WRITE_TOOL_CLASS
+                        and not _writes_via_payload
+                    ):
                         continue
                     _result_error = _result.get("is_error")
                     if _result_error is True:
