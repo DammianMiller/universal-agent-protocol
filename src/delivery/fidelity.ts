@@ -53,7 +53,7 @@ export interface ResolvedFidelity {
    */
   referencePath?: string;
   /** Where the mode came from (for transparent reporting). */
-  source: 'env' | 'config' | 'default';
+  source: 'env' | 'config' | 'reference' | 'default';
 }
 
 function normalizeMode(v: unknown): FidelityMode | null {
@@ -71,8 +71,11 @@ export function resolveFidelity(cwd: string = process.cwd()): ResolvedFidelity {
   const cfg = loadUapConfig(cwd)?.fidelity;
   const envMode = normalizeMode(process.env.UAP_FIDELITY);
   const cfgMode = normalizeMode(cfg?.mode);
-  const mode: FidelityMode = envMode ?? cfgMode ?? 'standard';
-  const source: ResolvedFidelity['source'] = envMode ? 'env' : cfgMode ? 'config' : 'default';
+  const referencePath = process.env.UAP_DELIVER_REFERENCE || cfg?.reference || undefined;
+  // A reference target is an explicit SOTA comparison: standard mode must not
+  // be accepted as its completion evidence. An explicit env mode still wins.
+  const mode: FidelityMode = envMode ?? (referencePath ? 'max' : cfgMode ?? 'standard');
+  const source: ResolvedFidelity['source'] = envMode ? 'env' : referencePath ? 'reference' : cfgMode ? 'config' : 'default';
   // Vision endpoint/model resolution. Explicit env/config win; otherwise fall
   // back to the project's inference endpoint so a local vision-capable model
   // (e.g. qwen3.6 at :8080) powers aesthetic review with no extra config. A
@@ -97,7 +100,7 @@ export function resolveFidelity(cwd: string = process.cwd()): ResolvedFidelity {
             ? 'block'
             : 'advisory',
     visualBaselines: cfg?.visualBaselines !== false,
-    referencePath: process.env.UAP_DELIVER_REFERENCE || cfg?.reference || undefined,
+    referencePath,
     source,
   };
 }

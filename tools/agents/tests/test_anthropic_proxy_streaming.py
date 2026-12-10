@@ -3040,6 +3040,333 @@ class TestToolTurnControls(unittest.TestCase):
             setattr(proxy, "PROXY_ANALYSIS_ONLY_MAX_MESSAGES", old_max_messages)
 
 
+class TestVerifiedProgressArbitration(unittest.TestCase):
+    _UNSET = object()
+
+    def setUp(self):
+        self._old_values = {
+            name: getattr(proxy, name)
+            for name in (
+                "PROXY_TOOL_STATE_MACHINE",
+                "PROXY_TOOL_STATE_MIN_MESSAGES",
+                "PROXY_TOOL_STATE_CYCLE_WINDOW",
+                "PROXY_CYCLE_TRIGGER_REPEAT",
+                "PROXY_TOOL_STATE_REVIEW_CYCLE_LIMIT",
+                "PROXY_TOOL_STATE_STAGNATION_THRESHOLD",
+                "PROXY_TOOL_STATE_FINALIZE_THRESHOLD",
+                "PROXY_UNPRODUCTIVE_EXHAUSTION_LIMIT",
+            )
+        }
+        proxy.PROXY_TOOL_STATE_MACHINE = True
+        proxy.PROXY_TOOL_STATE_MIN_MESSAGES = 3
+        proxy.PROXY_TOOL_STATE_CYCLE_WINDOW = 3
+        proxy.PROXY_CYCLE_TRIGGER_REPEAT = 2
+        proxy.PROXY_TOOL_STATE_REVIEW_CYCLE_LIMIT = 3
+        proxy.PROXY_TOOL_STATE_STAGNATION_THRESHOLD = 3
+        proxy.PROXY_TOOL_STATE_FINALIZE_THRESHOLD = 6
+        proxy.PROXY_UNPRODUCTIVE_EXHAUSTION_LIMIT = 2
+
+    def tearDown(self):
+        for name, value in self._old_values.items():
+            setattr(proxy, name, value)
+
+    def _body(self, tool_name, epoch, content="ok", is_error=_UNSET, paired=True):
+        tool_id = f"toolu_{tool_name.lower()}_{epoch}"
+        if tool_name == "Bash":
+            tool_input = {"command": f"printf epoch-{epoch}"}
+        else:
+            tool_input = {
+                "file_path": f"/tmp/verified-progress-{epoch}.txt",
+                "old_string": "before",
+                "new_string": "after",
+            }
+        assistant_content = (
+            [{"type": "tool_use", "id": tool_id, "name": tool_name, "input": tool_input}]
+            if paired
+            else "I completed the edit successfully."
+        )
+        result = {
+            "type": "tool_result",
+            "tool_use_id": tool_id if paired else "toolu_unpaired",
+            "content": content,
+        }
+        if is_error is not self._UNSET:
+            result["is_error"] = is_error
+        return {
+            "model": "test",
+            "messages": [
+                {"role": "user", "content": "fix the bug"},
+                {"role": "assistant", "content": assistant_content},
+                {"role": "user", "content": [result]},
+            ],
+            "tools": [
+                {
+                    "name": tool_name,
+                    "description": f"{tool_name} tool",
+                    "input_schema": {"type": "object"},
+                }
+            ],
+        }
+
+    def _record_and_exhaust(self, monitor, body):
+        fingerprint = proxy._record_last_assistant_tool_calls(body, monitor)
+        monitor.set_tool_turn_phase("act", reason="test_epoch")
+        monitor.tool_state_forced_budget_remaining = 0
+        choice, reason = proxy._resolve_state_machine_tool_choice(
+            body,
+            monitor,
+            has_tool_results=True,
+            last_user_has_tool_result=True,
+        )
+        return fingerprint, choice, reason
+
+    def test_successful_edit_arms_and_consumes_each_budget_epoch(self):
+        monitor = proxy.SessionMonitor(context_window=262144)
+
+        for epoch in (1, 2):
+            body = self._body("Edit", epoch, content="edit applied")
+            proxy._record_last_assistant_tool_calls(body, monitor)
+            self.assertTrue(monitor.tool_state_verified_progress_pending)
+            self.assertEqual(len(monitor.tool_state_verified_progress_result_ids), epoch)
+            monitor.set_tool_turn_phase("act", reason="test_epoch")
+            monitor.tool_state_forced_budget_remaining = 0
+            choice, reason = proxy._resolve_state_machine_tool_choice(
+                body, monitor, has_tool_results=True, last_user_has_tool_result=True
+            )
+            self.assertEqual((choice, reason), ("required", "forced_budget_exhausted"))
+            self.assertEqual(monitor.tool_turn_phase, "review")
+            self.assertFalse(monitor.tool_state_verified_progress_pending)
+            self.assertEqual(monitor.tool_state_unproductive_exhaustion_streak, 0)
+
+    def test_identical_successful_edit_result_cannot_arm_two_epochs(self):
+        monitor = proxy.SessionMonitor(context_window=262144)
+        body = self._body("Edit", 1, content="edit applied", is_error=False)
+
+        for epoch in (1, 2):
+            _, choice, reason = self._record_and_exhaust(monitor, body)
+            self.assertEqual((choice, reason), ("required", "forced_budget_exhausted"))
+            self.assertFalse(monitor.tool_state_verified_progress_pending)
+            self.assertEqual(len(monitor.tool_state_verified_progress_result_ids), 1)
+            expected_streak = 0 if epoch == 1 else 1
+            self.assertEqual(
+                monitor.tool_state_unproductive_exhaustion_streak, expected_streak
+            )
+
+    def test_verified_progress_result_ids_evict_oldest_and_allow_replay(self):
+        monitor = proxy.SessionMonitor(context_window=262144)
+        bodies = [
+            self._body("Edit", epoch, content="edit applied", is_error=False)
+            for epoch in range(1, 66)
+        ]
+
+        for body in bodies:
+            proxy._record_last_assistant_tool_calls(body, monitor)
+
+        progress_ids = monitor.tool_state_verified_progress_result_ids
+        self.assertEqual(len(progress_ids), 64)
+        self.assertNotIn("toolu_edit_1", progress_ids)
+        self.assertIn("toolu_edit_65", progress_ids)
+
+        _, choice, reason = self._record_and_exhaust(monitor, bodies[-1])
+        self.assertEqual((choice, reason), ("required", "forced_budget_exhausted"))
+        self.assertFalse(monitor.tool_state_verified_progress_pending)
+
+        proxy._record_last_assistant_tool_calls(bodies[-1], monitor)
+        self.assertFalse(monitor.tool_state_verified_progress_pending)
+
+        proxy._record_last_assistant_tool_calls(bodies[0], monitor)
+        self.assertTrue(monitor.tool_state_verified_progress_pending)
+
+    def test_retry_and_read_before_first_exhaustion_keep_one_evidence(self):
+        monitor = proxy.SessionMonitor(context_window=262144)
+        write_body = self._body("Edit", 1, content="edit applied", is_error=False)
+
+        # An upstream retry can repeat the identical request before any epoch
+        # boundary. It must not create a second unit of progress evidence.
+        proxy._record_last_assistant_tool_calls(write_body, monitor)
+        proxy._record_last_assistant_tool_calls(write_body, monitor)
+        self.assertTrue(monitor.tool_state_verified_progress_pending)
+        self.assertEqual(len(monitor.tool_state_verified_progress_result_ids), 1)
+
+        read_body = self._body("Read", 1, content="follow-up read")
+        proxy._record_last_assistant_tool_calls(read_body, monitor)
+        self.assertTrue(monitor.tool_state_verified_progress_pending)
+        _, choice, reason = self._record_and_exhaust(monitor, read_body)
+        self.assertEqual((choice, reason), ("required", "forced_budget_exhausted"))
+        self.assertEqual(monitor.tool_state_unproductive_exhaustion_streak, 0)
+
+        # Replaying the already-consumed Edit now behaves as no progress.
+        _, choice, reason = self._record_and_exhaust(monitor, write_body)
+        self.assertEqual((choice, reason), ("required", "forced_budget_exhausted"))
+        self.assertEqual(monitor.tool_state_unproductive_exhaustion_streak, 1)
+
+    def test_reads_bash_failed_writes_and_bare_results_still_finalize(self):
+        cases = (
+            ("Read", "file contents", False, True),
+            ("Bash", "command succeeded", False, True),
+            ("Edit", "edit failed", True, True),
+            ("Edit", "Traceback (most recent call last):", self._UNSET, True),
+            ("Edit", "edit applied", False, False),
+            ("TaskUpdate", "task updated", False, True),
+        )
+        for tool_name, content, is_error, paired in cases:
+            with self.subTest(tool=tool_name, content=content, is_error=is_error, paired=paired):
+                monitor = proxy.SessionMonitor(context_window=262144)
+                for epoch in (1, 2):
+                    body = self._body(
+                        tool_name, epoch, content=content, is_error=is_error, paired=paired
+                    )
+                    _, choice, reason = self._record_and_exhaust(monitor, body)
+                    self.assertFalse(monitor.tool_state_verified_progress_pending)
+                    if epoch == 1:
+                        self.assertEqual(
+                            (choice, reason), ("required", "forced_budget_exhausted")
+                        )
+                        self.assertEqual(monitor.tool_state_unproductive_exhaustion_streak, 1)
+                    else:
+                        self.assertEqual((choice, reason), ("finalize", "unproductive_exhaustion"))
+                        self.assertEqual(monitor.tool_turn_phase, "finalize")
+
+    def test_declared_successful_write_ignores_failure_shaped_contents(self):
+        monitor = proxy.SessionMonitor(context_window=262144)
+        body = self._body(
+            "Edit",
+            1,
+            content="Traceback (most recent call last): quoted in edited source",
+            is_error=False,
+        )
+        proxy._record_last_assistant_tool_calls(body, monitor)
+        self.assertTrue(monitor.tool_state_verified_progress_pending)
+
+    def test_progress_does_not_clear_completion_blockers(self):
+        monitor = proxy.SessionMonitor(context_window=262144)
+        monitor.tool_turn_phase = "act"
+        monitor.tool_state_forced_budget_remaining = 0
+        body = self._body("Edit", 1, content="edit applied", is_error=False)
+
+        openai = proxy.build_openai_request(body, monitor)
+
+        self.assertEqual(openai.get("tool_choice"), "required")
+        self.assertEqual(monitor.tool_turn_phase, "review")
+        self.assertFalse(monitor.tool_state_verified_progress_pending)
+        self.assertTrue(monitor.completion_pending)
+        self.assertIn("awaiting_post_tool_followup", monitor.completion_blockers)
+
+    def test_state_reset_clears_progress_and_unproductive_streak(self):
+        for reason in (
+            "fresh_user_text",
+            "inactive_loop",
+            "finalize_complete",
+            "compaction_boundary",
+        ):
+            with self.subTest(reason=reason):
+                monitor = proxy.SessionMonitor(context_window=262144)
+                monitor.tool_state_verified_progress_pending = True
+                monitor.tool_state_verified_progress_result_ids["toolu_edit_1"] = None
+                monitor.tool_state_unproductive_exhaustion_streak = 1
+                monitor.reset_tool_turn_state(reason=reason)
+                self.assertFalse(monitor.tool_state_verified_progress_pending)
+                self.assertEqual(monitor.tool_state_verified_progress_result_ids, {})
+                self.assertEqual(monitor.tool_state_unproductive_exhaustion_streak, 0)
+
+    def test_verified_write_does_not_bypass_hard_finalize_transitions(self):
+        for reason in ("stagnation_limit", "review_cycle_limit"):
+            with self.subTest(reason=reason):
+                monitor = proxy.SessionMonitor(context_window=262144)
+                body = self._body("Edit", 1, content="edit applied", is_error=False)
+                fingerprint = proxy._record_last_assistant_tool_calls(body, monitor)
+                monitor.tool_turn_phase = "act"
+                monitor.tool_state_forced_budget_remaining = 0
+                if reason == "stagnation_limit":
+                    monitor.tool_call_history = [fingerprint] * 3
+                    monitor.tool_state_stagnation_streak = 6
+                else:
+                    monitor.tool_state_review_cycles = 3
+                choice, actual_reason = proxy._resolve_state_machine_tool_choice(
+                    body, monitor, has_tool_results=True, last_user_has_tool_result=True
+                )
+                self.assertEqual((choice, actual_reason), ("finalize", reason))
+                self.assertEqual(monitor.tool_turn_phase, "finalize")
+
+    def test_cycle_and_wait_handling_precede_verified_progress(self):
+        # Keep the cycle below the early-break repeat threshold so it reaches
+        # the forced-budget boundary, where cycle handling still has priority.
+        proxy.PROXY_CYCLE_TRIGGER_REPEAT = 4
+        cycle_monitor = proxy.SessionMonitor(context_window=262144)
+        cycle_body = self._body("Edit", 1, content="edit applied", is_error=False)
+        fingerprint = proxy._record_last_assistant_tool_calls(cycle_body, cycle_monitor)
+        cycle_monitor.tool_call_history = [fingerprint] * 3
+        cycle_monitor.tool_turn_phase = "act"
+        cycle_monitor.tool_state_forced_budget_remaining = 0
+        choice, reason = proxy._resolve_state_machine_tool_choice(
+            cycle_body,
+            cycle_monitor,
+            has_tool_results=True,
+            last_user_has_tool_result=True,
+        )
+        self.assertEqual((choice, reason), ("required", "forced_budget_exhausted"))
+        self.assertEqual(cycle_monitor.tool_state_review_cycles, 1)
+        self.assertFalse(cycle_monitor.tool_state_verified_progress_pending)
+
+        wait_monitor = proxy.SessionMonitor(context_window=262144)
+        wait_monitor.tool_state_verified_progress_pending = True
+        wait_monitor.tool_state_unproductive_exhaustion_streak = 1
+        wait_monitor.tool_call_history = ["wait:job"] * 3
+        wait_monitor.wait_poll_streak = 1
+        wait_monitor.tool_turn_phase = "act"
+        wait_monitor.tool_state_forced_budget_remaining = 0
+        wait_body = self._body("Read", 1)
+        choice, reason = proxy._resolve_state_machine_tool_choice(
+            wait_body,
+            wait_monitor,
+            has_tool_results=True,
+            last_user_has_tool_result=True,
+        )
+        self.assertEqual((choice, reason), ("required", "forced_budget_exhausted"))
+        self.assertEqual(wait_monitor.tool_state_unproductive_exhaustion_streak, 0)
+        self.assertFalse(wait_monitor.tool_state_verified_progress_pending)
+
+    def test_wait_or_cycle_exhaustion_cannot_reuse_write_evidence(self):
+        for higher_priority_branch in ("wait", "cycle"):
+            with self.subTest(branch=higher_priority_branch):
+                monitor = proxy.SessionMonitor(context_window=262144)
+                write_body = self._body("Edit", 1, content="edit applied", is_error=False)
+                fingerprint = proxy._record_last_assistant_tool_calls(write_body, monitor)
+                monitor.tool_turn_phase = "act"
+                monitor.tool_state_forced_budget_remaining = 0
+                if higher_priority_branch == "cycle":
+                    proxy.PROXY_CYCLE_TRIGGER_REPEAT = 4
+                    monitor.tool_call_history = [fingerprint] * 3
+                else:
+                    monitor.tool_call_history = ["wait:job"] * 3
+                    monitor.wait_poll_streak = 1
+
+                choice, reason = proxy._resolve_state_machine_tool_choice(
+                    write_body,
+                    monitor,
+                    has_tool_results=True,
+                    last_user_has_tool_result=True,
+                )
+                self.assertEqual((choice, reason), ("required", "forced_budget_exhausted"))
+                self.assertFalse(monitor.tool_state_verified_progress_pending)
+                self.assertEqual(monitor.tool_state_unproductive_exhaustion_streak, 0)
+
+                # The first no-write exhaustion starts a fresh streak. If the
+                # old write leaked past wait/cycle handling, this would clear
+                # the streak again instead of reaching one.
+                _, choice, reason = self._record_and_exhaust(
+                    monitor, self._body("Read", 1, content="first follow-up read")
+                )
+                self.assertEqual((choice, reason), ("required", "forced_budget_exhausted"))
+                self.assertEqual(monitor.tool_state_unproductive_exhaustion_streak, 1)
+
+                _, choice, reason = self._record_and_exhaust(
+                    monitor, self._body("Read", 2, content="second follow-up read")
+                )
+                self.assertEqual((choice, reason), ("finalize", "unproductive_exhaustion"))
+                self.assertFalse(monitor.tool_state_verified_progress_pending)
+
+
 class TestRequiredArgRepair(unittest.TestCase):
     def test_repair_required_args_uses_schema_enum_value(self):
         openai_resp = {

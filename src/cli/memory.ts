@@ -577,38 +577,116 @@ async function queryMemory(
   await queryQdrant(cwd, config, search, limit, threshold, plan);
 
   // Degraded-mode recall: deterministic keyword scan over the daily-log
-  // store, clearly labeled as non-semantic.
+  // store, clearly labeled as non-semantic. When the health probe already
+  // answered that Qdrant is unreachable, the shared payload scan is skipped
+  // too — it would pay a connect timeout to learn what we already know. The
+  // daily-log scan still runs, because it is local and it does answer.
   if (plan.useKeywordFallback) {
-    printKeywordRecallFallback(cwd, config, search, limit);
+    await printKeywordRecallFallback(cwd, config, search, limit, {
+      skipShared: health.qdrant === 'unreachable',
+    });
   }
 }
 
 /**
- * Print the degraded-mode keyword recall block. Clearly labeled: these
- * results are a deterministic token-overlap scan over the daily-log
- * store, NOT semantic retrieval.
+ * Merge local and shared keyword hits deterministically. Duplicate content in
+ * the same project keeps the strongest/newest source record.
  */
-function printKeywordRecallFallback(
+type KeywordRecallEntry = import('../memory/recall-health.js').KeywordRecallEntry;
+
+function compareKeywordEntries(a: KeywordRecallEntry, b: KeywordRecallEntry): number {
+  const text = (left: string, right: string): number => left < right ? -1 : left > right ? 1 : 0;
+  return b.score - a.score || text(b.timestamp, a.timestamp) || text(a.content, b.content) ||
+    text(a.source ?? 'daily-log', b.source ?? 'daily-log') || text(a.collection ?? '', b.collection ?? '');
+}
+
+export function mergeKeywordRecallEntries(
+  local: readonly KeywordRecallEntry[],
+  shared: readonly KeywordRecallEntry[],
+  currentProject: string,
+  limit: number,
+): KeywordRecallEntry[] {
+  const decorated: KeywordRecallEntry[] = [
+    ...local.map((hit) => ({
+      ...hit,
+      project: hit.project ?? currentProject,
+      source: hit.source ?? 'daily-log' as const,
+    })),
+    ...shared.map((hit) => ({
+      ...hit,
+      project: hit.project ?? 'unknown-project',
+      source: hit.source ?? 'qdrant' as const,
+    })),
+  ];
+  const deduped = new Map<string, KeywordRecallEntry>();
+  for (const hit of decorated) {
+    const key = `${hit.project ?? currentProject}\u0000${hit.content}`;
+    const prior = deduped.get(key);
+    if (!prior || compareKeywordEntries(hit, prior) < 0) deduped.set(key, hit);
+  }
+  const resultLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
+  return [...deduped.values()].sort(compareKeywordEntries).slice(0, resultLimit);
+}
+
+/** Print non-semantic daily-log and cross-project Qdrant payload matches. */
+async function printKeywordRecallFallback(
   cwd: string,
   config: AgentContextConfig,
   search: string,
-  limit: number
-): void {
-  const hits = keywordRecallLongTerm(cwd, config, search, limit);
+  limit: number,
+  options: { skipShared?: boolean } = {}
+): Promise<void> {
+  const local = keywordRecallLongTerm(cwd, config, search, limit);
+  let shared: KeywordRecallEntry[] = [];
+  let incompleteReasons: string[] = [];
+  if (options.skipShared) {
+    // Nothing to try: the probe already proved the endpoint is not answering,
+    // so a scroll would only burn a connect timeout. Daily-log recall below
+    // is local and still runs.
+  } else {
+    try {
+      const endpoint = config.memory?.longTerm?.endpoint || 'localhost:6333';
+      const url = endpoint.startsWith('http://') || endpoint.startsWith('https://')
+        ? endpoint
+        : `http://${endpoint}`;
+      const apiKey = config.memory?.longTerm?.qdrantCloud?.apiKey || process.env.QDRANT_API_KEY;
+      const collection = config.memory?.longTerm?.collection || 'agent_memory';
+      const QdrantClientClass = await getQdrantClientClass();
+      const client = new QdrantClientClass({ url, apiKey, checkCompatibility: false });
+      const { keywordRecallQdrant } = await import('../memory/qdrant-search.js');
+      const result = await keywordRecallQdrant(client, collection, search, limit);
+      shared = result.hits;
+      incompleteReasons = result.incompleteReasons;
+    } catch {
+      // Local recall remains useful when the shared backend is unavailable.
+    }
+  }
+  const hits = mergeKeywordRecallEntries(local, shared, config.project.name, limit);
+  if (incompleteReasons.length > 0) {
+    // ONE line, not one per collection: the scan covered less than it was
+    // asked to, and silence here would read as "the store is empty".
+    console.log(
+      chalk.yellow(
+        `\n\u26a0 Shared Qdrant keyword scan was incomplete (${incompleteReasons.join(', ')}) — shown results may be partial.`
+      )
+    );
+  }
   if (hits.length > 0) {
     console.log(
       chalk.yellow(
-        `\n⚠ Keyword recall (degraded, non-semantic): ${hits.length} daily-log entries:\n`
+        `\n⚠ Keyword recall (degraded, non-semantic): ${hits.length} daily-log + Qdrant payload entries:\n`
       )
     );
     for (const h of hits) {
+      const project = h.project ?? config.project.name;
+      const source = h.source === 'qdrant' ? `qdrant:${h.collection ?? 'unknown'}` : 'daily-log';
       console.log(
-        `  ${chalk.yellow(`[${h.type}]`)} ${chalk.dim(`(${(h.score * 100).toFixed(0)}% overlap)`)} ${chalk.dim(h.timestamp.slice(0, 10))}`
+        `  ${chalk.yellow(`[${h.type}]`)} ${chalk.dim(`(${(h.score * 100).toFixed(0)}% overlap)`)} ${chalk.dim(h.timestamp.slice(0, 10))} ${chalk.dim(`[${project} · ${source}]`)}`
       );
       console.log(`    ${h.content.slice(0, 150)}${h.content.length > 150 ? '...' : ''}\n`);
     }
   } else {
-    console.log(chalk.yellow('\n⚠ Keyword recall found no matching daily-log entries.'));
+    console.log(chalk.yellow('\n⚠ Keyword recall found no matching daily-log or Qdrant payload entries.'));
   }
 }
 
@@ -701,6 +779,8 @@ async function queryQdrant(
         chalk.yellow('\n⚠ Long-term search failed (not "no matches"):') +
           `\n  ${String((searchFailure as { message?: string })?.message ?? searchFailure).slice(0, 200)}`
       );
+      await printKeywordRecallFallback(cwd, config, search, limit);
+      return;
     }
 
     // Deduplicate and sort by score
@@ -747,7 +827,7 @@ async function queryQdrant(
     console.log(
       chalk.yellow('\n⚠ Qdrant failed during long-term search — semantic recall unavailable.')
     );
-    printKeywordRecallFallback(cwd, config, search, limit);
+    await printKeywordRecallFallback(cwd, config, search, limit);
   }
 }
 

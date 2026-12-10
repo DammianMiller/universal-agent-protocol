@@ -14,6 +14,7 @@ const lazy = {
   analyze: () => import('../cli/analyze.js').then((m) => m.analyzeCommand),
   generate: () => import('../cli/generate.js').then((m) => m.generateCommand),
   memory: () => import('../cli/memory.js').then((m) => m.memoryCommand),
+  continuity: () => import('../cli/continuity.js').then((m) => m.continuityCommand),
   worktree: () => import('../cli/worktree.js').then((m) => m.worktreeCommand),
   mergeQueue: () => import('../cli/merge-queue.js').then((m) => m.mergeQueueCommand),
   mergeGate: () => import('../cli/merge-gate.js').then((m) => m.mergeGateCommand),
@@ -366,6 +367,47 @@ program
       .option('-v, --verbose', 'Show detailed output')
       .action(async (options) => {
         (await lazy.memory())('maintain', options);
+      })
+  );
+
+const appendContinuityOption = (value: string, previous: string[] = []): string[] => [...previous, value];
+
+function continuityWriteCommand(action: 'record' | 'checkpoint'): Command {
+  return new Command(action)
+    .description(action === 'record'
+      ? 'Record a complete explicit continuity checkpoint'
+      : 'Merge explicit state and append evidenced verified steps')
+    .option('--input <path>', 'Read a JSON checkpoint from a file, or - for stdin')
+    .option('--json <json>', 'Read a JSON checkpoint from this argument')
+    .option('--session-id <id>', 'Session id (defaults to the harness session environment)')
+    .option('--objective <text>', 'Current objective')
+    .option('--artifact-path <path>', 'Artifact path stored as data only')
+    .option('--worktree <path>', 'Worktree path stored as data only')
+    .option('--branch <name>', 'Branch name')
+    .option('--requirement <id=status>', 'Requirement status; repeatable', appendContinuityOption)
+    .option('--verified-step <step|verdict|evidence>', 'Explicit verified step; repeatable', appendContinuityOption)
+    .option('--pending-job <job>', 'Pending job; repeatable', appendContinuityOption)
+    .option('--pending-intent <intent>', 'Pending intent; repeatable', appendContinuityOption)
+    .option('--current-defect <text>', 'Current defect')
+    .option('--next-action <text>', 'Next action stored as untrusted data')
+    .option('--quiet', 'Suppress the saved-path message')
+    .action(async (options) => {
+      await (await lazy.continuity())(action, options);
+    });
+}
+
+program
+  .command('continuity')
+  .description('Persist and restore explicit, data-only session continuity')
+  .addCommand(continuityWriteCommand('record'))
+  .addCommand(continuityWriteCommand('checkpoint'))
+  .addCommand(
+    new Command('rehydrate')
+      .description('Print the latest escaped checkpoint without opening artifacts or running commands')
+      .option('--session-id <id>', 'Session id, or latest when omitted')
+      .option('--quiet', 'Suppress output (always fail-open)')
+      .action(async (options) => {
+        await (await lazy.continuity())('rehydrate', options);
       })
   );
 

@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
-import { exec } from "node:child_process"
+import { exec, execFile } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 
@@ -59,11 +59,41 @@ const PLUGIN_ROOT = (() => {
   return process.cwd()
 })()
 
-// Extract the session id from a V2 opencode event payload (data.sessionID).
+// Event subscriptions carry data.sessionID; the compaction hook carries
+// sessionID directly. Never rehydrate "latest" when the current ID is unknown.
 const eventSessionID = (event: unknown): string => {
   const data = (event as { data?: unknown }).data
-  const sid = (data as { sessionID?: unknown } | undefined)?.sessionID
-  return typeof sid === "string" ? sid : ""
+  const nested = (data as { sessionID?: unknown } | undefined)?.sessionID
+  const direct = (event as { sessionID?: unknown }).sessionID
+  const sid = typeof nested === "string" ? nested : direct
+  return typeof sid === "string" ? sid.trim() : ""
+}
+
+interface ContinuityResult { stdout: string; exitCode: number }
+const runContinuity = (command: string, args: string[], timeoutMs: number): Promise<ContinuityResult> =>
+  new Promise((resolve) => {
+    execFile(command, args, { cwd: PLUGIN_ROOT, encoding: "utf8", timeout: timeoutMs }, (error, stdout) => {
+      const rawCode = (error as { code?: unknown } | null)?.code
+      const exitCode = error ? (typeof rawCode === "number" ? rawCode : 1) : 0
+      resolve({ stdout: exitCode === 0 ? stdout : "", exitCode })
+    })
+  })
+
+// Fail open, and never substitute another session's checkpoint for an unknown
+// current ID. The local CLI fallback runs only when the global command fails.
+export async function _uapRehydrateContinuity(sessionID: string, timeoutMs = 5000): Promise<string> {
+  const sid = sessionID.trim()
+  if (!sid) return ""
+  const args = ["continuity", "rehydrate", "--session-id", sid]
+  try {
+    const global = await runContinuity("uap", args, timeoutMs)
+    const result = global.exitCode === 0
+      ? global
+      : await runContinuity(process.execPath, [join(PLUGIN_ROOT, "dist", "bin", "cli.js"), ...args], timeoutMs)
+    return result.exitCode === 0 ? result.stdout.trim() : ""
+  } catch {
+    return ""
+  }
 }
 
 const plugin: Plugin.Plugin = {
@@ -118,6 +148,12 @@ const plugin: Plugin.Plugin = {
         const sid = eventSessionID(event)
 
         if (type === "session.created" && sid) {
+          try {
+            const continuity = await _uapRehydrateContinuity(sid)
+            if (continuity) {
+              await ctx.session.instructions.entry.put({ sessionID: sid, key: "uap-continuity", value: continuity })
+            }
+          } catch { /* continuity is fail-open */ }
           try {
             const result = await $`bash -c '
               DB_PATH="./agents/data/memory/short_term.db"
@@ -388,14 +424,21 @@ const plugin: Plugin.Plugin = {
       } catch { /* evidence is best-effort */ }
     })
 
-    // On compaction, record the durable pre-compact marker. (V2's compaction
-    // hook has no context-push equivalent; the loop-steer/context plugins
-    // re-inject from surviving history after compaction.)
+    // On compaction, record the durable pre-compact marker and rehydrate the
+    // current session's checkpoint through the V2 keyed instruction entry.
     await ctx.session.hook("compaction", async (event) => {
       try {
         const timestamp = new Date().toISOString()
         await $`sqlite3 ./agents/data/memory/short_term.db "INSERT OR IGNORE INTO memories (timestamp, type, content) VALUES ('${timestamp}', 'action', '[pre-compact] Context compaction at ${timestamp}');"`.quiet().nothrow()
       } catch { /* fail safely */ }
+      const sid = eventSessionID(event)
+      if (!sid) return
+      try {
+        const continuity = await _uapRehydrateContinuity(sid)
+        if (continuity) {
+          await ctx.session.instructions.entry.put({ sessionID: sid, key: "uap-continuity", value: continuity })
+        }
+      } catch { /* continuity is fail-open */ }
     })
 
     return () => controller.abort()

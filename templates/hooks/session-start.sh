@@ -33,6 +33,26 @@ else
 fi
 COORD_DB="${COORD_ROOT}/agents/data/coordination/coordination.db"
 
+CONTINUITY_SESSION_ID=$(node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const x=JSON.parse(s);const session=x.session&&typeof x.session==="object"?x.session:{};const id=x.session_id??x.sessionId??x.sessionID??session.id;if(typeof id==="string")process.stdout.write(id)}catch{}})' 2>/dev/null || true)
+CONTINUITY_SESSION_ID="${CONTINUITY_SESSION_ID:-${CLAUDE_SESSION_ID:-${FACTORY_SESSION_ID:-}}}"
+continuity=""
+if [ -n "$CONTINUITY_SESSION_ID" ]; then
+  if command -v uap >/dev/null 2>&1; then
+    if continuity=$(cd "$PROJECT_DIR" && uap continuity rehydrate --session-id "$CONTINUITY_SESSION_ID" 2>/dev/null); then
+      :
+    elif [ -f "${PROJECT_DIR}/dist/bin/cli.js" ]; then
+      continuity=$(cd "$PROJECT_DIR" && node "${PROJECT_DIR}/dist/bin/cli.js" continuity rehydrate --session-id "$CONTINUITY_SESSION_ID" 2>/dev/null) || continuity=""
+    else
+      continuity=""
+    fi
+  elif [ -f "${PROJECT_DIR}/dist/bin/cli.js" ]; then
+    continuity=$(cd "$PROJECT_DIR" && node "${PROJECT_DIR}/dist/bin/cli.js" continuity rehydrate --session-id "$CONTINUITY_SESSION_ID" 2>/dev/null) || continuity=""
+  fi
+fi
+if [ -n "$continuity" ]; then
+  printf '<system-reminder>\n%s\n</system-reminder>\n' "$continuity"
+fi
+
 if [ ! -f "$DB_PATH" ]; then
   exit 0
 fi

@@ -74,6 +74,30 @@ describe('pending status report (U-E)', () => {
     }
   });
 
+  it('distinguishes static, fast, execution, and skipped visual coverage', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'uap-pend-coverage-'));
+    try {
+      writePendingReplayOutcome(dir, {
+        ...outcome,
+        gates: null,
+        verification: {
+          static: { status: 'passed', feedback: '', files: 3 },
+          fast: { status: 'not-applicable', feedback: 'no required fast gates', rungs: 0 },
+          execution: { status: 'unavailable', feedback: 'browser unavailable', via: 'none', skipped: true, rungs: 1 },
+          visual: { status: 'skipped', feedback: 'browser unavailable', skipped: true, files: 1 },
+        },
+      });
+      const report = formatPendingStatus(dir);
+      expect(report).toContain('static: PASSED (3 file(s))');
+      expect(report).toContain('fast: NOT-APPLICABLE (0 rung(s))');
+      expect(report).toContain('execution: UNAVAILABLE (1 rung(s), via:none, skipped:true)');
+      expect(report).toContain('visual: SKIPPED (1 file(s), skipped:true)');
+      expect(report).not.toContain('new-file intents committed without verification');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('reports queue depth, the last replay outcome, and gate verdict', () => {
     const dir = mkdtempSync(join(tmpdir(), 'uap-pend-full-'));
     try {
@@ -106,9 +130,21 @@ describe('autoroute annotation (U-E)', () => {
     // verifying "did it land?" by hand).
     const hook = readFileSync(join(process.cwd(), 'templates/hooks/deliver_autoroute.py'), 'utf-8');
     expect(hook).toContain('uap deliver --pending-status');
-    // Both live copies must stay in sync (installs copy from templates/).
-    const live = readFileSync(join(process.cwd(), '.factory/hooks/deliver_autoroute.py'), 'utf-8');
-    expect(live).toBe(hook);
+    // Every INSTALLED copy must stay byte-identical to the canonical template.
+    // Some harness directories (.codex, .cursor, .forge, .opencode) are
+    // generated at install time and gitignored, so a fresh checkout only has
+    // the tracked copies; assert byte-identity wherever a copy exists, and
+    // require the tracked ones unconditionally.
+    const trackedHarnesses = ['.factory', '.claude'];
+    for (const harness of ['.factory', '.claude', '.codex', '.cursor', '.forge', '.opencode']) {
+      const installedPath = join(process.cwd(), harness, 'hooks/deliver_autoroute.py');
+      if (!existsSync(installedPath)) {
+        expect(trackedHarnesses, `${harness} is generated at install time; tracked copies must always exist`).not.toContain(harness);
+        continue;
+      }
+      const installed = readFileSync(installedPath, 'utf-8');
+      expect(installed, harness).toBe(hook);
+    }
   });
 });
 

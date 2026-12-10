@@ -34,6 +34,7 @@ import {
 import type { LoopExecutor } from '../delivery/convergence-loop.js';
 import { loadOutcomeBlueprint, renderBlueprintMarkdown } from '../delivery/outcome-blueprint.js';
 import { selectTemporalEvidence } from '../delivery/visual-evidence.js';
+import type { ReferenceVisionPair } from '../delivery/reference-evidence.js';
 import { scanStaticHollowness, type StaticHollownessFinding } from '../delivery/runtime-invariants.js';
 import {
   formatAdversarialReport,
@@ -138,6 +139,16 @@ export interface VerifyOptions {
   criticMinScore?: number;
 }
 
+export interface VerifyVisionEvidence {
+  available: boolean;
+  score: number | null;
+  /** Findings that remained after corroboration. */
+  findings: string[];
+  corroborated: boolean;
+  blocked: boolean;
+  referencePairs: ReferenceVisionPair[];
+}
+
 export interface VerifyResult {
   passed: boolean;
   exitCode: number;
@@ -148,6 +159,7 @@ export interface VerifyResult {
   rungs: GateRung[];
   acceptance?: AcceptanceResult;
   visual?: VisualVerdict;
+  vision?: VerifyVisionEvidence;
   interaction?: InteractionVerdict;
   /** Option C1 adversarial critique verdict (when --critic or max fidelity runs it). */
   critic?: AdversarialCritiqueVerdict;
@@ -408,6 +420,7 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
     visual = await runVisualGate(dir, {
       ...(verifySpec ? { specText: verifySpec } : {}),
       ...(sceneContract ? { sceneContract } : {}),
+      ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
     });
   }
   // Standard: a no-browser SKIP fails open. Max: fail CLOSED — a project with
@@ -485,7 +498,16 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
   // vision judge reads, so `fidelity.visionEndpoint` config works without export.
   let visionBlocks = false;
   let visionAvailable = false;
+  let visionEvidence: VerifyVisionEvidence | undefined;
   if (visual && !visual.skipped) {
+    visionEvidence = {
+      available: false,
+      score: null,
+      findings: [],
+      corroborated: false,
+      blocked: false,
+      referencePairs: [],
+    };
     if (fidelity.visionEndpoint && !process.env.UAP_VISION_ENDPOINT) process.env.UAP_VISION_ENDPOINT = fidelity.visionEndpoint;
     if (fidelity.visionModel && !process.env.UAP_VISION_MODEL) process.env.UAP_VISION_MODEL = fidelity.visionModel;
     try {
@@ -501,13 +523,24 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
         // grades against the reference bar instead of in a vacuum. Fail-soft:
         // no reference configured → unchanged behavior.
         let referencePaths: string[] | undefined;
+        const referencePairs: ReferenceVisionPair[] = [];
         if (fidelity.referencePath) {
           const { extractReferenceImages } = await import('../delivery/reference-media.js');
           const ref = await extractReferenceImages(
             fidelity.referencePath,
             joinPath(dir, '.uap', 'reference-frames')
           );
-          referencePaths = ref.images.length > 0 ? ref.images : undefined;
+          const { pairReferenceEvidence, referenceVisionPairs } = await import('../delivery/reference-evidence.js');
+          const captures = loadOutcomeBlueprint(dir)?.sceneContract?.captures ?? [];
+          for (const page of visual.pages) {
+            const outputs = (page.captureEvidence ?? []).flatMap((capture) => capture.screenshot
+              ? [{ id: capture.id, path: capture.screenshot, actualAtMs: capture.actualAtMs }]
+              : []);
+            const pairs = referenceVisionPairs(pairReferenceEvidence(captures, ref.frames, outputs));
+            referencePairs.push(...pairs.slice(0, Math.max(0, 4 - referencePairs.length)));
+          }
+          // Declared captures pair by ID only; never infer positional matches.
+          referencePaths = captures.length === 0 && ref.images.length > 0 ? ref.images : undefined;
           if (ref.images.length === 0) {
             visualReport += `\n(reference target configured but no frames extracted: ${ref.note})`;
           }
@@ -517,7 +550,8 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
           opts.acceptanceSpec ?? 'A polished, working application UI.',
           readDesignContext(dir),
           undefined,
-          referencePaths
+          referencePaths,
+          referencePairs
         );
         // Corroborate before reporting: asked for a `findings` list the judge
         // fills it whether or not defects exist, and a single still frame
@@ -528,7 +562,12 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
         if (verdict && verdict.findings.length > 0) {
           try {
             const { corroborateFindings } = await import('../delivery/vision-judge.js');
-            const { kept, dropped } = await corroborateFindings(verdict.findings, shots);
+            const { kept, dropped } = await corroborateFindings(
+              verdict.findings,
+              shots,
+              undefined,
+              referencePairs
+            );
             verdict.findings = kept;
             visionCorroborated = true;
             if (dropped.length > 0) {
@@ -538,6 +577,14 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
             visualReport += '\n(vision corroboration unavailable; findings remain advisory and cannot block.)';
           }
         }
+        visionEvidence = {
+          available: true,
+          score: verdict?.score ?? null,
+          findings: verdict?.findings ?? [],
+          corroborated: visionCorroborated,
+          blocked: false,
+          referencePairs,
+        };
         const summary = visionSummary(verdict);
         if (summary) visualReport += `\n${summary}`;
         // A low score that did NOT block must say so — silence here reads as
@@ -591,6 +638,8 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
       // vision review is best-effort; never let it throw out of verify
     }
   }
+
+  if (visionEvidence) visionEvidence.blocked = visionBlocks;
 
   // Record a visual-verification marker so the commit-time enforcer can tell
   // whether the UI on disk has been visually observed since it last changed.
@@ -720,15 +769,7 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
   if (capabilityBlocks && exitCode === 0) exitCode = 1;
   if (criticBlocks && exitCode === 0) exitCode = 1;
   return {
-    passed:
-      ladder.passed &&
-      !acceptanceBlocks &&
-      !interactionBlocks &&
-      !visualBlocks &&
-      !visionBlocks &&
-      !baselineBlocks &&
-      !capabilityBlocks &&
-      !criticBlocks,
+    passed: overallPassed,
     exitCode,
     empty: false,
     report,
@@ -736,6 +777,7 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
     rungs,
     acceptance,
     visual,
+    vision: visionEvidence,
     interaction,
     critic,
     hollownessFindings,
@@ -975,6 +1017,7 @@ export async function verifyCommand(
         {
           passed: result.passed,
           empty: result.empty,
+          report: result.report,
           score: result.ladder?.score ?? null,
           results: result.ladder?.results ?? [],
           acceptance: result.acceptance ?? null,
@@ -982,6 +1025,7 @@ export async function verifyCommand(
           // machine-readable saying which gate blocked or why.
           interaction: result.interaction ?? null,
           visual: result.visual ?? null,
+          vision: result.vision ?? null,
           critic: result.critic ?? null,
           hollownessFindings: result.hollownessFindings ?? [],
           blockedBy: result.blockedBy ?? [],

@@ -1,6 +1,6 @@
 # UAP vs Other Agent Harnesses and Tooling
 
-> Applies to UAP v2.98.0. Recompiled 2026-12-08 after the loss-remediation
+> Applies to current UAP source. Recompiled 2026-12-08 after the loss-remediation
 > round (PR #1018): every loss in section 6 was re-verified against the
 > shipped code, and the ones with landed mitigations now carry their current
 > state — the residual fact, what shipped, and what is still unmeasured.
@@ -70,7 +70,7 @@ UAP is not the thing to install first.
   as *context files* (CLAUDE.md, AGENTS.md, .cursor/rules), prose the model
   may honor or ignore. UAP turns the same rules into hook-bound Python
   enforcers that return exit 2 and **block** the tool call: worktree isolation,
-  test deltas, schema diffs, expert review, quality budgets. The harness's own
+  test deltas, schema diffs, expert review, and quality budgets when enabled by `.uap/quality-metrics.json`. The harness's own
   hook surface (Claude Code's is the strongest) is the mounting point, not a
   substitute.
 - **A hard definition of done.** Aider's auto-test and Jules's VM runs are
@@ -146,6 +146,13 @@ validators), and none carry a verification loop tied to the project's real
 build/test/lint. Conversely, UAP has no visual graph builder, no
 checkpoint-replay durability à la LangGraph+Temporal, and no framework-level
 abstractions for novel agent topologies.
+
+UAP continuity checkpoints have a narrower purpose than transcript replay.
+They persist explicit objectives, requirement states, artifact paths, pending
+work, and verified steps as data. Rehydration prints escaped state for the
+current session; it does not replay a transcript, open a persisted artifact,
+or execute a stored command. Checkpoint appends are serialized per session,
+while `record` replaces that session's checkpoint.
 
 ---
 
@@ -240,7 +247,7 @@ sits at the two boundaries the class leaves open:
 | **Greptile** | PR review with full-repo context | PR stage (self-host option in v3) | Via merge checks; advisory by default | Proprietary |
 | **NeMo Guardrails** | Agent I/O: injection, dialog, tool-call constraints | Runtime middleware | Yes, blocking rails | Apache-2.0 |
 | **OPA (agent use)** | Which tools an agent may call, with what parameters, now a first-class OPA use case (OWASP Agentic Top 10 write-ups) | Runtime middleware | Yes, deterministic Rego deny | Apache-2.0 (CNCF) |
-| **UAP** | Codebase integrity: where edits land, whether tests/builds/schema/review gates ran, quality budgets, trust anchors | **Edit/commit/ship plane**, pre-PR | Yes, exit-2 hook enforcers, fail-closed | MIT |
+| **UAP** | Codebase integrity: where edits land, whether tests/builds/schema/review gates ran, opt-in quality budgets, trust anchors | **Edit/commit/ship plane**, pre-PR | Yes, exit-2 hook enforcers, fail-closed | MIT |
 
 ### The real distinctions
 
@@ -261,7 +268,7 @@ sits at the two boundaries the class leaves open:
   measures *its own* uplift with controlled A/B, see
   [benchmarks](../benchmarks/PAIRED_FINDINGS.md).
 - **UAP's quality gate vs review bots.** CodeRabbit-style review is LLM
-  judgment; UAP's `quality` gate is deterministic budgets (complexity, CRAP,
+  judgment; when enabled by `.uap/quality-metrics.json`, UAP's `quality` gate is deterministic budgets (complexity, CRAP,
   coverage, mutants, duplicates, `any` types) with a ratchet baseline, the
   two catch different things.
 
@@ -269,7 +276,7 @@ sits at the two boundaries the class leaves open:
 
 ## 6. Where UAP loses, honest trade-offs
 
-Recompiled against v2.98.0. Items the loss-remediation round touched carry
+Recompiled against current UAP source. Items the loss-remediation round touched carry
 their current state: the residual fact first, then what shipped, then what
 remains unmeasured or unshipped. Shipped mechanisms are facts; re-run
 measurements are the only thing that retires a measured number, and none of
@@ -348,8 +355,11 @@ these have been re-measured yet.
     residual is that undeclared non-plan-named specs stay ungoverned — the
     declaration is what makes them governed.
 12. **Memory recall degrades without the embedding backend — now loudly.**
-    When the semantic tier is unreachable, recall still falls back to
-    keyword matching over the daily-log store. No longer silent: the
+    When embeddings degrade but Qdrant remains reachable, recall combines
+    daily-log keyword matches with bounded cross-project Qdrant payload scans
+    and reports incomplete scans. When Qdrant is unreachable, recall uses the
+    local daily log only. Both paths use bounded waits and explicit warnings.
+    No longer silent: the
     session-start injection carries a `[RECALL]` banner, `uap doctor`
     reports memory-recall (RED under `--strict`), and `uap memory
     recall-health` exits 1 with the degradation detail. The runtime

@@ -3,9 +3,16 @@ import { describe, expect, it, vi } from 'vitest';
 // cloakbrowser is imported dynamically inside WebBrowser.launch; the mock
 // intercepts that dynamic import too.
 const launchImpl = vi.fn<() => Promise<unknown>>();
+const persistentImpl = vi.fn<(
+  userDataDir: string,
+  options: { headless?: boolean; viewport?: { width: number; height: number } },
+) => Promise<unknown>>();
 vi.mock('cloakbrowser', () => ({
   launch: (...args: unknown[]) => launchImpl(...(args as [])),
-  launchPersistentContext: vi.fn(async () => ({})),
+  launchPersistentContext: (
+    userDataDir: string,
+    options: { headless?: boolean; viewport?: { width: number; height: number } },
+  ) => persistentImpl(userDataDir, options),
 }));
 
 import { WebBrowser } from '../src/browser/web-browser.js';
@@ -49,12 +56,43 @@ describe('WebBrowser launch bound (launchTimeoutMs)', () => {
   });
 
   it('stays unbounded (exact prior behavior) when no launchTimeoutMs is passed', async () => {
+    const newContext = vi.fn(async () => ({ newPage: vi.fn(async () => ({})), close: vi.fn(async () => undefined) }));
     launchImpl.mockImplementation(async () => ({
       close: vi.fn(async () => undefined),
-      newContext: vi.fn(async () => ({ newPage: vi.fn(async () => ({})) })),
+      newContext,
     }));
     const browser = new WebBrowser();
     await expect(browser.launch({ headless: true })).resolves.toBeInstanceOf(WebBrowser);
+    expect(newContext).toHaveBeenCalledWith();
+    await browser.close();
+  });
+
+  it('applies a scene viewport to regular context creation, not browser launch options', async () => {
+    const viewport = { width: 960, height: 960 };
+    const newContext = vi.fn(async (_options?: { viewport: typeof viewport }) => ({
+      newPage: vi.fn(async () => ({})), close: vi.fn(async () => undefined),
+    }));
+    launchImpl.mockImplementation(async () => ({ close: vi.fn(async () => undefined), newContext }));
+    const browser = new WebBrowser();
+    await browser.launch({ headless: true, viewport });
+    expect(newContext).toHaveBeenCalledWith({ viewport });
+    expect(launchImpl).toHaveBeenCalledWith({ headless: true });
+    await browser.close();
+  });
+
+  it('passes a scene viewport through persistent context options', async () => {
+    const viewport = { width: 1440, height: 900 };
+    persistentImpl.mockResolvedValue({
+      newPage: vi.fn(async () => ({})), close: vi.fn(async () => undefined),
+    });
+    const browser = new WebBrowser();
+    await browser.launch({
+      persistent: true,
+      userDataDir: '/tmp/uap-viewport-test',
+      headless: true,
+      viewport,
+    });
+    expect(persistentImpl).toHaveBeenCalledWith('/tmp/uap-viewport-test', { headless: true, viewport });
     await browser.close();
   });
 });

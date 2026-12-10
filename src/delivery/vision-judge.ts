@@ -15,6 +15,21 @@ import { join } from 'path';
 import { fetchModelWithRetry } from '../models/long-fetch.js';
 import { discoverLocalLlamaBases } from '../utils/llama-discovery.js';
 import { imageDataUrl } from './reference-media.js';
+import type { ReferenceVisionPair } from './reference-evidence.js';
+
+type VisionMessagePart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
+function referencePairParts(pair: ReferenceVisionPair): VisionMessagePart[] {
+  const labels = `CAPTURE ${pair.captureId}; VIEW ${pair.view ?? '(unscoped)'}; OUTPUT TIME ${pair.outputAtMs}ms; REFERENCE ${pair.referenceId}; REFERENCE TIME ${pair.referenceAtMs ?? 'not recorded'}ms.`;
+  return [
+    { type: 'text', text: `PAIRED REFERENCE EVIDENCE — ${labels} Output image:` },
+    { type: 'image_url', image_url: { url: imageDataUrl(pair.outputPath) } },
+    { type: 'text', text: `Reference image for ${labels}` },
+    { type: 'image_url', image_url: { url: imageDataUrl(pair.referencePath) } },
+  ];
+}
 
 export interface VisionAxes {
   completeness: number;
@@ -376,16 +391,19 @@ export async function judgeScreenshots(
   spec: string,
   designContext = '',
   fetchImpl?: typeof fetchModelWithRetry,
-  referencePaths?: string[]
+  referencePaths?: string[],
+  referencePairs: ReferenceVisionPair[] = []
 ): Promise<VisionVerdict | null> {
   if (!visionJudgeConfigured() || screenshotPaths.length === 0) return null;
   const endpoint = (process.env.UAP_VISION_ENDPOINT as string).replace(/\/$/, '');
   const model = process.env.UAP_VISION_MODEL as string;
   try {
-    const images = screenshotPaths.slice(0, MAX_IMAGES).map((p) => ({
+    const pairedOutputs = new Set(referencePairs.slice(0, MAX_IMAGES).map((pair) => pair.outputPath));
+    const images = screenshotPaths.filter((path) => !pairedOutputs.has(path)).slice(0, MAX_IMAGES).map((p) => ({
       type: 'image_url',
       image_url: { url: `data:image/png;base64,${readFileSync(p).toString('base64')}` },
     }));
+    const pairParts = referencePairs.slice(0, MAX_IMAGES).flatMap(referencePairParts);
     // U-B reference anchoring: label the reference frames as the bar, then the
     // output frames as the subject, so the axes are graded against a concrete
     // target instead of the reviewer's imagination.
@@ -460,6 +478,7 @@ export async function judgeScreenshots(
                 referenceAnchor,
             },
             ...referenceParts,
+            ...pairParts,
             ...images,
           ],
         },
@@ -525,7 +544,8 @@ export async function judgeScreenshots(
 export async function corroborateFindings(
   findings: string[],
   screenshotPaths: string[],
-  fetchImpl?: typeof fetchModelWithRetry
+  fetchImpl?: typeof fetchModelWithRetry,
+  referencePairs: ReferenceVisionPair[] = []
 ): Promise<{ kept: string[]; dropped: string[] }> {
   const kept: string[] = [];
   const dropped: string[] = [];
@@ -535,10 +555,12 @@ export async function corroborateFindings(
   const endpoint = (process.env.UAP_VISION_ENDPOINT as string).replace(/\/$/, '');
   const model = process.env.UAP_VISION_MODEL as string;
   const doFetch = fetchImpl ?? fetchModelWithRetry;
-  const images = screenshotPaths.slice(0, MAX_IMAGES).map((p) => ({
+  const pairedOutputs = new Set(referencePairs.slice(0, MAX_IMAGES).map((pair) => pair.outputPath));
+  const images = screenshotPaths.filter((path) => !pairedOutputs.has(path)).slice(0, MAX_IMAGES).map((p) => ({
     type: 'image_url',
     image_url: { url: `data:image/png;base64,${readFileSync(p).toString('base64')}` },
   }));
+  const pairParts = referencePairs.slice(0, MAX_IMAGES).flatMap(referencePairParts);
   for (const finding of findings.slice(0, MAX_FINDINGS)) {
     try {
       const res = await doFetch(`${endpoint}/chat/completions`, {
@@ -567,8 +589,9 @@ export async function corroborateFindings(
                     'Answer false if the claim is about motion, animation, timing, or what happens ' +
                     'when the user acts — a single still frame cannot show those. ' +
                     'Answer false if it is a matter of taste rather than something visible. ' +
-                    'When in doubt, answer false.',
+                    'When in doubt, answer false. For PAIRED REFERENCE EVIDENCE, inspect BOTH the output and reference images; a comparison unsupported by both is not visible.',
                 },
+                ...pairParts,
                 ...images,
               ],
             },

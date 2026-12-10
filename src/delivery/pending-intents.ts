@@ -20,10 +20,20 @@
  * remain loudly visible.
  */
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync, appendFileSync, unlinkSync } from 'fs';
-import { join, resolve, relative, isAbsolute, dirname } from 'path';
+import { existsSync, lstatSync, readFileSync } from 'fs';
+import { randomUUID } from 'crypto';
+import { join, resolve, relative, isAbsolute, dirname, basename } from 'path';
 import { detectRungs, tierOf } from './verifier-ladder.js';
 import { protectedWritePathReason } from './applier.js';
+import { pendingWebFallbackCoverage } from './pending-web-verification.js';
+import {
+  acquirePendingQueueLock, PendingQueueLockHealthError, type PendingQueueLockRelease,
+} from './pending-queue-lock.js';
+import {
+  atomicWriteSecure, atomicWriteSecurePreserved, closeSecureTarget, linkSecureFile, openSecureTarget,
+  readSecureFile, removeSecureFile,
+  sameIdentity, secureErrorIdentity, secureWriteReplacement, writeSecureTarget, type SecureIdentity, type SecureTarget,
+} from './descriptor-fs.js';
 
 export interface PendingIntent {
   ts: number;
@@ -48,7 +58,11 @@ export interface PendingApplyResult {
    * post-apply gates and call revertAppliedFiles on failure, or the failed
    * writes stay in the tree (the exact destruction mechanism of the run
    * above). */
-  revert: { modified: Array<{ abs: string; rel: string; bytes: Buffer }>; created: string[] };
+  revert: {
+    modified: Array<{ abs: string; rel: string; root: string; bytes: Buffer; identity: SecureIdentity; producedBytes: Buffer | null }>;
+    created: string[];
+    createdIdentities: Array<{ abs: string; rel: string; root: string; identity: SecureIdentity; producedBytes: Buffer | null }>;
+  };
   /** When opts.deferConsumption: the intents this replay would consume, per
    * pending log, NOT yet removed from the logs. Commit with
    * commitPendingIntents once the post-apply gates PASS; on failure drop
@@ -135,19 +149,36 @@ export function pendingLogRoots(projectRoot: string): string[] {
   return roots;
 }
 
-/** Parse one log file into intents (tolerating garbage lines). */
-function parseIntentsFile(path: string): PendingIntent[] {
-  if (!existsSync(path)) return [];
-  const intents: PendingIntent[] = [];
-  for (const line of readFileSync(path, 'utf-8').split('\n')) {
-    const t = line.trim();
-    if (!t) continue;
+interface QueueRecord {
+  /** Original bytes, including a present newline and any carriage return. */
+  raw: Buffer;
+  intent?: PendingIntent;
+}
+
+/** Scan JSONL without a Latin-1 round trip; malformed records retain raw bytes. */
+function* queueRecords(raw: Buffer): Generator<QueueRecord> {
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  for (let start = 0; start < raw.length;) {
+    const newline = raw.indexOf(0x0a, start);
+    const end = newline < 0 ? raw.length : newline;
+    const next = newline < 0 ? raw.length : newline + 1;
+    let intent: PendingIntent | undefined;
     try {
-      const parsed = JSON.parse(t) as PendingIntent;
-      if (parsed && typeof parsed.file_path === 'string') intents.push(parsed);
-    } catch {
-      /* ignore garbage lines */
-    }
+      const parsed = JSON.parse(decoder.decode(raw.subarray(start, end)).trim()) as PendingIntent;
+      if (parsed && typeof parsed.file_path === 'string') intent = parsed;
+    } catch { /* malformed and non-UTF-8 records remain byte-exact */ }
+    yield { raw: raw.subarray(start, next), ...(intent ? { intent } : {}) };
+    start = next;
+  }
+}
+
+/** Parse one log file into intents (tolerating garbage lines). */
+function parseIntentsFile(root: string, rel: string): PendingIntent[] {
+  const raw = readSecureFile(root, rel);
+  if (!raw) return [];
+  const intents: PendingIntent[] = [];
+  for (const record of queueRecords(raw)) {
+    if (record.intent) intents.push(record.intent);
   }
   return intents;
 }
@@ -162,7 +193,7 @@ export function readPendingIntents(projectRoot: string): PendingIntent[] {
   const merged: PendingIntent[] = [];
   const rooted: RootedIntent[] = [];
   for (const root of pendingLogRoots(projectRoot)) {
-    for (const intent of parseIntentsFile(join(root, PENDING_LOG))) {
+    for (const intent of parseIntentsFile(root, PENDING_LOG)) {
       const key = intentKey(intent);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -188,7 +219,7 @@ export function readAppliedIntents(projectRoot: string): RootedIntent[] {
     if (visited.has(d)) return;
     visited.add(d);
     if (!existsSync(join(d, APPLIED_LOG))) return;
-    for (const intent of parseIntentsFile(join(d, APPLIED_LOG))) {
+    for (const intent of parseIntentsFile(d, APPLIED_LOG)) {
       const key = intentKey(intent);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -215,37 +246,537 @@ function intentKey(i: PendingIntent): string {
   return JSON.stringify({ ts: i.ts, file_path: i.file_path, edit: i.edit ?? null });
 }
 
-/**
- * Remove consumed intents from the pending log (re-reading it first, so lines
- * appended by a concurrent gate hook during this run survive) and archive
- * them to the applied log for audit.
- */
-function consumeIntents(root: string, consumed: PendingIntent[]): void {
-  if (consumed.length === 0) return;
-  const keys = new Set(consumed.map(intentKey));
-  const log = join(root, PENDING_LOG);
-  const remaining: string[] = [];
-  if (existsSync(log)) {
-    for (const line of readFileSync(log, 'utf-8').split('\n')) {
-      const t = line.trim();
-      if (!t) continue;
-      let keep = true;
-      try {
-        const parsed = JSON.parse(t) as PendingIntent;
-        if (parsed && typeof parsed.file_path === 'string' && keys.has(intentKey(parsed))) keep = false;
-      } catch {
-        /* keep garbage lines — readPendingIntents ignores them anyway */
+interface QueueSuffixOrder {
+  /** Offset within the suffix after QueueCurrent/QueueGeneration.bytes. */
+  offset: number;
+  order: number;
+}
+
+interface QueueCurrent {
+  /** Null means the transaction removed the pathname. */
+  identity: SecureIdentity | null;
+  bytes: Buffer;
+  /** Chronological position among inode generations; the original is zero. */
+  order: number;
+  suffixOrders?: QueueSuffixOrder[];
+}
+
+interface QueueGeneration {
+  identity: SecureIdentity;
+  bytes: Buffer;
+  quarantine: string;
+  order: number;
+  suffixOrders?: QueueSuffixOrder[];
+  /** Validated suffix retained after its quarantine pathname is removed. */
+  suffix?: Buffer;
+  validatedBytes?: Buffer;
+  cleaned?: boolean;
+  /** Possible bases for a displaced complete file, longest prefix first. */
+  displacedPrefixes?: Buffer[];
+}
+
+interface QueueFileSnapshot {
+  before: Buffer | null;
+  identity: SecureIdentity | null;
+  /** Present after the first replacement/removal, including partial failures. */
+  current?: QueueCurrent;
+  generations: QueueGeneration[];
+  nextOrder: number;
+}
+
+interface PendingConsumptionSnapshot {
+  root: string;
+  pending: QueueFileSnapshot;
+  applied: QueueFileSnapshot;
+}
+
+function compareRootPaths(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function captureQueueFile(root: string, rel: string): QueueFileSnapshot {
+  const target = openSecureTarget(root, rel);
+  if (!target) return { before: null, identity: null, generations: [], nextOrder: 1 };
+  try {
+    return {
+      before: target.bytes, identity: target.identity, generations: [], nextOrder: 1,
+    };
+  } finally { closeSecureTarget(target); }
+}
+
+function currentQueueFile(snapshot: QueueFileSnapshot): QueueCurrent {
+  return snapshot.current ?? {
+    identity: snapshot.identity,
+    bytes: snapshot.before ?? Buffer.alloc(0),
+    order: 0,
+  };
+}
+
+function preservedQueueName(rel: string): string {
+  return join(dirname(rel), `.${basename(rel)}.replaced-${process.pid}-${randomUUID()}`);
+}
+
+function recordQueueGeneration(
+  snapshot: QueueFileSnapshot, current: QueueCurrent, rel: string,
+  release: PendingQueueLockRelease,
+): QueueGeneration | null {
+  release.assertHealthy();
+  if (!current.identity) return null;
+  const bytes = Buffer.from(current.bytes);
+  const generation: QueueGeneration = {
+    identity: current.identity,
+    bytes,
+    quarantine: preservedQueueName(rel),
+    order: current.order,
+    suffixOrders: current.suffixOrders?.map((marker) => ({ ...marker })),
+    validatedBytes: bytes,
+  };
+  snapshot.generations.push(generation);
+  return generation;
+}
+
+function preserveQueueGeneration(
+  root: string, rel: string, snapshot: QueueFileSnapshot, current: QueueCurrent,
+  release: PendingQueueLockRelease,
+): void {
+  const generation = recordQueueGeneration(snapshot, current, rel, release);
+  if (!generation) return;
+  try {
+    linkSecureFile(root, rel, generation.quarantine, generation.identity);
+  } catch (error) {
+    snapshot.generations.pop();
+    throw error;
+  }
+}
+
+/** Replace one queue generation while retaining the actual inode moved aside. */
+function writeQueueFile(
+  root: string, rel: string, snapshot: QueueFileSnapshot, bytes: Buffer,
+  release: PendingQueueLockRelease, current = currentQueueFile(snapshot),
+): void {
+  const generation = recordQueueGeneration(snapshot, current, rel, release);
+  let installed = false;
+  try {
+    const replacement = atomicWriteSecurePreserved(
+      root, rel, bytes, current.identity, generation?.quarantine ?? '',
+    );
+    snapshot.current = { identity: replacement, bytes: Buffer.from(bytes), order: snapshot.nextOrder };
+    snapshot.nextOrder += 1;
+    installed = true;
+    release.assertHealthy();
+  } catch (error) {
+    const replacement = secureWriteReplacement(error);
+    const moved = (error as { secureMoved?: unknown }).secureMoved === true;
+    const preservedPath = (error as { securePreservedPath?: unknown }).securePreservedPath;
+    const displacedPath = (error as { secureDisplacedPath?: unknown }).secureDisplacedPath;
+    const displacedIdentity = secureErrorIdentity(error, 'secureDisplacedIdentity');
+    if (generation && displacedIdentity && typeof displacedPath === 'string' && displacedPath) {
+      // Rollback restored the current inode, which may already contain an older
+      // append. The displaced writer is a later generation, not a replacement
+      // for that current inode's position in the chronology.
+      snapshot.generations.pop();
+      const restored = captureQueueFile(root, rel);
+      const restoredBytes = restored.before ?? Buffer.alloc(0);
+      const candidates = [restoredBytes, current.bytes, snapshot.before ?? Buffer.alloc(0)]
+        .filter((candidate, index, all) => all.findIndex((other) => other.equals(candidate)) === index)
+        .sort((a, b) => b.length - a.length);
+      const displacedOrder = snapshot.nextOrder;
+      const postDisplacedOrder = displacedOrder + 1;
+      snapshot.nextOrder += 2;
+      snapshot.generations.push({
+        identity: displacedIdentity,
+        bytes: restoredBytes,
+        quarantine: displacedPath,
+        order: displacedOrder,
+        displacedPrefixes: candidates,
+      });
+      snapshot.current = {
+        ...current,
+        suffixOrders: [
+          ...current.suffixOrders ?? [],
+          {
+            offset: Math.max(0, restoredBytes.length - current.bytes.length),
+            order: postDisplacedOrder,
+          },
+        ],
+      };
+    } else {
+      if (generation && moved && typeof preservedPath === 'string' && preservedPath) {
+        generation.quarantine = preservedPath;
       }
-      if (keep) remaining.push(t);
+      if (generation && !moved && !installed) snapshot.generations.pop();
+      if (replacement) {
+        snapshot.current = { identity: replacement, bytes: Buffer.from(bytes), order: snapshot.nextOrder };
+        snapshot.nextOrder += 1;
+      } else if (generation && moved) {
+        snapshot.current = { identity: null, bytes: Buffer.alloc(0), order: snapshot.nextOrder };
+        snapshot.nextOrder += 1;
+      } else if (!installed) {
+        // Pre-replacement failure or a completed rollback leaves the current
+        // inode at its original chronological position.
+        snapshot.current = current;
+      }
+    }
+    throw error;
+  }
+}
+
+/** Remove one queue generation while retaining its inode until ownership settles. */
+function removeQueueFile(
+  root: string, rel: string, snapshot: QueueFileSnapshot,
+  release: PendingQueueLockRelease, current = currentQueueFile(snapshot),
+): void {
+  if (!current.identity) {
+    snapshot.current = { identity: null, bytes: Buffer.alloc(0), order: current.order };
+    return;
+  }
+  preserveQueueGeneration(root, rel, snapshot, current, release);
+  removeSecureFile(root, rel, current.identity);
+  snapshot.current = { identity: null, bytes: Buffer.alloc(0), order: snapshot.nextOrder };
+  snapshot.nextOrder += 1;
+  release.assertHealthy();
+}
+
+class QueueGenerationChangedError extends Error {}
+
+function cleanupQueueGenerations(
+  snapshot: QueueFileSnapshot, root: string, retainForRecovery = true,
+): string[] {
+  const errors: string[] = [];
+  for (const generation of snapshot.generations) {
+    if (generation.cleaned) continue;
+    try {
+      removeSecureFile(root, generation.quarantine, generation.identity, {
+        expectedBytes: generation.validatedBytes ?? generation.bytes,
+      });
+      // Recovery retains the validated suffix, not a reference to a deleted
+      // pathname. Failed unlinks stay readable and are retried from disk.
+      generation.cleaned = true;
+    } catch (error) {
+      if ((error as { queueGenerationChanged?: unknown }).queueGenerationChanged === true) {
+        throw new QueueGenerationChangedError(
+          `queue generation changed during cleanup: ${generation.quarantine}`,
+          { cause: error },
+        );
+      }
+      errors.push(`${generation.quarantine} cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  writeFileSync(log, remaining.length ? remaining.join('\n') + '\n' : '', 'utf-8');
-  appendFileSync(
-    join(root, APPLIED_LOG),
-    consumed.map((i) => JSON.stringify({ ...i, applied_at: Date.now() })).join('\n') + '\n',
-    'utf-8',
+  if (!retainForRecovery && errors.length === 0) snapshot.generations = [];
+  return errors;
+}
+
+function discardConsumptionPreservation(snapshots: readonly PendingConsumptionSnapshot[]): void {
+  for (const snapshot of snapshots) {
+    // Ordinary cleanup failures leave extra evidence and do not roll back a
+    // committed queue. Growth is different: never unlink a late intent after
+    // reporting success; QueueGenerationChangedError retains it and fails loud.
+    cleanupQueueGenerations(snapshot.pending, snapshot.root, false);
+    cleanupQueueGenerations(snapshot.applied, snapshot.root, false);
+  }
+}
+
+function validateUnchangedQueueFile(root: string, rel: string, snapshot: QueueFileSnapshot): void {
+  const expected = currentQueueFile(snapshot);
+  if (!expected.identity) return;
+  const current = captureQueueFile(root, rel);
+  const bytes = current.before ?? Buffer.alloc(0);
+  if (!current.identity || !sameIdentity(current.identity, expected.identity)) {
+    throw new Error('identity changed before queue rollback');
+  }
+  if (!bytes.subarray(0, expected.bytes.length).equals(expected.bytes)) {
+    throw new Error('content changed before queue rollback');
+  }
+}
+
+function appendOrderedSuffix(
+  target: Array<{ order: number; bytes: Buffer }>, baseOrder: number, bytes: Buffer,
+  markers: readonly QueueSuffixOrder[] | undefined,
+): void {
+  let cursor = 0;
+  let order = baseOrder;
+  for (const marker of [...markers ?? []].sort((a, b) => a.offset - b.offset)) {
+    const offset = Math.max(cursor, Math.min(marker.offset, bytes.length));
+    if (offset > cursor) {
+      target.push({ order, bytes: bytes.subarray(cursor, offset) });
+      cursor = offset;
+    }
+    order = marker.order;
+  }
+  if (cursor < bytes.length) target.push({ order, bytes: bytes.subarray(cursor) });
+}
+
+/** Reconcile all inode generations, retaining every later append exactly once. */
+function reconcileQueueFile(
+  root: string, rel: string, snapshot: QueueFileSnapshot, release: PendingQueueLockRelease,
+): void {
+  if (!snapshot.current && snapshot.generations.length === 0) {
+    validateUnchangedQueueFile(root, rel, snapshot);
+    return;
+  }
+  const cleanupOrRetry = (): boolean => {
+    try {
+      const cleanupErrors = cleanupQueueGenerations(snapshot, root);
+      if (cleanupErrors.length > 0) throw new Error(cleanupErrors.join('; '));
+    } catch (error) {
+      if (error instanceof QueueGenerationChangedError) return true;
+      throw error;
+    }
+    return false;
+  };
+  const maxPasses = 8;
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    release.assertHealthy();
+    const expected = currentQueueFile(snapshot);
+    const current = captureQueueFile(root, rel);
+    const currentBytes = current.before ?? Buffer.alloc(0);
+    if (expected.identity) {
+      if (current.identity ? !sameIdentity(current.identity, expected.identity) : snapshot.generations.length === 0) {
+        throw new Error('identity changed after lock ownership loss');
+      }
+    }
+    if (!expected.identity && snapshot.before !== null && current.identity) {
+      throw new Error('identity changed after lock ownership loss');
+    }
+    // An originally absent generation may be recreated by a later appender.
+    // Its complete contents are a later suffix, not a prefix.
+    const currentBase = expected.identity ? expected.bytes : Buffer.alloc(0);
+    if (current.identity && !currentBytes.subarray(0, currentBase.length).equals(currentBase)) {
+      throw new Error('content changed after lock ownership loss');
+    }
+
+    const suffixes: Array<{ order: number; bytes: Buffer }> = [];
+    for (const generation of snapshot.generations) {
+      // A failed pre-rename attempt leaves the pathname and quarantine on the
+      // same inode and chronological position. Read that suffix only once.
+      if (
+        current.identity && generation.order === expected.order
+        && sameIdentity(current.identity, generation.identity)
+      ) continue;
+      let suffix: Buffer;
+      if (generation.cleaned) {
+        if (!generation.suffix) throw new Error('cleaned queue generation has no validated suffix');
+        suffix = generation.suffix;
+      } else {
+        const preserved = captureQueueFile(root, generation.quarantine);
+        const preservedBytes = preserved.before ?? Buffer.alloc(0);
+        if (!preserved.identity || !sameIdentity(preserved.identity, generation.identity)) {
+          throw new Error(`preserved queue identity unavailable: ${generation.quarantine}`);
+        }
+        if (generation.displacedPrefixes) {
+          const prefix = generation.displacedPrefixes.find((candidate) =>
+            preservedBytes.subarray(0, candidate.length).equals(candidate),
+          );
+          suffix = prefix ? preservedBytes.subarray(prefix.length) : preservedBytes;
+        } else {
+          if (!preservedBytes.subarray(0, generation.bytes.length).equals(generation.bytes)) {
+            throw new Error(`preserved queue content changed: ${generation.quarantine}`);
+          }
+          suffix = preservedBytes.subarray(generation.bytes.length);
+        }
+        // Cache only the validated suffix. Until cleanup succeeds, later passes
+        // reread the inode so an old-descriptor append is never discarded.
+        generation.suffix = suffix;
+        generation.validatedBytes = preservedBytes;
+      }
+      appendOrderedSuffix(suffixes, generation.order, suffix, generation.suffixOrders);
+    }
+    if (current.identity) {
+      appendOrderedSuffix(
+        suffixes, expected.order, currentBytes.subarray(currentBase.length), expected.suffixOrders,
+      );
+    }
+    suffixes.sort((a, b) => a.order - b.order);
+    const restored = Buffer.concat([
+      snapshot.before ?? Buffer.alloc(0), ...suffixes.map((suffix) => suffix.bytes),
+    ]);
+    const desiredAbsent = snapshot.before === null && restored.length === 0;
+    if (desiredAbsent && !current.identity) {
+      if (cleanupOrRetry()) continue;
+      return;
+    }
+    if (!desiredAbsent && current.identity && currentBytes.equals(restored)) {
+      if (cleanupOrRetry()) continue;
+      return;
+    }
+    const actualCurrent: QueueCurrent = {
+      identity: current.identity, bytes: currentBase, order: expected.order,
+      suffixOrders: expected.suffixOrders,
+    };
+    if (desiredAbsent) removeQueueFile(root, rel, snapshot, release, actualCurrent);
+    else writeQueueFile(root, rel, snapshot, restored, release, actualCurrent);
+    // A successful write can still be followed by ownership loss. Loop after
+    // each mutation so a later generation is reconciled before returning.
+  }
+  const retained = snapshot.generations.filter((generation) => !generation.cleaned)
+    .map((generation) => generation.quarantine);
+  throw new Error(
+    `queue reconciliation exceeded ${maxPasses} passes; preserved generations retained: ${retained.join(', ') || 'none'}`,
   );
 }
+
+/** Restore one log pair; health failures transfer control to reacquired recovery. */
+function restoreConsumption(
+  snapshot: PendingConsumptionSnapshot, release: PendingQueueLockRelease,
+): string[] {
+  const errors: string[] = [];
+  for (const [name, rel, file] of [
+    ['pending', PENDING_LOG, snapshot.pending],
+    ['applied archive', APPLIED_LOG, snapshot.applied],
+  ] as const) {
+    try { reconcileQueueFile(snapshot.root, rel, file, release); }
+    catch (error) {
+      if (error instanceof PendingQueueLockHealthError) throw error;
+      errors.push(`${name} restore failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return errors;
+}
+
+const consumptionFailureSnapshots = new WeakMap<Error, PendingConsumptionSnapshot>();
+
+/** Add recovery context without discarding structured surviving-inode evidence. */
+function queueRecoveryFailure(failure: Error, context: string): Error {
+  const wrapped = new Error(failure.message + '; ' + context, { cause: failure });
+  for (const key of [
+    'secureMoved', 'secureReplacement', 'securePreservedPath',
+    'secureDisplacedPath', 'secureDisplacedIdentity', 'restorationError',
+  ]) {
+    const value = Reflect.get(failure, key) as unknown;
+    if (value !== undefined) Reflect.set(wrapped, key, value);
+  }
+  return wrapped;
+}
+
+/** Reacquire every root in commit order and retry if recovery itself loses a guard. */
+function restoreConsumptionAfterOwnershipLoss(
+  snapshots: PendingConsumptionSnapshot[],
+): string[] {
+  const ordered = [...new Map(snapshots.map((snapshot) => [snapshot.root, snapshot])).values()]
+    .sort((a, b) => compareRootPaths(a.root, b.root));
+  if (ordered.length === 0) return [];
+  let lastErrors: string[] = [];
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const releases: PendingQueueLockRelease[] = [];
+    const errors: string[] = [];
+    lastErrors = errors;
+    try {
+      for (const snapshot of ordered) {
+        releases.push(acquirePendingQueueLock(join(snapshot.root, PENDING_LOG)));
+      }
+    } catch (error) {
+      errors.push(`recovery lock acquisition failed: ${error instanceof Error ? error.message : String(error)}`);
+      for (const release of releases.reverse()) {
+        try { release(); } catch { /* retain the acquisition failure */ }
+      }
+      return errors;
+    }
+
+    let retry = false;
+    for (const [index, snapshot] of ordered.entries()) {
+      try {
+        for (const held of releases) held.assertHealthy();
+        const restoreErrors = restoreConsumption(snapshot, releases[index]);
+        errors.push(...restoreErrors.map((message) => `${snapshot.root}: ${message}`));
+      } catch (error) {
+        if (error instanceof PendingQueueLockHealthError) {
+          retry = true;
+          break;
+        }
+        errors.push(`${snapshot.root} recovery failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    for (const release of releases.reverse()) {
+      try { release(); } catch (error) {
+        if (error instanceof PendingQueueLockHealthError) retry = true;
+        else errors.push(`recovery lock release failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (!retry) return errors;
+    if (attempt === 2) errors.push('queue recovery repeatedly lost lock ownership');
+  }
+  return lastErrors;
+}
+function retainedPendingBytes(before: Buffer | null, consumed: PendingIntent[]): Buffer {
+  if (!before) return Buffer.alloc(0);
+  const counts = new Map<string, number>();
+  for (const intent of consumed) counts.set(intentKey(intent), (counts.get(intentKey(intent)) ?? 0) + 1);
+  const retained: Buffer[] = [];
+  for (const record of queueRecords(before)) {
+    let consume = false;
+    if (record.intent) {
+      const key = intentKey(record.intent);
+      const count = counts.get(key) ?? 0;
+      if (count > 0) { consume = true; counts.set(key, count - 1); }
+    }
+    if (!consume) retained.push(record.raw);
+  }
+  return Buffer.concat(retained);
+}
+
+function queueOwnershipLost(release: PendingQueueLockRelease): boolean {
+  try { release.assertHealthy(); return false; } catch { return true; }
+}
+
+/** Archive before atomically removing pending records under the queue lock. */
+function consumeIntentsLocked(
+  root: string, consumed: PendingIntent[], release: PendingQueueLockRelease,
+): PendingConsumptionSnapshot {
+  release.assertHealthy();
+  const snapshot: PendingConsumptionSnapshot = {
+    root,
+    pending: captureQueueFile(root, PENDING_LOG),
+    applied: captureQueueFile(root, APPLIED_LOG),
+  };
+  try {
+    release.assertHealthy();
+    const archive = Buffer.from(consumed.map((i) => JSON.stringify({ ...i, applied_at: Date.now() })).join('\n') + '\n');
+    const beforeArchive = snapshot.applied.before ?? Buffer.alloc(0);
+    const separator = beforeArchive.length > 0 && beforeArchive[beforeArchive.length - 1] !== 0x0a
+      ? Buffer.from('\n')
+      : Buffer.alloc(0);
+    writeQueueFile(root, APPLIED_LOG, snapshot.applied,
+      Buffer.concat([beforeArchive, separator, archive]), release);
+    release.assertHealthy();
+    writeQueueFile(root, PENDING_LOG, snapshot.pending,
+      retainedPendingBytes(snapshot.pending.before, consumed), release);
+    release.assertHealthy();
+  } catch (error) {
+    const failure = error instanceof Error ? error : new Error(String(error));
+    consumptionFailureSnapshots.set(failure, snapshot);
+    if (!queueOwnershipLost(release)) {
+      let recoveryFailure: Error | null = null;
+      try {
+        const restoreErrors = restoreConsumption(snapshot, release);
+        if (restoreErrors.length > 0) {
+          if (!queueOwnershipLost(release)) {
+            recoveryFailure = queueRecoveryFailure(failure, restoreErrors.join('; '));
+          }
+        } else {
+          consumptionFailureSnapshots.delete(failure);
+        }
+      } catch (restoreError) {
+        if (!queueOwnershipLost(release)) {
+          recoveryFailure = queueRecoveryFailure(
+            failure, restoreError instanceof Error ? restoreError.message : String(restoreError),
+          );
+        }
+      }
+      if (recoveryFailure) {
+        // The immediate rollback did not complete. Transfer the same failed
+        // snapshot to the wrapped error so the caller can reacquire and retry.
+        consumptionFailureSnapshots.set(recoveryFailure, snapshot);
+        consumptionFailureSnapshots.delete(failure);
+        throw recoveryFailure;
+      }
+    }
+    // A healthy completed rollback deletes this entry. Any remaining entry
+    // transfers the full failed-root snapshot to reacquired recovery.
+    throw failure;
+  }
+  return snapshot;
+}
+
 
 /**
  * Deterministically apply the recorded intents for `file` (or every file when
@@ -269,59 +800,76 @@ export function applyPendingIntents(
   opts?: { deferConsumption?: boolean; refuseUnverifiedReplace?: boolean },
 ): PendingApplyResult {
   const root = resolve(projectRoot);
-  const wanted = file ? resolve(root, file) : null;
+  const canonicalPath = (value: string): string => value.replace(/\\/g, '/');
+  const wanted = file ? resolve(root, canonicalPath(file)) : null;
   const result: PendingApplyResult = {
     applied: [],
     skipped: [],
     refusedUnverified: [],
-    revert: { modified: [], created: [] },
+    revert: { modified: [], created: [], createdIdentities: [] },
   };
   const consumedByRoot = new Map<string, PendingIntent[]>();
+  const absoluteIntentPath = (logRoot: string, intent: PendingIntent): string => {
+    const recordedPath = canonicalPath(intent.file_path);
+    return isAbsolute(recordedPath) ? resolve(recordedPath) : resolve(logRoot, recordedPath);
+  };
 
   // Merged oldest-first across levels, so a lower log cannot reorder history.
-  const seen = new Set<string>();
   const rooted: RootedIntent[] = [];
+  const snapshotOccurrences = new Map<string, RootedIntent[]>();
   for (const logRoot of pendingLogRoots(root)) {
-    for (const intent of parseIntentsFile(join(logRoot, PENDING_LOG))) {
+    for (const intent of parseIntentsFile(logRoot, PENDING_LOG)) {
       const key = intentKey(intent);
-      if (seen.has(key)) continue;
-      seen.add(key);
+      const occurrences = snapshotOccurrences.get(key);
+      if (occurrences) {
+        occurrences.push({ root: logRoot, intent });
+        continue;
+      }
+      snapshotOccurrences.set(key, [{ root: logRoot, intent }]);
       rooted.push({ root: logRoot, intent });
     }
   }
   rooted.sort((a, b) => a.intent.ts - b.intent.ts);
 
-  // Unverified-replacement refusal (2026-12-09 incident, voxel-pagoda-ds4.1-10):
-  // a replay replaced the operator's WORKING index.html with a failed run's
-  // boot shim under "no required fast gates detected — applied without
-  // verification". Replacing an EXISTING artifact is the STRONGER trust case:
-  // when no required fast gate can verify the result, the whole replay is
-  // refused ATOMICALLY — nothing written, nothing consumed, originals kept.
-  // New-file creation stays replayable (scaffolding has no original to destroy).
+  // Existing targets need either a REAL required fast gate or complete
+  // bounded JavaScript/HTML fallback coverage. A mixed queue with even one
+  // unverifiable replacement is refused before ANY file is written.
   if (opts?.refuseUnverifiedReplace) {
-    const absOf = (ri: RootedIntent): string =>
-      isAbsolute(ri.intent.file_path) ? ri.intent.file_path : resolve(ri.root, ri.intent.file_path);
+    const absOf = (ri: RootedIntent): string => absoluteIntentPath(ri.root, ri.intent);
     const replays = rooted.filter((ri) => ri.intent.edit && (!wanted || resolve(absOf(ri)) === wanted));
-    const existingTarget = replays.find((ri) => existsSync(absOf(ri)));
-    if (existingTarget) {
-      let dir = dirname(absOf(existingTarget));
-      let gated = false;
-      for (let hops = 0; hops < 16 && !gated; hops++) {
+    const existing = replays.filter((ri) => existsSync(absOf(ri)));
+    const gateByDirectory = new Map<string, boolean>();
+    const hasFastGate = (abs: string): boolean => {
+      const start = dirname(abs);
+      const cached = gateByDirectory.get(start);
+      if (cached !== undefined) return cached;
+      let dir = start;
+      for (let hops = 0; hops < 16; hops++) {
         try {
-          gated = detectRungs(dir).some((r) => r.required && tierOf(r) === 'fast');
+          if (detectRungs(dir).some((r) => r.required && tierOf(r) === 'fast')) {
+            gateByDirectory.set(start, true);
+            return true;
+          }
         } catch {
-          /* detection failure = no gates known */
+          /* detection failure at this level = keep walking */
         }
         if (dir === root) break;
-        dir = dirname(dir);
+        const parent = dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
       }
-      if (!gated) {
+      gateByDirectory.set(start, false);
+      return false;
+    };
+    const ungated = existing.filter((ri) => !hasFastGate(absOf(ri)));
+    if (ungated.length > 0) {
+      const coverage = pendingWebFallbackCoverage(ungated.map(absOf));
+      if (!coverage.complete) {
         for (const ri of replays) {
           result.refusedUnverified.push({
             file: relative(root, absOf(ri)),
             ts: ri.intent.ts,
-            reason:
-              'unverified replacement refused — target exists and no required fast gate detected; original kept (register a gate, or re-run with --allow-unverified-replace)',
+            reason: `unverified replacement refused — ${coverage.reason}; original kept (register a required fast gate, or re-run with --allow-unverified-replace)`,
           });
         }
         return result;
@@ -329,10 +877,12 @@ export function applyPendingIntents(
     }
   }
 
-  const markConsumed = (logRoot: string, intent: PendingIntent): void => {
-    const bucket = consumedByRoot.get(logRoot) ?? [];
-    bucket.push(intent);
-    consumedByRoot.set(logRoot, bucket);
+  const markConsumed = (intent: PendingIntent): void => {
+    for (const occurrence of snapshotOccurrences.get(intentKey(intent)) ?? []) {
+      const bucket = consumedByRoot.get(occurrence.root) ?? [];
+      bucket.push(occurrence.intent);
+      consumedByRoot.set(occurrence.root, bucket);
+    }
   };
 
   /**
@@ -343,110 +893,131 @@ export function applyPendingIntents(
    * writeFileSync with only a lexical containment bound. Replay is the
    * STRONGER trust case, not a weaker one — nothing looked at these bytes.
    */
-  const replayWriteRefusal = (abs: string, rel: string): string | null => {
+  const replayWriteRefusal = (rel: string): string | null => {
     const reason = protectedWritePathReason(rel);
-    if (reason) return `protected path — ${reason}`;
-    try {
-      if (existsSync(abs) && lstatSync(abs).isSymbolicLink()) return 'target is a symlink';
-      const realRoot = realpathSync(root);
-      const realParent = realpathSync(dirname(abs));
-      if (realParent !== realRoot && !realParent.startsWith(realRoot + '/')) {
-        return 'path resolves outside the project root via a symlink';
-      }
-    } catch {
-      // Parent not on disk yet — the plain write below will create it (or fail
-      // loudly, caught per-intent).
-    }
-    return null;
+    return reason ? `protected path — ${reason}` : null;
   };
 
-  for (const { root: logRoot, intent } of rooted) {
-    const abs = isAbsolute(intent.file_path) ? intent.file_path : resolve(logRoot, intent.file_path);
-    if (wanted && resolve(abs) !== wanted) continue;
-    const rel = relative(root, abs);
-    if (rel.startsWith('..')) {
-      result.skipped.push({ file: intent.file_path, ts: intent.ts, reason: 'outside project root' });
-      continue;
+  const targets = new Map<string, SecureTarget>();
+  const identityTargets = new Map<string, SecureTarget>();
+  const targetFor = (abs: string, rel: string, create: boolean): SecureTarget | null => {
+    const existing = targets.get(abs);
+    if (existing) return existing;
+    const target = openSecureTarget(root, rel, create);
+    if (!target) return null;
+    const identityKey = `${target.identity.dev}:${target.identity.ino}`;
+    const priorIdentity = identityTargets.get(identityKey);
+    if (priorIdentity) {
+      targets.set(abs, priorIdentity);
+      closeSecureTarget(target);
+      return priorIdentity;
     }
-    const refusal = replayWriteRefusal(abs, rel.split('\\').join('/'));
-    if (refusal) {
-      result.skipped.push({ file: rel, ts: intent.ts, reason: refusal });
-      continue; // NOT consumed — a protected write stays visible for an operator to resolve
+    identityTargets.set(identityKey, target);
+    targets.set(abs, target);
+    if (target.created) {
+      result.revert.created.push(abs);
+      result.revert.createdIdentities.push({ abs, rel, root, identity: target.identity, producedBytes: null });
+    } else {
+      result.revert.modified.push({ abs, rel, root, bytes: Buffer.from(target.bytes), identity: target.identity, producedBytes: null });
     }
-    const edit = intent.edit;
-    if (!edit || (typeof edit.content !== 'string' && typeof edit.old_string !== 'string')) {
-      result.skipped.push({ file: rel, ts: intent.ts, reason: 'no replayable content recorded (pre-D1 intent)' });
-      continue;
+    return target;
+  };
+  const unsafeTargetReason = (error: unknown): string => {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ELOOP') return 'target is a symlink or symlinked ancestor; outside project root and internal aliases are refused';
+    if (code === 'ENOTDIR') return 'target ancestor is not a directory or is a symlinked directory; outside project root and internal aliases are refused';
+    return `unsafe target: ${error instanceof Error ? error.message : String(error)}`;
+  };
+  const closeTargets = (): void => {
+    for (const target of new Set(targets.values())) {
+      try { closeSecureTarget(target); } catch { /* already closed */ }
     }
-    if (typeof edit.content === 'string') {
-      if (existsSync(abs) && readFileSync(abs, 'utf-8') === edit.content) {
-        result.skipped.push({ file: rel, ts: intent.ts, reason: 'already applied (content identical)' });
-        markConsumed(logRoot, intent);
+  };
+
+  try {
+    for (const { root: logRoot, intent } of rooted) {
+      const abs = absoluteIntentPath(logRoot, intent);
+      if (wanted && resolve(abs) !== wanted) continue;
+      const rel = canonicalPath(relative(root, abs));
+      if (rel.startsWith('..') || isAbsolute(rel)) {
+        result.skipped.push({ file: intent.file_path, ts: intent.ts, reason: 'outside project root' });
         continue;
       }
-      // Capture the pre-write state BEFORE touching disk so a failed
-      // post-apply verification can restore the exact original bytes
-      // (revertAppliedFiles) — the 2026-12-09 incident had no undo path.
-      if (existsSync(abs)) {
-        result.revert.modified.push({ abs, rel, bytes: readFileSync(abs) });
-      } else {
-        result.revert.created.push(abs);
+      const refusal = replayWriteRefusal(rel);
+      if (refusal) {
+        result.skipped.push({ file: rel, ts: intent.ts, reason: refusal });
+        continue;
       }
-      try {
-        mkdirSync(dirname(abs), { recursive: true });
-        writeFileSync(abs, edit.content, 'utf-8');
-      } catch (err) {
+      const edit = intent.edit;
+      if (!edit || (typeof edit.content !== 'string' && typeof edit.old_string !== 'string')) {
+        result.skipped.push({ file: rel, ts: intent.ts, reason: 'no replayable content recorded (pre-D1 intent)' });
+        continue;
+      }
+      if (typeof edit.content === 'string') {
+        let target: SecureTarget | null;
+        try { target = targetFor(abs, rel, true); } catch (error) {
+          result.skipped.push({ file: rel, ts: intent.ts, reason: unsafeTargetReason(error) });
+          continue;
+        }
+        if (!target) throw new Error(`could not create replay target: ${rel}`);
+        if (!target.created && target.bytes.toString('utf-8') === edit.content) {
+          result.skipped.push({ file: rel, ts: intent.ts, reason: 'already applied (content identical)' });
+          markConsumed(intent);
+          continue;
+        }
+        writeSecureTarget(target, edit.content);
+        result.applied.push({ file: rel, ts: intent.ts, kind: 'write' });
+        markConsumed(intent);
+        continue;
+      }
+      let target: SecureTarget | null;
+      try { target = targetFor(abs, rel, false); } catch (error) {
+        result.skipped.push({ file: rel, ts: intent.ts, reason: unsafeTargetReason(error) });
+        continue;
+      }
+      if (!target) {
+        result.skipped.push({ file: rel, ts: intent.ts, reason: 'file does not exist' });
+        continue;
+      }
+      const current = target.bytes.toString('utf-8');
+      const oldStr = String(edit.old_string);
+      const newStr = String(edit.new_string ?? '');
+      if (newStr && newStr.includes(oldStr) && current.includes(newStr)) {
+        result.skipped.push({ file: rel, ts: intent.ts, reason: 'already applied (new content present)' });
+        markConsumed(intent);
+        continue;
+      }
+      const count = current.split(oldStr).length - 1;
+      if (count !== 1) {
         result.skipped.push({
           file: rel,
           ts: intent.ts,
-          reason: `write failed: ${err instanceof Error ? err.message : String(err)}`,
+          reason: count === 0 ? 'anchor not found (tree moved since intent was recorded)' : `anchor matches ${count} times (need exactly 1)`,
         });
-        continue; // not consumed — stays visible
+        continue;
       }
-      result.applied.push({ file: rel, ts: intent.ts, kind: 'write' });
-      markConsumed(logRoot, intent);
-      continue;
+      writeSecureTarget(target, current.replace(oldStr, newStr));
+      result.applied.push({ file: rel, ts: intent.ts, kind: 'replace' });
+      markConsumed(intent);
     }
-    if (!existsSync(abs)) {
-      result.skipped.push({ file: rel, ts: intent.ts, reason: 'file does not exist' });
-      continue;
+    // Capture the final replay-produced bytes before closing targets so a
+    // concurrent same-inode edit during verification is never overwritten
+    // by rollback and a concurrent write to a created file is never deleted.
+    const producedByAbs = new Map<string, Buffer>();
+    for (const [abs, target] of targets) producedByAbs.set(abs, target.bytes);
+    for (const m of result.revert.modified) {
+      const produced = producedByAbs.get(m.abs);
+      if (produced !== undefined) m.producedBytes = produced;
     }
-    const current = readFileSync(abs, 'utf-8');
-    const oldStr = String(edit.old_string);
-    const newStr = String(edit.new_string ?? '');
-    // Idempotency guard for insertion-style edits (old_string survives inside
-    // new_string): after application the anchor STILL matches, so a naive
-    // re-run would insert the hunk again. If the new content is already on
-    // disk, the intent has been applied — consume it. Edits whose application
-    // removes the anchor never reach this branch falsely (their old is not
-    // contained in new).
-    if (newStr && newStr.includes(oldStr) && current.includes(newStr)) {
-      result.skipped.push({ file: rel, ts: intent.ts, reason: 'already applied (new content present)' });
-      markConsumed(logRoot, intent);
-      continue;
+    for (const c of result.revert.createdIdentities) {
+      const produced = producedByAbs.get(c.abs);
+      if (produced !== undefined) c.producedBytes = produced;
     }
-    const count = current.split(oldStr).length - 1;
-    if (count !== 1) {
-      result.skipped.push({
-        file: rel,
-        ts: intent.ts,
-        reason: count === 0 ? 'anchor not found (tree moved since intent was recorded)' : `anchor matches ${count} times (need exactly 1)`,
-      });
-      continue;
-    }
-    try {
-      result.revert.modified.push({ abs, rel, bytes: readFileSync(abs) });
-      writeFileSync(abs, current.replace(oldStr, newStr), 'utf-8');
-    } catch (err) {
-      result.skipped.push({
-        file: rel,
-        ts: intent.ts,
-        reason: `write failed: ${err instanceof Error ? err.message : String(err)}`,
-      });
-      continue; // not consumed — stays visible
-    }
-    result.applied.push({ file: rel, ts: intent.ts, kind: 'replace' });
-    markConsumed(logRoot, intent);
+  } catch (error) {
+    const rolledBack = revertAppliedFiles(result.revert);
+    throw new Error(`pending apply failed; rolled back ${rolledBack.restored} modified and ${rolledBack.removed} created file(s): ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    closeTargets();
   }
 
   if (opts?.deferConsumption) {
@@ -456,19 +1027,129 @@ export function applyPendingIntents(
     // stay pending and the replay stays re-runnable.
     result.deferredCommit = [...consumedByRoot].map(([logRoot, intents]) => ({ logRoot, intents }));
   } else {
-    for (const [logRoot, consumed] of consumedByRoot) consumeIntents(logRoot, consumed);
+    try {
+      commitPendingIntents([...consumedByRoot].map(([logRoot, intents]) => ({ logRoot, intents })));
+    } catch (error) {
+      if (isPendingQueueCommittedError(error)) throw error;
+      const rolledBack = revertAppliedFiles(result.revert);
+      const failure = error instanceof Error ? error : new Error(String(error));
+      const wrapped = new Error(
+        `pending queue commit failed; rolled back ${rolledBack.restored} modified and ${rolledBack.removed} created file(s): ${failure.message}`,
+        { cause: error },
+      );
+      for (const key of [
+        'secureMoved', 'secureReplacement', 'securePreservedPath',
+        'secureDisplacedPath', 'secureDisplacedIdentity', 'restorationError',
+        'quarantinePath', 'queueGenerationChanged',
+      ] as const) {
+        const value = Reflect.get(error as object, key) as unknown;
+        if (value !== undefined) Reflect.set(wrapped, key, value);
+      }
+      throw wrapped;
+    }
   }
   return result;
 }
 
 /**
- * Commit the deferred consumption of a replay whose post-apply verification
- * PASSED — the intents leave the pending logs and join the applied archive.
+ * Commit every root as one reversible queue transaction. Locks are acquired in
+ * path order and retained until all roots commit or every earlier root is
+ * restored, so a later failure cannot consume only a prefix of the replay.
  */
+export function isPendingQueueCommittedError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null
+    && Reflect.get(error, 'pendingQueueCommitted') === true;
+}
+
 export function commitPendingIntents(
   deferred: NonNullable<PendingApplyResult['deferredCommit']>,
 ): void {
-  for (const { logRoot, intents } of deferred) consumeIntents(logRoot, intents);
+  const merged = new Map<string, PendingIntent[]>();
+  for (const { logRoot, intents } of deferred) {
+    if (intents.length === 0) continue;
+    merged.set(logRoot, [...(merged.get(logRoot) ?? []), ...intents]);
+  }
+  const roots = [...merged.keys()].sort(compareRootPaths);
+  const releases: PendingQueueLockRelease[] = [];
+  try {
+    for (const logRoot of roots) releases.push(acquirePendingQueueLock(join(logRoot, PENDING_LOG)));
+  } catch (error) {
+    for (const release of releases.reverse()) {
+      try { release(); } catch { /* preserve the acquisition failure */ }
+    }
+    throw error;
+  }
+
+  const committed: PendingConsumptionSnapshot[] = [];
+  let operationFailure: Error | null = null;
+  let ownershipLost = false;
+  try {
+    for (const [index, logRoot] of roots.entries()) {
+      // A different root's dead holder invalidates the transaction before this
+      // root writes anything, not only when that earlier root is released.
+      for (const held of releases) held.assertHealthy();
+      const intents = merged.get(logRoot);
+      const release = releases[index];
+      if (intents && release) committed.push(consumeIntentsLocked(logRoot, intents, release));
+    }
+  } catch (error) {
+    operationFailure = error instanceof Error ? error : new Error(String(error));
+    const failedSnapshot = consumptionFailureSnapshots.get(operationFailure);
+    if (failedSnapshot) committed.push(failedSnapshot);
+    for (const held of releases) {
+      try { held.assertHealthy(); } catch { ownershipLost = true; break; }
+    }
+    if (!ownershipLost) {
+      const restoreErrors: string[] = [];
+      for (const snapshot of committed.reverse()) {
+        const release = releases[roots.indexOf(snapshot.root)];
+        try {
+          if (release) restoreErrors.push(...restoreConsumption(snapshot, release));
+        } catch {
+          ownershipLost = true;
+          break;
+        }
+      }
+      if (restoreErrors.length > 0) {
+        operationFailure = queueRecoveryFailure(operationFailure, restoreErrors.join('; '));
+      }
+    }
+  }
+
+  let releaseFailure: Error | null = null;
+  for (const release of releases.reverse()) {
+    try { release(); } catch (error) {
+      releaseFailure ??= error instanceof Error ? error : new Error(String(error));
+    }
+  }
+  if (operationFailure) {
+    if (ownershipLost) {
+      const recoveryErrors = restoreConsumptionAfterOwnershipLoss(committed);
+      if (recoveryErrors.length > 0) {
+        operationFailure = queueRecoveryFailure(operationFailure, recoveryErrors.join('; '));
+      }
+    }
+    if (releaseFailure) {
+      operationFailure = queueRecoveryFailure(operationFailure, `lock release: ${releaseFailure.message}`);
+    }
+    throw operationFailure;
+  }
+  if (releaseFailure) {
+    // All old guards are closed. Reconcile every root under new guards so any
+    // intents appended after ownership loss survive the rollback byte-exactly.
+    const recoveryErrors = restoreConsumptionAfterOwnershipLoss(committed);
+    if (recoveryErrors.length > 0) {
+      throw queueRecoveryFailure(releaseFailure, recoveryErrors.join('; '));
+    }
+    throw releaseFailure;
+  }
+  try {
+    discardConsumptionPreservation(committed);
+  } catch (error) {
+    const failure = error instanceof Error ? error : new Error(String(error));
+    Reflect.set(failure, 'pendingQueueCommitted', true);
+    throw failure;
+  }
 }
 
 /**
@@ -485,21 +1166,24 @@ export function revertAppliedFiles(
   let restored = 0;
   let removed = 0;
   for (const m of revert.modified) {
+    const target = (() => { try { return openSecureTarget(m.root, m.rel); } catch { return null; } })();
+    if (!target) continue;
     try {
-      writeFileSync(m.abs, m.bytes);
+      if (!sameIdentity(target.identity, m.identity)) continue;
+      if (m.producedBytes !== null && !target.bytes.equals(m.producedBytes)) continue;
+      writeSecureTarget(target, m.bytes);
       restored += 1;
     } catch {
-      /* keep going — every restorable file matters */
-    }
+      /* an inode-substituted or unwritable target is never overwritten */
+    } finally { closeSecureTarget(target); }
   }
-  for (const created of revert.created) {
+  for (const created of revert.createdIdentities) {
     try {
-      if (existsSync(created)) {
-        unlinkSync(created);
-        removed += 1;
-      }
+      removeSecureFile(created.root, created.rel, created.identity,
+        created.producedBytes !== null ? { expectedBytes: created.producedBytes } : undefined);
+      removed += 1;
     } catch {
-      /* same */
+      /* a substituted inode is user state and must remain untouched */
     }
   }
   return { restored, removed };
@@ -520,8 +1204,34 @@ export interface PendingReplayOutcome {
   /** Existing-file intents refused because no gate could verify them
    * (unverified-replacement policy) — the replay applied nothing. */
   refusedUnverified?: Array<{ file: string; reason: string }>;
-  /** Rollback after a gate failure: files restored / replay-created files removed. */
+  /** Rollback after any verification failure. */
   rolledBack?: { restored: number; removed: number };
+  /** Per-stage coverage; unavailable and inconclusive checks are never passes. */
+  verification?: {
+    static: PendingVerificationStage;
+    fast: PendingVerificationStage;
+    execution: PendingVerificationStage;
+    visual: PendingVerificationStage;
+  };
+  /** Directory containing exact pre-apply originals, retained after a successful replay or a committed-with-cleanup-conflict failure. */
+  originalsPreserved?: string;
+}
+
+export type PendingVerificationStatus =
+  | 'passed'
+  | 'failed'
+  | 'skipped'
+  | 'unavailable'
+  | 'not-applicable'
+  | 'not-run';
+
+export interface PendingVerificationStage {
+  status: PendingVerificationStatus;
+  feedback: string;
+  files?: number;
+  rungs?: number;
+  via?: 'browser' | 'vm-dom' | 'child-process' | 'none';
+  skipped?: boolean;
 }
 
 /**
@@ -532,15 +1242,7 @@ export interface PendingReplayOutcome {
  */
 export function writePendingReplayOutcome(root: string, outcome: PendingReplayOutcome): void {
   try {
-    const dir = join(root, '.uap');
-    // NOT recursive: node's recursive mkdir never returns on pseudo-fs roots
-    // (observed 99% CPU forever on /proc with node 24.19.0 / kernel 7.3.0) —
-    // the try/catch never fires because the call never throws. A fail-soft
-    // path must fail FAST, not wedge the replay. The project root always
-    // exists in production; a missing or unwritable root is exactly the case
-    // where this observability aid gives up quietly.
-    if (!existsSync(dir)) mkdirSync(dir);
-    writeFileSync(join(dir, LAST_REPLAY_FILE), JSON.stringify(outcome, null, 2) + '\n', 'utf-8');
+    atomicWriteSecure(root, `.uap/${LAST_REPLAY_FILE}`, JSON.stringify(outcome, null, 2) + '\n');
   } catch {
     /* the state file is an observability aid — never fail a replay over it */
   }
@@ -549,9 +1251,8 @@ export function writePendingReplayOutcome(root: string, outcome: PendingReplayOu
 /** Read the last replay outcome, or null when no replay has been recorded. */
 export function readPendingReplayOutcome(root: string): PendingReplayOutcome | null {
   try {
-    const file = join(root, '.uap', LAST_REPLAY_FILE);
-    if (!existsSync(file)) return null;
-    return JSON.parse(readFileSync(file, 'utf-8')) as PendingReplayOutcome;
+    const raw = readSecureFile(root, `.uap/${LAST_REPLAY_FILE}`);
+    return raw ? JSON.parse(raw.toString('utf-8')) as PendingReplayOutcome : null;
   } catch {
     return null;
   }
@@ -579,9 +1280,26 @@ export function formatPendingStatus(projectRoot: string): string {
     for (const s of last.skipped.slice(0, 6)) lines.push(`    ⚠ skipped ${s.file}: ${s.reason}`);
     for (const r of last.refusedUnverified ?? []) lines.push(`    ✗ refused ${r.file}: ${r.reason}`);
     if (last.rolledBack) {
-      lines.push(`    ⟲ rolled back after gate failure: ${last.rolledBack.restored} file(s) restored, ${last.rolledBack.removed} replay-created file(s) removed`);
+      lines.push(`    ⟲ rolled back after verification failure: ${last.rolledBack.restored} file(s) restored, ${last.rolledBack.removed} replay-created file(s) removed`);
     }
-    if (last.gates) {
+    if (last.originalsPreserved) lines.push(`    originals: ${last.originalsPreserved}`);
+    if (last.verification) {
+      for (const [name, stage] of Object.entries(last.verification)) {
+        const coverage = [
+          stage.files === undefined ? '' : `${stage.files} file(s)`,
+          stage.rungs === undefined ? '' : `${stage.rungs} rung(s)`,
+          stage.via ? `via:${stage.via}` : '',
+          stage.skipped ? 'skipped:true' : '',
+        ].filter(Boolean).join(', ');
+        const feedback = stage.feedback ? ` — ${stage.feedback.slice(0, 300)}` : '';
+        lines.push(`    ${name}: ${stage.status.toUpperCase()}${coverage ? ` (${coverage})` : ''}${feedback}`);
+      }
+      // A failed gate after all stages passed (committed cleanup conflict)
+      // would otherwise be invisible: render it even when stages are green.
+      if (last.gates && !last.gates.passed) {
+        lines.push(`    gates: FAIL — ${last.gates.feedback.slice(0, 300)}`);
+      }
+    } else if (last.gates) {
       lines.push(
         last.gates.passed
           ? `    gates: PASS (${last.gates.rungs} required fast gate(s))`
@@ -590,7 +1308,7 @@ export function formatPendingStatus(projectRoot: string): string {
     } else if ((last.refusedUnverified?.length ?? 0) > 0) {
       lines.push('    gates: none detected — existing-file replacement(s) REFUSED, originals kept');
     } else {
-      lines.push('    gates: none detected (new-file intents committed without verification)');
+      lines.push('    verification: no stage coverage recorded (legacy outcome)');
     }
   } else {
     lines.push('  last replay: none recorded yet');

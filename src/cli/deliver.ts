@@ -8,7 +8,7 @@
 
 import chalk from 'chalk';
 import { spawnSync } from 'child_process';
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeSync, writeFileSync, renameSync, realpathSync, closeSync, readdirSync, statSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, renameSync, realpathSync, readdirSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { createHash } from 'crypto';
 import { dirname, join, resolve, relative } from 'path';
@@ -53,10 +53,24 @@ import {
   applyPendingIntents,
   commitPendingIntents,
   formatPendingStatus,
+  isPendingQueueCommittedError,
   revertAppliedFiles,
   writePendingReplayOutcome,
   type PendingReplayOutcome,
+  type PendingVerificationStage,
 } from '../delivery/pending-intents.js';
+import {
+  closeSecureTarget, createSecureTarget, openSecureTarget, removeSecureFile,
+  sameIdentity, writeSecureTarget, type SecureIdentity,
+} from '../delivery/descriptor-fs.js';
+import {
+  acquirePendingQueueLock, PendingQueueLockContentionError, PendingQueueLockHealthError,
+} from '../delivery/pending-queue-lock.js';
+import { verifyPendingWeb } from '../delivery/pending-web-verification.js';
+import { verifyPendingRoots } from '../delivery/pending-root-verification.js';
+import { verifyPendingVisuals } from '../delivery/pending-visual-verification.js';
+import type { ExecutionResult } from '../delivery/execution-gate.js';
+import type { VisualGateOptions } from '../delivery/visual-gate.js';
 import { prescribedReplayPreflight } from '../delivery/prescribed-replay.js';
 import { runAcceptanceGate } from '../delivery/acceptance-judge.js';
 import { buildMissionAcceptanceGate, resolveAcceptanceVerdict } from '../delivery/mission-acceptance.js';
@@ -565,6 +579,9 @@ export interface DeliverOptions {
    *  no required fast gate can verify the result). The pre-apply originals are
    *  preserved under .uap/pending-replay-originals/ either way. */
   allowUnverifiedReplace?: boolean;
+  /** Test-only seams; CLI callers use the production runner/browser defaults. */
+  pendingLadderRunner?: LadderRunFn;
+  pendingVisualBrowserFactory?: VisualGateOptions['browserFactory'];
   dryRun?: boolean;
   /** `--force`: run even when the trivial-mission guard would refuse (escalate posture). */
   force?: boolean;
@@ -1366,80 +1383,125 @@ export function lastOverlapBlocker(): { pid: number; root: string } | null {
  */
 export function acquireDeliverLock(projectRoot: string): (() => void) | null {
   if (process.env.UAP_DELIVER_NO_LOCK === '1') return () => {};
-  const dir = join(projectRoot, '.uap');
-  const lockPath = join(dir, 'deliver.lock');
+  const lockRel = '.uap/deliver.lock';
   const pidAlive = (pid: number): boolean => {
     try { process.kill(pid, 0); return true; } catch { return false; }
   };
+  let lockIdentity: SecureIdentity | null = null;
+  let published = false;
+  let releaseOwnership: ReturnType<typeof acquirePendingQueueLock> | null = null;
   try {
-    mkdirSync(dir, { recursive: true });
-    // Reclaim a stale lock (holder no longer alive).
-    if (existsSync(lockPath)) {
-      const held = Number((readFileSync(lockPath, 'utf8').split('|')[0] || '').trim());
-      // Defer only to a live holder that is NOT wedged and NOT abandoned.
-      // Abandonment is checked because `pidAlive` cannot distinguish the real
-      // holder from an unrelated process that inherited a recycled PID.
-      if (
-        held &&
-        held !== process.pid &&
-        pidAlive(held) &&
-        !isDeliverHolderWedged(projectRoot) &&
-        !isDeliverLockAbandoned(projectRoot)
-      ) {
-        return null;
-      }
-      try { rmSync(lockPath); } catch { /* racing reclaim */ }
-    }
-    // Atomic create-exclusive; if we lose the race, another deliver won it.
-    let fd: number;
+    // The guard inode is persistent: every stale check, unlink, create, and
+    // ownership publication is serialized across cooperating processes.
     try {
-      fd = openSync(lockPath, 'wx');
-    } catch {
-      return null;
+      releaseOwnership = acquirePendingQueueLock(join(projectRoot, lockRel));
+    } catch (error) {
+      // A busy guard is ordinary contention: no lock was acquired. Launch,
+      // protocol, and filesystem failures must remain loud, fail-closed errors.
+      if (error instanceof PendingQueueLockContentionError) return null;
+      throw error;
     }
+    releaseOwnership.assertHealthy();
+    // Exclusive creation is the uncontended fast path. Only an existing inode
+    // needs the stale-holder inspection and one recreation retry.
+    let created: ReturnType<typeof createSecureTarget> | null = null;
+    try {
+      created = createSecureTarget(projectRoot, lockRel);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      const heldTarget = openSecureTarget(projectRoot, lockRel);
+      if (heldTarget) {
+        const held = Number((heldTarget.bytes.toString('utf8').split('|')[0] || '').trim());
+        const identity = heldTarget.identity;
+        closeSecureTarget(heldTarget);
+        if (
+          held &&
+          held !== process.pid &&
+          pidAlive(held) &&
+          !isDeliverHolderWedged(projectRoot) &&
+          !isDeliverLockAbandoned(projectRoot)
+        ) {
+          return null;
+        }
+        releaseOwnership.assertHealthy();
+        removeSecureFile(projectRoot, lockRel, identity);
+      }
+      releaseOwnership.assertHealthy();
+      try {
+        created = createSecureTarget(projectRoot, lockRel);
+      } catch (retryError) {
+        if ((retryError as NodeJS.ErrnoException).code === 'EEXIST') return null;
+        throw retryError;
+      }
+    }
+    if (!created?.created) throw new Error('deliver lock creation did not establish ownership');
+    lockIdentity = created.identity;
     const startedIso = new Date().toISOString();
-    writeSync(fd, `${process.pid}|${startedIso}`);
-    closeSync(fd);
-    // Publish to the cross-project registry BEFORE checking it, so a run that
-    // starts while we are scanning still sees us and one of the two yields.
-    let published = false;
+    releaseOwnership.assertHealthy();
+    try { writeSecureTarget(created, `${process.pid}|${startedIso}`); }
+    finally { closeSecureTarget(created); }
+    releaseOwnership.assertHealthy();
     try {
       publishActiveRun(projectRoot, startedIso);
       published = true;
     } catch { /* registry unavailable — fall back to the per-project lock alone */ }
-    // Compare against the stamp we PUBLISHED, not a fresh Date.now(). The other
-    // run can only see the published one, and a tiebreak both sides must agree
-    // on has to be computed from values both sides can read — otherwise a
-    // millisecond crossing between publish and scan makes both runs yield.
     const overlapping = published
       ? findOverlappingDeliverRun(projectRoot, process.pid, Date.parse(startedIso))
       : null;
     if (overlapping) {
-      // Someone older owns this subtree. Give back everything we just took.
       try { rmSync(activeRunEntry(projectRoot)); } catch { /* best-effort */ }
-      try { rmSync(lockPath); } catch { /* best-effort */ }
+      try { removeSecureFile(projectRoot, lockRel, lockIdentity); } catch { /* best-effort */ }
       lastOverlapBlock = overlapping;
       return null;
     }
     lastOverlapBlock = null;
-    // Stamp a fresh heartbeat immediately so this brand-new holder is never
-    // classified as wedged in the window before its first iteration (and so a
-    // reclaim overwrites the previous holder's stale heartbeat).
     updateDeliverHeartbeat(projectRoot);
-  } catch {
-    // Lock machinery unavailable — fail OPEN (don't block a legitimate run).
-    return () => {};
+    releaseOwnership.assertHealthy();
+    // Release inside the try so an ownership-loss error removes the published
+    // lock through the normal identity-bound cleanup instead of escaping finally.
+    releaseOwnership();
+    releaseOwnership = null;
+  } catch (error) {
+    if (lockIdentity) {
+      try { removeSecureFile(projectRoot, lockRel, lockIdentity); } catch { /* best-effort */ }
+    }
+    if (published) {
+      try { rmSync(activeRunEntry(projectRoot)); } catch { /* best-effort */ }
+    }
+    // Identity, helper, and flock failures are never an unlocked success.
+    throw error;
+  } finally {
+    releaseOwnership?.();
   }
   let released = false;
   const release = () => {
     if (released) return;
-    released = true;
     try {
-      if (existsSync(lockPath)) {
-        const held = Number((readFileSync(lockPath, 'utf8').split('|')[0] || '').trim());
-        if (held === process.pid) rmSync(lockPath);
+      const releaseGuard = acquirePendingQueueLock(join(projectRoot, lockRel));
+      try {
+        releaseGuard.assertHealthy();
+        const target = openSecureTarget(projectRoot, lockRel);
+        if (target) {
+          const held = Number((target.bytes.toString('utf8').split('|')[0] || '').trim());
+          const identity = target.identity;
+          closeSecureTarget(target);
+          if (held === process.pid && lockIdentity && sameIdentity(identity, lockIdentity)) {
+            releaseGuard.assertHealthy();
+            removeSecureFile(projectRoot, lockRel, lockIdentity);
+            releaseGuard.assertHealthy();
+          }
+        }
+      } finally {
+        releaseGuard();
       }
-    } catch { /* best-effort */ }
+    } catch (error) {
+      // Ownership loss is not a benign leftover-lock cleanup failure: report it
+      // so callers cannot mistake an unprotected run for an orderly release.
+      if (error instanceof PendingQueueLockHealthError) throw error;
+      // Keep the exit listener and allow an explicit retry after contention or
+      // another best-effort cleanup failure. The live lock must not be stranded.
+      return;
+    }
     try {
       const entry = activeRunEntry(projectRoot);
       if (existsSync(entry)) {
@@ -1447,6 +1509,8 @@ export function acquireDeliverLock(projectRoot: string): (() => void) | null {
         if (held === process.pid) rmSync(entry);
       }
     } catch { /* best-effort */ }
+    released = true;
+    process.removeListener('exit', release);
   };
   process.once('exit', release);
   return release;
@@ -1792,6 +1856,53 @@ export function resolvePendingGateRoot(
   return root;
 }
 
+function emptyPendingVerification(): NonNullable<PendingReplayOutcome['verification']> {
+  const stage = (status: PendingVerificationStage['status']): PendingVerificationStage => ({ status, feedback: '' });
+  return {
+    static: stage('not-run'),
+    fast: stage('not-run'),
+    execution: stage('not-run'),
+    visual: stage('not-run'),
+  };
+}
+
+function readPendingExecutionResult(path: string | null): ExecutionResult | null {
+  if (!path) return null;
+  if (!existsSync(path)) throw new Error(`execution result was not written: ${path}`);
+  let value: unknown;
+  try {
+    value = JSON.parse(readFileSync(path, 'utf-8'));
+  } catch (error) {
+    throw new Error(`malformed execution result JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('malformed execution result: expected an object');
+  }
+  const candidate = value as Record<string, unknown>;
+  const via = candidate.via;
+  const validVia = via === undefined || via === 'browser' || via === 'vm-dom' ||
+    via === 'child-process' || via === 'none';
+  const validExitCode = candidate.exitCode === null ||
+    (typeof candidate.exitCode === 'number' && Number.isInteger(candidate.exitCode));
+  if (
+    typeof candidate.passed !== 'boolean' || !validExitCode ||
+    typeof candidate.outputTail !== 'string' ||
+    typeof candidate.durationMs !== 'number' || !Number.isFinite(candidate.durationMs) || candidate.durationMs < 0 ||
+    (candidate.failureReason !== undefined && typeof candidate.failureReason !== 'string') || !validVia
+  ) {
+    throw new Error(
+      'malformed execution result: passed, exitCode, outputTail, durationMs, failureReason, or via has an invalid shape'
+    );
+  }
+  return {
+    passed: candidate.passed,
+    exitCode: typeof candidate.exitCode === 'number' ? candidate.exitCode : null,
+    outputTail: candidate.outputTail,
+    durationMs: candidate.durationMs,
+    ...(typeof candidate.failureReason === 'string' ? { failureReason: candidate.failureReason } : {}),
+    ...(via ? { via } : {}),
+  };
+}
 async function runDeliver(instruction: string, options: DeliverOptions): Promise<void> {
   const projectRoot = resolve(options.projectRoot ?? process.cwd());
 
@@ -1805,29 +1916,48 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
     return;
   }
 
-  // P1 (plan D1): --pending replays gate-recorded edit intents exactly, then
-  // verifies with the required gates — the sanctioned path for a blocked
-  // direct edit, with zero model improvisation. Runs BEFORE preflight: it
-  // never creates a worktree, so the git-repo requirement does not apply.
+  // Queue snapshot -> apply -> static -> fast+execution -> visual -> commit.
+  // Every failure shares one rollback path and consumption happens exactly once.
   if (options.pending !== undefined && options.pending !== false) {
+    const releasePendingLock = acquireDeliverLock(projectRoot);
+    if (releasePendingLock === null) {
+      // Same convention as the normal launch path: name the holder's root when
+      // the refusal was a foreign overlap, not just "this project", so the
+      // operator follows the run that actually owns the files.
+      const overlap = lastOverlapBlocker();
+      const overlapRoot = overlap ? stripControl(overlap.root).trim() : '';
+      const foreign = overlap && overlapRoot.startsWith('/') && !overlapRoot.includes('\n')
+        ? { pid: overlap.pid, root: overlapRoot }
+        : null;
+      fail(
+        foreign
+          ? `Pending replay skipped: another deliver run (pid ${foreign.pid}) holds an OVERLAPPING project root: ${foreign.root} — it edits the same files. Follow THAT run: \`uap deliver --project-root ${foreign.root} --await-run\`.`
+          : 'Pending replay is already in progress for this project; no snapshot was taken and no files were changed.',
+      );
+    }
+    try {
     const pendingFile = typeof options.pending === 'string' ? options.pending : undefined;
-    // P9 incident fix (2026-12-09, voxel-pagoda-ds4.1-10): the replay used to
-    // write first, consume the intents, and only then look at the gates — a
-    // failed gate left the (possibly destructive) writes standing with nothing
-    // re-runnable, and "no required fast gates detected" applied anyway. Now:
-    // consumption is DEFERRED until verification passes, a gate failure ROLLS
-    // THE TREE BACK to the exact pre-apply bytes, and replacing an EXISTING
-    // file with no gate to verify it is refused (original kept) unless the
-    // operator overrides with --allow-unverified-replace.
-    const res = applyPendingIntents(projectRoot, pendingFile, {
-      deferConsumption: true,
-      refuseUnverifiedReplace: !options.allowUnverifiedReplace,
-    });
+    let res: ReturnType<typeof applyPendingIntents>;
+    try {
+      res = applyPendingIntents(projectRoot, pendingFile, {
+        deferConsumption: true,
+        refuseUnverifiedReplace: !options.allowUnverifiedReplace,
+      });
+    } catch (error) {
+      // Every-exit-path contract: a failed apply (write or queue rollback) must
+      // still record the outcome so `--pending-status` is not stale or missing.
+      writePendingReplayOutcome(projectRoot, {
+        at: new Date().toISOString(),
+        root: projectRoot,
+        applied: [],
+        skipped: [],
+        gates: { passed: false, rungs: 0, feedback: `pending apply failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 800) },
+      });
+      throw error;
+    }
     for (const a of res.applied) console.log(chalk.green(`  ✓ applied ${a.kind}: ${a.file}`));
     for (const s of res.skipped) console.log(chalk.yellow(`  ⚠ skipped ${s.file}: ${s.reason}`));
     for (const r of res.refusedUnverified) console.log(chalk.red(`  ✗ refused ${r.file}: ${r.reason}`));
-    // U-E: record the outcome on EVERY exit path — the unseen replay result is
-    // exactly what costs a direct-session model turns ("did my write land?").
     const recordOutcome = (
       gates: PendingReplayOutcome['gates'],
       extra?: Partial<PendingReplayOutcome>
@@ -1846,55 +1976,116 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
         refusedUnverified: res.refusedUnverified.map((r) => ({ file: r.file, reason: r.reason })),
       });
       fail(
-        `No intents applied — ${res.refusedUnverified.length} existing-file replacement(s) REFUSED: no required fast gate can verify the result, so the ORIGINAL file(s) were kept and the intents remain pending.\n` +
-          'Sanctioned paths: register a fast gate for this project (it runs automatically on the next replay), deliver through a full mission, or re-run with --allow-unverified-replace to proceed deliberately (pre-apply originals are preserved under .uap/pending-replay-originals/).\n' +
+        `No intents applied — ${res.refusedUnverified.length} replacement(s) REFUSED without complete verification coverage; originals and queue are unchanged.\n` +
+          'Register a required fast gate, use verifiable JavaScript/HTML, or re-run with --allow-unverified-replace.\n' +
           'Outcome recorded — check anytime with `uap deliver --pending-status`.'
       );
     }
-    const gateRoot = resolvePendingGateRoot(
+
+    const verification = emptyPendingVerification();
+    let fastOutcome: PendingReplayOutcome['gates'] = null;
+    const rollbackAndFail = (stage: string, feedback: string): never => {
+      const rb = revertAppliedFiles(res.revert);
+      recordOutcome({
+        passed: false,
+        rungs: fastOutcome?.rungs ?? 0,
+        feedback: `${stage}: ${feedback}`.slice(0, 800),
+      }, { verification, rolledBack: rb });
+      fail(
+        `Pending ${stage} verification FAIL — ROLLED BACK (${rb.restored} restored, ${rb.removed} created-file(s) removed); queue retained and NOTHING committed.\n` +
+          feedback + '\n(outcome recorded — check anytime with `uap deliver --pending-status`)'
+      );
+    };
+
+    const staticResult = verifyPendingWeb(projectRoot, res.applied.map((a) => a.file));
+    verification.static = staticResult.applicable
+      ? {
+          status: staticResult.passed ? 'passed' : staticResult.available ? 'failed' : 'unavailable',
+          feedback: staticResult.errors.join('\n').slice(0, 800),
+          files: staticResult.checkedFiles.length,
+        }
+      : { status: 'not-applicable', feedback: 'no changed JavaScript/HTML', files: 0 };
+    if (staticResult.applicable && !staticResult.passed) {
+      rollbackAndFail('static', staticResult.errors.join('\n'));
+    }
+
+    const appliedFiles = [...new Set(res.applied.map((a) => a.file))];
+    const gateRoots = appliedFiles.length === 0
+      ? [resolvePendingGateRoot(projectRoot, appliedFiles, pendingFile)]
+      : [...new Set(appliedFiles.map((file) => resolvePendingGateRoot(projectRoot, [file], file)))];
+
+    const rootVerification = await verifyPendingRoots({
       projectRoot,
-      res.applied.map((a) => a.file),
-      pendingFile
-    );
-    const rungs = detectRungs(gateRoot).filter((r) => r.required && tierOf(r) === 'fast');
-    if (rungs.length > 0) {
-      const scopeHint = gateRoot !== projectRoot ? ` in ${relative(projectRoot, gateRoot) || gateRoot}` : '';
-      console.log(chalk.cyan(`⚖ verifying ${res.applied.length} applied intent(s) against ${rungs.length} required fast gate(s)${scopeHint}…`));
-      const ladder = runLadder(rungs, gateRoot);
-      if (!ladder.passed) {
-        const rb = revertAppliedFiles(res.revert);
-        recordOutcome({ passed: false, rungs: rungs.length, feedback: String(ladder.feedback).slice(0, 800) }, { rolledBack: rb });
+      roots: gateRoots,
+      runner: options.pendingLadderRunner ?? runLadder,
+      readResult: readPendingExecutionResult,
+    });
+    verification.fast = rootVerification.fast;
+    verification.execution = rootVerification.execution;
+    fastOutcome = rootVerification.fastOutcome;
+    if (rootVerification.failures.length > 0) {
+      rollbackAndFail('fast/execution', rootVerification.failures.join('\n'));
+    }
+
+    const visualVerification = await verifyPendingVisuals({
+      projectRoot,
+      roots: gateRoots,
+      appliedFiles,
+      browserFactory: options.pendingVisualBrowserFactory,
+    });
+    verification.visual = visualVerification.stage;
+    if (visualVerification.failures.length > 0) {
+      rollbackAndFail('visual structural/scene', visualVerification.failures.join('\n'));
+    }
+    let originalsPreserved: string | undefined;
+    if (res.revert.modified.length > 0) {
+      const stamp = `${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}`;
+      const origRel = `.uap/pending-replay-originals/${stamp}`;
+      const created: Array<{ rel: string; identity: SecureIdentity }> = [];
+      try {
+        for (const original of res.revert.modified) {
+          const rel = `${origRel}/${original.rel}`;
+          const target = createSecureTarget(projectRoot, rel);
+          created.push({ rel, identity: target.identity });
+          try { writeSecureTarget(target, original.bytes); }
+          finally { closeSecureTarget(target); }
+        }
+        originalsPreserved = origRel;
+      } catch (error) {
+        for (const file of created.reverse()) {
+          try { removeSecureFile(projectRoot, file.rel, file.identity); } catch { /* preserve substituted inodes */ }
+        }
+        rollbackAndFail('original-preservation', error instanceof Error ? error.message : String(error));
+      }
+    }
+
+    try {
+      commitPendingIntents(res.deferredCommit ?? []);
+    } catch (error) {
+      if (isPendingQueueCommittedError(error)) {
+        // The queue already consumed these intents before the post-commit
+        // cleanup conflict. Rolling back would orphan a consumed record; the
+        // applied files and preserved cleanup evidence are the honest state.
+        recordOutcome({
+          passed: false,
+          rungs: fastOutcome?.rungs ?? 0,
+          feedback: `queue-consumption: committed with cleanup conflict: ${error instanceof Error ? error.message : String(error)}`.slice(0, 800),
+        }, { verification, originalsPreserved });
         fail(
-          `Applied intents but the required gates FAIL — the replay was ROLLED BACK (${rb.restored} file(s) restored to pre-apply bytes, ${rb.removed} replay-created file(s) removed) and the intents remain pending for a corrected re-replay:\n${ladder.feedback}\n` +
-            '(outcome recorded — check anytime with `uap deliver --pending-status`)'
+          'Pending queue COMMITTED, but final cleanup hit a conflict: ' +
+            (error instanceof Error ? error.message : String(error)) +
+            '\nApplied files are KEPT and the conflict evidence is retained; the queue is NOT re-runnable.\n(outcome recorded — check anytime with `uap deliver --pending-status`)'
         );
       }
-      commitPendingIntents(res.deferredCommit ?? []);
-      recordOutcome({ passed: true, rungs: rungs.length, feedback: '' });
-      console.log(chalk.green('  ✓ gates pass'));
-    } else {
-      commitPendingIntents(res.deferredCommit ?? []);
-      recordOutcome(null);
-      if (options.allowUnverifiedReplace && res.revert.modified.length > 0) {
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        const origDir = join(projectRoot, '.uap', 'pending-replay-originals', stamp);
-        for (const m of res.revert.modified) {
-          mkdirSync(dirname(join(origDir, m.rel)), { recursive: true });
-          writeFileSync(join(origDir, m.rel), m.bytes);
-        }
-        console.log(chalk.yellow(`  (pre-apply originals preserved under ${relative(projectRoot, origDir)})`));
-      }
-      console.log(
-        chalk.yellow(
-          '  (no required fast gates detected — committed ' +
-            (options.allowUnverifiedReplace
-              ? 'with --allow-unverified-replace'
-              : 'new-file intents only; nothing replaced an existing file') +
-            ')'
-        )
-      );
+      rollbackAndFail('queue-consumption', error instanceof Error ? error.message : String(error));
     }
+    recordOutcome(fastOutcome, { verification, ...(originalsPreserved ? { originalsPreserved } : {}) });
+    if (originalsPreserved) console.log(chalk.dim(`  originals preserved: ${originalsPreserved}`));
+    console.log(chalk.green('  ✓ pending transaction committed once; stage coverage recorded'));
     return;
+    } finally {
+      releasePendingLock();
+    }
   }
 
   // Preflight: refuse to start in a project that structurally cannot deliver

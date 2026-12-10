@@ -48,7 +48,7 @@ function runEnforcer(
   const res = spawnSync(
     'python3',
     [ENFORCER, '--operation', 'Bash', '--args', JSON.stringify({ command })],
-    { cwd: repo, env: cleanGitEnv({ UAP_REPO_ROOT: repo, ...env }) }
+    { cwd: repo, env: cleanGitEnv({ ...env, UAP_REPO_ROOT: repo, UAP_WORKTREE_ROOT: repo }) }
   );
   return res.status ?? -1;
 }
@@ -308,6 +308,9 @@ describe('expert-review-required: visual-captures gate (uplift 0.3)', () => {
   it('honors the operator env escape hatch UAP_VISUAL_GATE_OFF=1', () => {
     add('src/app.tsx');
     expect(runEnforcer(repo, 'git push', { UAP_VISUAL_GATE_OFF: '1' })).toBe(0);
+    expect(runEnforcer(repo, 'git push', {
+      UAP_VISUAL_GATE_OFF: '1', UAP_WORKTREE_ROOT: process.cwd(),
+    })).toBe(0);
   });
 
   it('BLOCKS artifacts referencing absolute or escaping capture paths (gate does not trust the recorder)', () => {

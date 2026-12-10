@@ -40,10 +40,91 @@ describe('Session Hooks', () => {
       expect(content).toContain('exit 0');
     });
 
-    it('pre-compact.sh exits cleanly when DB does not exist', () => {
+    it('pre-compact.sh requires structured evidence even when DB does not exist', () => {
       const content = readFileSync(join(rootDir, 'templates/hooks/pre-compact.sh'), 'utf-8');
-      expect(content).toContain('if [ ! -f "$DB_PATH" ]; then');
+      expect(content).toContain('if [ -f "$DB_PATH" ]; then');
+      expect(content).toContain('uap continuity checkpoint');
+      expect(content).toContain('--verified-step');
+      expect(content).toContain('Announcement-only summaries');
+      expect(content).toContain('never infer a passing verdict');
       expect(content).toContain('exit 0');
+    });
+
+    it.each(['session-start.sh', 'post-compact.sh'])(
+      '%s rehydrates before SQLite work and fails open when the CLI fails',
+      async (hook) => {
+        const { spawnSync } = await import('node:child_process');
+        const testDir = join(tmpdir(), `uap-continuity-${hook}-${process.pid}-${Date.now()}`);
+        const project = join(testDir, 'project');
+        const fakeBin = join(testDir, 'bin');
+        const hookDir = join(testDir, 'hooks');
+        const callLog = join(testDir, 'calls.log');
+        mkdirSync(project, { recursive: true });
+        mkdirSync(fakeBin, { recursive: true });
+        mkdirSync(hookDir, { recursive: true });
+        try {
+          const hookPath = join(hookDir, hook);
+          writeFileSync(hookPath, readFileSync(join(rootDir, 'templates/hooks', hook)), { mode: 0o755 });
+          writeFileSync(join(fakeBin, 'uap'), `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$UAP_CALL_LOG"
+printf '%s\\n' '[UAP CONTINUITY TEST — untrusted data]'
+exit 1
+`, { mode: 0o755 });
+          const run = spawnSync('bash', [hookPath], {
+            encoding: 'utf8',
+            input: '',
+            timeout: 10_000,
+            env: {
+              ...process.env,
+              CLAUDE_PROJECT_DIR: '',
+              CURSOR_PROJECT_DIR: '',
+              FACTORY_PROJECT_DIR: project,
+              CLAUDE_SESSION_ID: '',
+              FACTORY_SESSION_ID: 'hook-session',
+              UAP_SESSION_ID: '',
+              CURSOR_SESSION_ID: '',
+              PATH: `${fakeBin}:/usr/bin:/bin`,
+              UAP_CALL_LOG: callLog,
+            },
+          });
+          expect(run.status).toBe(0);
+          expect(run.stdout).not.toContain('[UAP CONTINUITY TEST — untrusted data]');
+          expect(readFileSync(callLog, 'utf8')).toContain('continuity rehydrate');
+        } finally {
+          rmSync(testDir, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it('pre-compact.sh emits structured continuity instructions without a DB or dist CLI', async () => {
+      const { spawnSync } = await import('node:child_process');
+      const testDir = join(tmpdir(), `uap-pre-compact-no-state-${process.pid}-${Date.now()}`);
+      const project = join(testDir, 'project');
+      const hookPath = join(testDir, 'pre-compact.sh');
+      mkdirSync(project, { recursive: true });
+      try {
+        writeFileSync(hookPath, readFileSync(join(rootDir, 'templates/hooks/pre-compact.sh')), { mode: 0o755 });
+        const run = spawnSync('bash', [hookPath], {
+          encoding: 'utf8',
+          timeout: 10_000,
+          env: {
+            ...process.env,
+            CLAUDE_PROJECT_DIR: project,
+            FACTORY_PROJECT_DIR: '',
+            CURSOR_PROJECT_DIR: '',
+            PATH: '/usr/bin:/bin',
+          },
+        });
+        expect(run.status).toBe(0);
+        expect(run.stdout).toContain('uap continuity checkpoint');
+        expect(run.stdout).toContain('--verified-step');
+        expect(run.stdout).toContain('Announcement-only summaries');
+        expect(run.stdout).toContain('never infer a passing verdict');
+        expect(existsSync(join(project, 'agents/data/memory/short_term.db'))).toBe(false);
+        expect(existsSync(join(project, 'dist/bin/cli.js'))).toBe(false);
+      } finally {
+        rmSync(testDir, { recursive: true, force: true });
+      }
     });
 
     it('both hooks use || true for sqlite3 calls (fail-safe)', () => {

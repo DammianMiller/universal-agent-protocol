@@ -9,11 +9,16 @@
  * to stdout so the ladder captures it as gate feedback.
  */
 
+import { writeFileSync } from 'node:fs';
 import { runExecutionGate } from './execution-gate.js';
 
 async function main(): Promise<void> {
   const projectRoot = process.argv[2] ?? process.cwd();
   const result = await runExecutionGate(projectRoot);
+  // Pending replay needs the structured via:none distinction even when the
+  // synchronous ladder discards a passing rung's stdout.
+  const resultPath = process.argv[3];
+  if (resultPath) writeFileSync(resultPath, JSON.stringify(result), 'utf-8');
   if (result.failureReason) {
     process.stdout.write(`${result.passed ? 'OK' : 'FAIL'} (${result.via}): ${result.failureReason}\n`);
   } else {

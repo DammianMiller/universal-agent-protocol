@@ -28,18 +28,7 @@ function run(
   env: Record<string, string> = {},
   op = 'Edit'
 ): { exit: number; allowed: boolean; reason: string; route?: string } {
-  const r = spawnSync(
-    'python3',
-    [ENFORCER, '--operation', op, '--args', JSON.stringify({ file_path: join(ROOT, target) })],
-    { env: { ...hermeticEnv(), UAP_REPO_ROOT: ROOT, ...env }, encoding: 'utf8' }
-  );
-  let parsed: { allowed?: boolean; reason?: string; route?: string } = {};
-  try {
-    parsed = JSON.parse(r.stdout || '{}');
-  } catch {
-    /* leave empty */
-  }
-  return { exit: r.status ?? -1, allowed: parsed.allowed ?? false, reason: parsed.reason ?? '', route: parsed.route };
+  return runArgs({ file_path: join(ROOT, target) }, env, op);
 }
 
 describe('delivery-enforcement enforcer', () => {
@@ -170,15 +159,34 @@ describe('delivery-enforcement — deliver state files are not removable', () =>
 // strings, lock state) so they use a dedicated runner.
 function runArgs(
   args: Record<string, unknown>,
-  env: Record<string, string> = {}
+  env: Record<string, string> = {},
+  op = 'Edit'
 ): { exit: number; allowed: boolean; reason: string; route?: string } {
-  const r = spawnSync('python3', [ENFORCER, '--operation', 'Edit', '--args', JSON.stringify(args)], {
-    env: { ...hermeticEnv(), UAP_REPO_ROOT: ROOT, ...env },
-    encoding: 'utf8',
-  });
-  let p: { allowed?: boolean; reason?: string; route?: string } = {};
-  try { p = JSON.parse(r.stdout || '{}'); } catch { /* empty */ }
-  return { exit: r.status ?? -1, allowed: p.allowed ?? false, reason: p.reason ?? '', route: p.route };
+  // A pending replay holds ROOT/.uap/deliver.lock while npm test runs. Use an
+  // isolated project for these no-lock cases; the explicit back-off test below
+  // supplies its own root and live lock fixture.
+  const { mkdtempSync, rmSync } = require('fs') as typeof import('fs');
+  const { tmpdir } = require('os') as typeof import('os');
+  const { isAbsolute, relative } = require('path') as typeof import('path');
+  const isolatedRoot = mkdtempSync(join(tmpdir(), 'uap-delivery-policy-'));
+  try {
+    const isolatedArgs = { ...args };
+    if (typeof args.file_path === 'string') {
+      const rel = relative(ROOT, args.file_path);
+      if (rel && rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel)) {
+        isolatedArgs.file_path = join(isolatedRoot, rel);
+      }
+    }
+    const r = spawnSync('python3', [ENFORCER, '--operation', op, '--args', JSON.stringify(isolatedArgs)], {
+      env: { ...hermeticEnv(), UAP_REPO_ROOT: isolatedRoot, ...env },
+      encoding: 'utf8',
+    });
+    let p: { allowed?: boolean; reason?: string; route?: string } = {};
+    try { p = JSON.parse(r.stdout || '{}'); } catch { /* empty */ }
+    return { exit: r.status ?? -1, allowed: p.allowed ?? false, reason: p.reason ?? '', route: p.route };
+  } finally {
+    rmSync(isolatedRoot, { recursive: true, force: true });
+  }
 }
 
 const big = 'x'.repeat(400);

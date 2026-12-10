@@ -1158,6 +1158,10 @@ _WRITE_TOOL_CLASS = frozenset({
     *_DELIVER_TOOL_NAMES,
 })
 
+# Bound replay protection for verified write progress. Dict insertion order
+# provides a small FIFO of result IDs that already armed the current tool loop.
+_VERIFIED_PROGRESS_RESULT_ID_LIMIT = 64
+
 # Open-ended exploration tools the agent uses to make a DIFFERENT move once a
 # read/grep/glob loop is broken. The code cannot enumerate every exploration
 # tool, but these are the universal escape hatches. Cycle-break narrowing must
@@ -4548,6 +4552,14 @@ class SessionMonitor:
     tool_state_transitions: int = 0
     tool_state_review_cycles: int = 0
     tool_state_unproductive_exhaustion_streak: int = 0
+    # A paired, successful write result arms one productive budget epoch.
+    # Consumed only by forced-budget arbitration or cleared by a state reset.
+    tool_state_verified_progress_pending: bool = False
+    # Bounded insertion-ordered IDs that already armed progress; client retries
+    # carrying the same historical result cannot arm a second budget epoch.
+    tool_state_verified_progress_result_ids: dict[str, None] = field(
+        default_factory=dict
+    )
     last_tool_fingerprint: str = ""
     cycling_tool_names: list = field(default_factory=list)
     coordination_repeat_streak: int = 0  # R4: consecutive identical coordination-tool calls
@@ -5116,6 +5128,8 @@ class SessionMonitor:
         self.tool_state_stagnation_streak = 0
         self.tool_state_review_cycles = 0
         self.tool_state_unproductive_exhaustion_streak = 0
+        self.tool_state_verified_progress_pending = False
+        self.tool_state_verified_progress_result_ids.clear()
         self.cycling_tool_names = []
         self.last_tool_fingerprint = ""
         self.reset_tool_targets()
@@ -9929,6 +9943,11 @@ def _resolve_state_machine_tool_choice(
 
         if monitor.tool_state_forced_budget_remaining <= 0:
             monitor.set_tool_turn_phase("review", reason="forced_budget_exhausted")
+            # Every exhaustion spends the epoch's evidence, regardless of which
+            # higher-priority branch handles it. Reads between the write and
+            # this boundary deliberately leave the pending flag untouched.
+            verified_progress = monitor.tool_state_verified_progress_pending
+            monitor.tool_state_verified_progress_pending = False
             if monitor.wait_poll_exempt():
                 # A bounded wait is neither a cycle nor an unproductive burn:
                 # both arms below lead to a forced finalize (review-cycle limit
@@ -9940,6 +9959,15 @@ def _resolve_state_machine_tool_choice(
             elif cycle_looping or stagnating:
                 monitor.tool_state_review_cycles += 1
                 monitor.tool_state_unproductive_exhaustion_streak = 0
+            elif verified_progress:
+                # A verified write since the previous exhaustion is concrete
+                # progress, not distinct-but-useless tool spam. The boundary
+                # already consumed it; later exhaustion needs a fresh write.
+                monitor.tool_state_unproductive_exhaustion_streak = 0
+                logger.info(
+                    "TOOL STATE MACHINE: verified write progress consumed; "
+                    "unproductive exhaustion streak cleared"
+                )
             else:
                 # Track consecutive unproductive exhaustions. Even without a
                 # detected cycle, if the model burns through the forced budget
@@ -12375,6 +12403,32 @@ def _record_last_assistant_tool_calls(
                 _latest_tr_tools = [
                     _id_to_tool.get(b.get("tool_use_id") or "", "") for b in _blocks
                 ]
+                # Only the latest PAIRED write-tool results can verify progress.
+                # A declared success wins over failure-shaped file contents;
+                # without a declaration, require both failure detectors clean.
+                # Do not clear older pending evidence on reads or failed writes:
+                # it remains available until one budget epoch consumes it.
+                for _result in _blocks:
+                    _result_id = _result.get("tool_use_id") or ""
+                    _tool_name = _id_to_tool.get(_result_id, "")
+                    if _tool_name.lower() not in _WRITE_TOOL_CLASS:
+                        continue
+                    _result_error = _result.get("is_error")
+                    if _result_error is True:
+                        continue
+                    _result_text = _extract_text(_result.get("content", ""))
+                    if _result_error is None and (
+                        _error_signature_for_result(_result_text)
+                        or _declares_failure_shape(_result_text)
+                    ):
+                        continue
+                    _progress_ids = monitor.tool_state_verified_progress_result_ids
+                    if _result_id in _progress_ids:
+                        continue
+                    _progress_ids[_result_id] = None
+                    if len(_progress_ids) > _VERIFIED_PROGRESS_RESULT_ID_LIMIT:
+                        _progress_ids.pop(next(iter(_progress_ids)))
+                    monitor.tool_state_verified_progress_pending = True
                 break
     monitor.note_tool_result_error(_latest_tr, _latest_err, tool_names=_latest_tr_tools)
     # Bounded raw snippet of the same result, for the STUCK-BREAK repeat-call

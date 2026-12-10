@@ -1,5 +1,6 @@
 interface WebBrowserOptions {
   headless?: boolean;
+  viewport?: { width: number; height: number };
   humanize?: boolean;
   proxy?: string;
   persistent?: boolean;
@@ -62,13 +63,17 @@ export class WebBrowser {
       persistent = false,
       userDataDir,
       launchTimeoutMs,
+      viewport,
       ...launchOptions
     } = options;
 
     const acquire = async (): Promise<void> => {
       if (persistent && userDataDir) {
         // For persistent contexts, use launchPersistentContext which returns a context directly
-        this.context = await this.launchPersistentContext(userDataDir, launchOptions);
+        this.context = await this.launchPersistentContext(
+          userDataDir,
+          viewport ? { ...launchOptions, viewport } : launchOptions,
+        );
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         this.page = await (this.context as any).newPage();
       } else {
@@ -77,7 +82,9 @@ export class WebBrowser {
         this.browser = await launch(launchOptions);
         // Create a context from the browser (CloakBrowser extends Playwright API)
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        this.context = await (this.browser as any).newContext();
+        this.context = viewport
+          ? await (this.browser as any).newContext({ viewport })
+          : await (this.browser as any).newContext();
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         this.page = await (this.context as any).newPage();
       }

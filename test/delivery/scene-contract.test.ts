@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   formatSceneContract,
   parseSceneContract,
+  resolveSceneViewport,
   type SceneContract,
   type SceneJsonValue,
 } from '../../src/delivery/scene-contract.js';
@@ -81,6 +82,66 @@ describe('scene contract schema and assertions', () => {
     };
     expect(evaluateSceneContract(scene, {}).results.map((result) => result.passed)).toEqual([false, false]);
     expect(evaluateSceneContract(scene, { constructor: 'online' }).results[1]?.passed).toBe(true);
+  });
+
+  it('accepts explicit 960x960 captures while defaulting only scenes to 1440x900', () => {
+    const scene = parseSceneContract({
+      ...contract(),
+      viewport: { width: 960, height: 960 },
+      captures: [
+        { id: 'hero', view: 'overview', atMs: 0, reference: 'ref-1' },
+        { id: 'detail', view: 'interior', atMs: 1250 },
+      ],
+    } as SceneJsonValue);
+    expect(scene?.viewport).toEqual({ width: 960, height: 960 });
+    expect(scene?.captures).toEqual([
+      { id: 'hero', view: 'overview', atMs: 0, reference: 'ref-1' },
+      { id: 'detail', view: 'interior', atMs: 1250 },
+    ]);
+    expect(resolveSceneViewport(contract())).toEqual({ width: 1440, height: 900 });
+    expect(formatSceneContract(scene)).toContain('Capture viewport: 960x960');
+    expect(formatSceneContract(scene)).toContain('Capture hero at 0ms in view overview paired to reference ref-1');
+  });
+
+  it('keeps legacy scene objects unchanged without additive keys', () => {
+    const legacy = contract();
+    expect(legacy).not.toHaveProperty('viewport');
+    expect(legacy).not.toHaveProperty('captures');
+    expect(formatSceneContract(legacy)).not.toContain('Scheduled captures:');
+  });
+
+  it('rejects invalid viewports, times, duplicate capture IDs, and undeclared views', () => {
+    const parseWith = (extra: Record<string, SceneJsonValue>) => parseSceneContract({
+      ...contract(),
+      ...extra,
+    } as SceneJsonValue);
+    for (const viewport of [
+      { width: 0, height: 960 },
+      { width: 960.5, height: 960 },
+      { width: 960, height: -1 },
+      { width: '960', height: 960 },
+    ]) expect(parseWith({ viewport })).toBeUndefined();
+    for (const atMs of [-1, Number.POSITIVE_INFINITY, Number.NaN]) {
+      expect(parseWith({ captures: [{ id: 'bad-time', atMs }] })).toBeUndefined();
+    }
+    expect(parseWith({ captures: [{ id: 'same', atMs: 0 }, { id: 'same', atMs: 1 }] })).toBeUndefined();
+    expect(parseWith({ captures: [{ id: 'bad-view', view: 'missing', atMs: 0 }] })).toBeUndefined();
+  });
+
+  it('rejects over-budget views, assertions, and captures instead of truncating them', () => {
+    const assertions = (count: number) => Array.from({ length: count }, (_, index) => ({
+      id: `requirement-${index}`, path: `scene.values[${index}]`, operator: 'eq' as const, expected: index,
+    }));
+    expect(parseSceneContract({
+      reportGlobal: '__scene',
+      views: Array.from({ length: 257 }, (_, index) => ({ id: `view-${index}`, description: 'Hostile view' })),
+      assertions: assertions(1),
+    })).toBeUndefined();
+    expect(parseSceneContract({ reportGlobal: '__scene', views: [], assertions: assertions(4097) })).toBeUndefined();
+    expect(parseSceneContract({
+      reportGlobal: '__scene', views: [], assertions: assertions(1),
+      captures: Array.from({ length: 4097 }, (_, index) => ({ id: `capture-${index}`, atMs: index })),
+    })).toBeUndefined();
   });
 
   it('fails soft on malformed contracts and duplicate requirement IDs', () => {

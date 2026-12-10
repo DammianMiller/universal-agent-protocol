@@ -33,6 +33,28 @@ describe('scene browser probes', () => {
     expect(sceneProbeProblems(merged)).toEqual([]);
   });
 
+  it('retains ordered requested and actual capture metadata during aggregation', async () => {
+    const alpha = await sampleSceneContract(
+      browser(JSON.stringify({ report: { ready: 'alpha' } })),
+      scene,
+      scene.views[0],
+      5000,
+      { id: 'hero', view: 'alpha', requestedAtMs: 0, actualAtMs: 7, reference: 'ref-1' },
+    );
+    const beta = await sampleSceneContract(
+      browser(JSON.stringify({ report: { ready: 'beta' } })),
+      scene,
+      scene.views[1],
+      5000,
+      { id: 'late', view: 'beta', requestedAtMs: 1250, actualAtMs: 1261 },
+    );
+    const merged = mergeSceneProbeReports(scene, [alpha, beta]);
+    expect(merged.captures).toEqual([
+      { id: 'hero', view: 'alpha', requestedAtMs: 0, actualAtMs: 7, reference: 'ref-1' },
+      { id: 'late', view: 'beta', requestedAtMs: 1250, actualAtMs: 1261 },
+    ]);
+  });
+
   it('retains an intermediate assertion failure across pass-fail-pass samples', () => {
     const invariant: SceneContract = {
       reportGlobal: '__scene', views: scene.views,

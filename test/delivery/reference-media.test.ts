@@ -3,9 +3,13 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { extractReferenceImages, imageDataUrl } from '../../src/delivery/reference-media.js';
+import { extractReferenceImages, imageDataUrl, type ReferenceImages } from '../../src/delivery/reference-media.js';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function legacyReferenceProducer(): ReferenceImages {
+  return { images: ['legacy.png'], note: 'legacy producer without frame metadata' };
+}
 
 function ffmpegAvailable(): boolean {
   try {
@@ -17,6 +21,13 @@ function ffmpegAvailable(): boolean {
 }
 
 describe('reference media extraction (U-B)', () => {
+  it('accepts legacy producers and defaults their absent frame metadata', () => {
+    const legacy = legacyReferenceProducer();
+    expect(legacy.images).toEqual(['legacy.png']);
+    expect(legacy.frames).toBeUndefined();
+    expect(legacy.frames ?? []).toEqual([]);
+  });
+
   it('collects sorted images from a directory', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'uap-ref-'));
     writeFileSync(join(dir, 'b.png'), PNG);
@@ -25,7 +36,28 @@ describe('reference media extraction (U-B)', () => {
     try {
       const r = await extractReferenceImages(dir, join(dir, 'frames'));
       expect(r.images.map((p) => p.split('/').pop())).toEqual(['a.png', 'b.png']);
+      expect(r.frames).toEqual([
+        { id: 'ref-1', path: join(dir, 'a.png') },
+        { id: 'ref-2', path: join(dir, 'b.png') },
+      ]);
+      const repeated = await extractReferenceImages(dir, join(dir, 'frames'));
+      expect(repeated.frames).toEqual(r.frames);
       expect(r.note).toContain('2 reference image(s)');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('retains directory frame metadata beyond the four-image vision budget', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'uap-ref-metadata-'));
+    const names = ['crop.png', 't0.png', 't5.png', 't10.png', 't15.png'];
+    for (const name of names) writeFileSync(join(dir, name), PNG);
+    const sorted = [...names].sort();
+    try {
+      const r = await extractReferenceImages(dir, join(dir, 'frames'));
+      expect(r.images.map((p) => p.split('/').pop())).toEqual(sorted.slice(0, 4));
+      expect(r.frames.map((frame) => frame.path.split('/').pop())).toEqual(sorted);
+      expect(r.frames.map((frame) => frame.id)).toEqual(sorted.map((_, index) => `ref-${index + 1}`));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -38,6 +70,7 @@ describe('reference media extraction (U-B)', () => {
     try {
       const r = await extractReferenceImages(img, join(dir, 'frames'));
       expect(r.images).toEqual([img]);
+      expect(r.frames).toEqual([{ id: 'ref-1', path: img }]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -78,6 +111,11 @@ describe('reference media extraction (U-B)', () => {
     try {
       const r = await extractReferenceImages(video, join(dir, 'frames'));
       expect(r.images.length).toBeGreaterThanOrEqual(2);
+      expect(r.frames.map((frame) => frame.id)).toEqual(r.images.map((_, index) => `ref-${index + 1}`));
+      expect(r.frames.map((frame) => frame.path)).toEqual(r.images);
+      expect(r.frames.every((frame) => Number.isFinite(frame.atMs) && (frame.atMs ?? -1) >= 0)).toBe(true);
+      const times = r.frames.map((frame) => frame.atMs);
+      expect([...times]).toEqual([...times].sort((a, b) => (a ?? 0) - (b ?? 0)));
       expect(r.note).toContain('sampled evenly across');
       for (const img of r.images) expect(existsSync(img)).toBe(true);
       expect(readdirSync(join(dir, 'frames')).length).toBeGreaterThanOrEqual(2);
