@@ -118,6 +118,7 @@ function appendFromInheritedFd(oldFd: number, barrierDir: string, ts = 1000): {
     fs.writeFileSync(path.join(barrier, ready.replace(/\.ready$/, '.resume')), 'resume');
   `;
   const child = spawn(process.execPath, ['-e', code, barrierDir, String(ts)], {
+    execArgv: [],
     stdio: ['ignore', 'ignore', 'inherit', oldFd],
   });
   const done = new Promise<number | null>((resolve, reject) => {

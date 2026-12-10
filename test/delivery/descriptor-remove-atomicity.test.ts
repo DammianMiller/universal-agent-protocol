@@ -70,7 +70,7 @@ function spawnRemoveWorker(
   const child = spawn(process.execPath, [
     '--import', 'tsx', resolve(process.cwd(), 'test/delivery/descriptor-remove-worker.ts'),
     root, rel, directory, platform, scenario,
-  ], { cwd: process.cwd(), stdio: ['ignore', 'ignore', 'pipe'] });
+  ], { cwd: process.cwd(), execArgv: [], stdio: ['ignore', 'ignore', 'pipe'] });
   if (child.pid === undefined) throw new Error('remove worker did not receive a pid');
   let stderr = '';
   child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });

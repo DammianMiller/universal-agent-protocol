@@ -26,7 +26,7 @@ function spawnWorker(
   const child = spawn(process.execPath, [
     '--import', 'tsx', resolve(process.cwd(), 'test/cli/deliver-lock-race-worker.ts'),
     root, registry, directory, phase, platform,
-  ], { cwd: process.cwd(), stdio: ['ignore', 'ignore', 'pipe'] });
+  ], { cwd: process.cwd(), execArgv: [], stdio: ['ignore', 'ignore', 'pipe'] });
   if (child.pid === undefined) throw new Error('race worker did not receive a pid');
   let stderr = '';
   child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });

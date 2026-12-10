@@ -334,7 +334,7 @@ describe('pending replay security and transaction hardening', () => {
   });
 
   it('leaves target, queue, outcome, and a fresh foreign deliver lock unchanged', async () => {
-    const child = spawn(process.execPath, ['-e', 'setInterval(() => undefined, 1000)'], { stdio: 'ignore' });
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => undefined, 1000)'], { execArgv: [], stdio: 'ignore' });
     try {
       writeFileSync(join(dir, 'main.js'), 'original\n');
       const pending = recordAt(dir, [intent(1, 'main.js', 'replacement\n')]);

@@ -146,6 +146,7 @@ describe('cross-runtime pending queue lock', () => {
       '--import', 'tsx', '--input-type=module', '--eval', workerProgram, log, result,
     ], {
       cwd: process.cwd(),
+      execArgv: [],
       env: {
         ...process.env,
         PATH: wrappers + delimiter + process.env.PATH,
@@ -220,7 +221,7 @@ describe('cross-runtime pending queue lock', () => {
     ].join('\n');
     const worker = spawn(process.execPath, [
       '--import', 'tsx', '--input-type=module', '--eval', workerProgram, log, result,
-    ], { cwd: process.cwd(), stdio: ['ignore', 'ignore', 'pipe'] });
+    ], { cwd: process.cwd(), execArgv: [], stdio: ['ignore', 'ignore', 'pipe'] });
     const workerDone = completion(worker);
     let workerStderr = '';
     worker.stderr?.on('data', (chunk: Buffer) => { workerStderr += chunk.toString('utf8'); });
