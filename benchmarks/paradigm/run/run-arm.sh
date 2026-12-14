@@ -23,9 +23,10 @@ MODEL_ID="${PARADIGM_MODEL_ID:-Qwen4-35B-A3B}"
 TIMEOUT_S="${PARADIGM_TIMEOUT_S:-1800}"
 # uap-agile gets its own budget: the deliver launcher may stay in the
 # foreground for the WHOLE mission (measured: killed at 1800s, exit 124,
-# mission still working at 2702s), so the governed arm needs headroom the
-# raw/se-style arms don't.
-UAP_TIMEOUT_S="${PARADIGM_UAP_TIMEOUT_S:-5400}"
+# mission still working at 2702s; second attempt killed at 5400s with the
+# mission alive at 5881s, ~20 min/turn), so the governed arm needs headroom
+# the raw/se-style arms don't.
+UAP_TIMEOUT_S="${PARADIGM_UAP_TIMEOUT_S:-14400}"
 # The governed arm runs THIS tree's CLI (UAP_PROXY_ENDPOINT override lives in
 # this build), pointed at the benchmark's own proxy instance (:4002) so the
 # protected :4000 service is untouched.
@@ -135,6 +136,17 @@ EOF
     cd "$SANDBOX"
     git init -q 2>/dev/null || true
     log "initializing UAP project (the governed-agile arm)"
+    # Hijack pre-flight: a leftover mission from a killed benchmark run makes
+    # fresh deliver calls ATTACH to it (global registry) instead of starting
+    # their own task — measured overnight: five runs produced no artifact
+    # while only following one zombie. Kill missions rooted ONLY in our
+    # /tmp/paradigm-bench sandboxes; never touch other projects' missions.
+    for p in $(pgrep -f "uap deliver" 2>/dev/null); do
+      case "$(readlink /proc/$p/cwd 2>/dev/null)" in
+        /tmp/paradigm-bench/*) kill "$p" 2>/dev/null && log "killed stale benchmark mission pid $p" ;;
+      esac
+    done
+    sleep 2
     UAP_PROXY_ENDPOINT="$UAP_PROXY_ENDPOINT" \
       $UAP_BIN init -p all > "$OUT/init.log" 2>&1 || \
       UAP_PROXY_ENDPOINT="$UAP_PROXY_ENDPOINT" $UAP_BIN init > "$OUT/init.log" 2>&1 || true
@@ -150,14 +162,17 @@ EOF
     # budget: --await-run returns within ~a minute with "still running" as an
     # answer, so poll until it reports the run finished or the budget dies.
     DEADLINE=$(( $(date +%s) + UAP_TIMEOUT_S ))
+    # Hijack guard (measured overnight: r2-r5 attached to an older in-flight
+    # mission via the global registry and only FOLLOWED it, producing no
+    # artifact): record the mission pid this launcher reported, and count the
+    # wait as live only while THAT pid exists.
+    MISSION_PID=""
     while [ "$(date +%s)" -lt "$DEADLINE" ]; do
-      # Only THIS project's mission counts: match live `uap deliver` processes
-      # whose cwd is the sandbox (other concurrent missions must not end our wait).
-      live=""
       for p in $(pgrep -f "uap deliver" 2>/dev/null); do
-        [ "$(readlink /proc/$p/cwd 2>/dev/null)" = "$SANDBOX" ] && live="$p"
+        [ "$(readlink /proc/$p/cwd 2>/dev/null)" = "$SANDBOX" ] && MISSION_PID="$p"
       done
-      [ -z "$live" ] && break
+      [ -n "$MISSION_PID" ] && ! kill -0 "$MISSION_PID" 2>/dev/null && break
+      [ -z "$MISSION_PID" ] && sleep 5 && continue
       sleep 20
     done
     UAP_PROXY_ENDPOINT="$UAP_PROXY_ENDPOINT" $UAP_BIN deliver --await-run >> "$OUT/agent.log" 2>&1 || true
