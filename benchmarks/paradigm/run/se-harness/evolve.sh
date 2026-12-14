@@ -27,7 +27,10 @@ log() { echo "[evolve] $*" >&2; }
 # JSON object per task echoed on stdout as a JSON array.
 run_practice() {
   local tag="$1" out="" tf name sandbox instruction ato verify rc sig pass
-  while IFS= read -r tf; do
+  # read on fd 3: the loop body (opencode/node) would otherwise consume the
+  # task stream on stdin — first attempt dropped every task after the first,
+  # the fd-3 redirect alone made read hit EOF instantly (both measured).
+  while IFS= read -r tf <&3; do
     name="$(basename "$(dirname "$tf")")"
     sandbox="$SANDBOX_BASE/${tag}-${name}"
     rm -rf "$sandbox"; mkdir -p "$sandbox"
@@ -52,9 +55,7 @@ EOF
     sig="$(signals "$sandbox/agent.log" "$sandbox")"
     out+="{\"task\":\"$name\",\"pass\":$pass,\"toolCalls\":$(echo "$sig" | cut -d' ' -f1),\"repeatReads\":$(echo "$sig" | cut -d' ' -f2),\"fixLoops\":$(echo "$sig" | cut -d' ' -f3),\"hasPlan\":$(echo "$sig" | cut -d' ' -f4),\"evidenceLines\":$(echo "$sig" | cut -d' ' -f5)},"
     log "practice $tag/$name pass=$pass $(echo "$sig" | cut -d' ' -f1) tool-calls"
-    # fd-3 read: opencode/node inside the body would otherwise consume the
-    # task_dirs stream on stdin and silently drop every task after the first
-    # (measured: iteration 1 recorded exactly one task, 2026-12-14).
+    # fd-3 read: pairs with the `<&3` on the read above.
   done 3< <(task_dirs)
   echo "[${out%,}]"
 }

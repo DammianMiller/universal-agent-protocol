@@ -65,10 +65,10 @@ EOF
 mkdir -p "$RESULTS" "$SANDBOX_BASE"
 for ARM in se-style raw; do
   rm -f "$RESULTS/transfer-$ARM-$RUN.json"
-  while IFS= read -r tf; do
+  while IFS= read -r tf <&3; do
     d="$(dirname "$tf")"
     run_task "$ARM" "$d" "$(basename "$d")" $([ "$ARM" = se-style ] && echo yes || echo no)
-    # fd-3 read: same stdin-consumption hazard as evolve.sh's practice loop —
+    # fd-3 read: pairs with the `<&3` on the read above —
     # node inside run_task would eat the remaining find output on stdin.
   done 3< <(find "$HELDOUT" -mindepth 2 -maxdepth 2 -name task.json | sort)
 done
