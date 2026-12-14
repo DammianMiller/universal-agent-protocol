@@ -71,7 +71,14 @@ describe('Qdrant payload keyword recall', () => {
       ] }],
     });
 
-    const result = await keywordRecallQdrant(client, 'agent_memory', 'checkpoint recovery', 10);
+    // Generous explicit deadline: the mocked client is instant, but under a
+    // full parallel vitest run (32 workers) the DEFAULT wall-clock budget
+    // can be starved by CPU contention and flip `complete` to false with
+    // reason deadline-exceeded — a machine-speed artifact this test must
+    // not assert on (the deadline path has its own dedicated tests below).
+    const result = await keywordRecallQdrant(client, 'agent_memory', 'checkpoint recovery', 10, {
+      deadlineMs: 120000,
+    });
     expect(result.complete).toBe(true);
     expect(result.incompleteReasons).toEqual([]);
     expect(result.hits).toHaveLength(3);
@@ -200,7 +207,11 @@ describe('Qdrant payload keyword recall', () => {
         { id: 'right', payload: { project: 'project\0checkpoint', content: 'lesson' } },
       ] }],
     });
-    const result = await keywordRecallQdrant(client, 'agent_memory', 'checkpoint', 5);
+    // Same explicit-deadline rationale as the cross-collection test above:
+    // assert logic here, not machine speed under a parallel suite.
+    const result = await keywordRecallQdrant(client, 'agent_memory', 'checkpoint', 5, {
+      deadlineMs: 120000,
+    });
     expect(result.complete).toBe(true);
     expect(result.hits.map((hit) => hit.id).sort()).toEqual(['left', 'right']);
   });
