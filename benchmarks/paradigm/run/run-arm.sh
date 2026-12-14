@@ -21,6 +21,11 @@ SANDBOX="/tmp/paradigm-bench/${ARM}-${RUN}"
 MODEL_BASE="${PARADIGM_MODEL_BASE:-http://127.0.0.1:8080/v1}"
 MODEL_ID="${PARADIGM_MODEL_ID:-Qwen4-35B-A3B}"
 TIMEOUT_S="${PARADIGM_TIMEOUT_S:-1800}"
+# uap-agile gets its own budget: the deliver launcher may stay in the
+# foreground for the WHOLE mission (measured: killed at 1800s, exit 124,
+# mission still working at 2702s), so the governed arm needs headroom the
+# raw/se-style arms don't.
+UAP_TIMEOUT_S="${PARADIGM_UAP_TIMEOUT_S:-5400}"
 # The governed arm runs THIS tree's CLI (UAP_PROXY_ENDPOINT override lives in
 # this build), pointed at the benchmark's own proxy instance (:4002) so the
 # protected :4000 service is untouched.
@@ -138,13 +143,13 @@ EOF
     # header note); the default :4000 service stays untouched.
     UAP_DELIVER_MODEL="${UAP_DELIVER_MODEL:-local-auto}" \
       UAP_PROXY_ENDPOINT="$UAP_PROXY_ENDPOINT" \
-      timeout "$TIMEOUT_S" $UAP_BIN deliver "$BRIEF_TEXT" > "$OUT/agent.log" 2>&1
+      timeout "$UAP_TIMEOUT_S" $UAP_BIN deliver "$BRIEF_TEXT" > "$OUT/agent.log" 2>&1
     RC=$?
     log "deliver launcher exit: $RC (deliver detaches; awaiting the mission)"
     # Await the detached mission to its terminal state, bounded by the same
     # budget: --await-run returns within ~a minute with "still running" as an
     # answer, so poll until it reports the run finished or the budget dies.
-    DEADLINE=$(( $(date +%s) + TIMEOUT_S ))
+    DEADLINE=$(( $(date +%s) + UAP_TIMEOUT_S ))
     while [ "$(date +%s)" -lt "$DEADLINE" ]; do
       # Only THIS project's mission counts: match live `uap deliver` processes
       # whose cwd is the sandbox (other concurrent missions must not end our wait).
