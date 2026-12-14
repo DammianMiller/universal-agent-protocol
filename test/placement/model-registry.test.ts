@@ -491,10 +491,17 @@ describe('repo registry: unsloth UD-IQ4_XS-v31 arm wiring (retired 2026-11-17)',
         'strata-abliterated-iq2_xs',
         'strata-abliterated-iq3_s',
         'strata-iq3_s',
+        'strata-nvfp4-bf16ple',
         'strata-swift-iq3_s',
         'strata-unsloth-ud-iq4_xs-v31',
         'strata-unsloth-ud-q3_k_xl',
       ]);
+      // The NVFP4 + BF16-PLE arm (added 2026-12-14, the unbug recipe): its
+      // own unit and wire id — the registration round's contract.
+      expect(entry.configs['strata-nvfp4-bf16ple'].unit).toBe(
+        'uap-strata-nvfp4-server',
+      );
+      expect(entry.advertises).toContain('qwen3.8-flash-next-nvidia-nvfp4-bf16ple');
       expect(entry.configs['strata-iq3_s'].unit).toBe('uap-strata-base-iq3s-server');
       expect(entry.configs['speedy-iq3_s'].unit).toBe('uap-speedy-base-iq3s-server');
       expect(entry.configs['speedy-abliterated-iq3_s'].unit).toBe('uap-speedy-server');

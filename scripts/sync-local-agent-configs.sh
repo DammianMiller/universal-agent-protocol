@@ -158,6 +158,48 @@ INK_OUT="$MAX_OUTPUT"
 [ "$INK_MODEL" = "$DROID_LOCAL_INKLING2_PIN" ] \
   || die "inkling2 profile model ($INK_MODEL) and DROID_LOCAL_INKLING2_PIN ($DROID_LOCAL_INKLING2_PIN) disagree — one place must own the wire id"
 
+# The strata-nvfp4 arm's geometry — the Qwen3.8-Flash-Next NVIDIA-NVFP4 +
+# Unsloth engram-BF16-PLE arm (uap-strata-nvfp4-server, the unbug recipe,
+# live 2026-12-14). Same one-contract rule as the inkling2 block:
+# config/model-profiles/qwen38-nvfp4-bf16ple.json is the one place this
+# arm's caps live (114688 per-session, the 16384-cell margin under its
+# 131072 pool — read from the profile, never transcribed). The profile
+# carries NO model field on purpose (the requested wire id passes through
+# the proxy instead of being rewritten to the qwen38 alias), so the
+# listings pin the id the registry's qwen3.8-flash-next family advertises —
+# fail-closed: when the registry does not own the id, NVF_PIN is cleared
+# and every nvfp4bf16 listing silently skips (the same skip-adding rule as
+# the 27B/gemma/inkling2 pins), never a stale pin.
+NVF_PROFILE_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/config/model-profiles/qwen38-nvfp4-bf16ple.json"
+NVF_PROFILE_NAME="qwen38-nvfp4-bf16ple"
+NVF_GEOMETRY="$(python3 - "$NVF_PROFILE_FILE" <<'PY'
+import json, sys
+try:
+    p = json.load(open(sys.argv[1]))
+    print(p["context_window"])
+except Exception as e:
+    sys.stderr.write("nvfp4bf16 profile read failed: %s\n" % e)
+    sys.exit(1)
+PY
+)" || die "cannot read the nvfp4bf16 geometry from $NVF_PROFILE_FILE — did a profile change break its shape?"
+NVF_CTX="$NVF_GEOMETRY"
+[[ "$NVF_CTX" =~ ^[0-9]+$ ]] \
+  || die "$NVF_PROFILE_FILE returned an incomplete geometry row: $NVF_GEOMETRY"
+NVF_OUT="$MAX_OUTPUT"
+NVF_PIN="qwen3.8-flash-next-nvidia-nvfp4-bf16ple"
+NVF_PIN_OK="$(python3 - "$REPO_ROOT/config/model-registry.json" "$NVF_PIN" <<'PY'
+import json, sys
+try:
+    reg = json.load(open(sys.argv[1]))
+    fam = (reg.get("models") or {}).get("qwen3.8-flash-next") or {}
+    adv = [a for a in (fam.get("advertises") or []) if isinstance(a, str)]
+    print("1" if sys.argv[2] in adv else "0")
+except Exception:
+    print("0")
+PY
+)" || NVF_PIN_OK="0"
+[ "$NVF_PIN_OK" = "1" ] || NVF_PIN=""
+
 backup() { # <file>
   [ -f "$1" ] || { note "absent, will create: $1"; return 0; }
   if [ "$DRY_RUN" = "1" ]; then note "DRY: backup $1"; return 0; fi
@@ -893,11 +935,13 @@ if [ "$DRY_RUN" != "1" ]; then
   # `python3 -` reads its own program from there.)
   UAP_SYNC_TOKEN="$PROXY_TOKEN" python3 - "$OC_GLOBAL" "$PROXY_URL" "$DIRECT_URL" \
       "$MODEL_ALIAS" "$PROFILE_NAME" "$PROFILE_HEADER" "$CTX_SESSION" "$CTX_POOL" "$MAX_OUTPUT" \
-      "$DROID_LOCAL_INKLING2_PIN" "inkling2" "$INK_CTX" "$INK_OUT" <<'PY'
+      "$DROID_LOCAL_INKLING2_PIN" "inkling2" "$INK_CTX" "$INK_OUT" \
+      "$NVF_PIN" "$NVF_PROFILE_NAME" "$NVF_CTX" "$NVF_OUT" <<'PY'
 import json, os, sys
 token = os.environ["UAP_SYNC_TOKEN"]
 path, proxy, direct, alias, profile, hdr, ctx, pool, out = sys.argv[1:10]
 pin_i, profile_i, ctx_i, out_i = sys.argv[10:14]
+pin_n, profile_n, ctx_n, out_n = sys.argv[14:18]
 ctx, pool, out = int(ctx), int(pool), int(out)
 ctx_i, out_i = int(ctx_i), int(out_i)
 
@@ -986,6 +1030,34 @@ prov["inkling2-proxy"] = {
     },
 }
 
+# The strata-nvfp4 arm (Qwen3.8-Flash-Next NVIDIA-NVFP4 + Unsloth engram-BF16
+# PLE, the unbug recipe, live 2026-12-14): its OWN provider, same reason as
+# inkling2 — the profile header is provider-level, and the
+# qwen38-nvfp4-bf16ple profile carries NO model field, so the requested wire
+# id passes through instead of being rewritten onto the qwen38 alias. Only
+# written when the pin is set — the bash side clears NVF_PIN when the
+# registry's qwen3.8-flash-next family does not advertise it (fail-closed).
+if pin_n:
+    prov["nvfp4bf16-proxy"] = {
+        "npm": "@ai-sdk/anthropic",
+        "name": "Qwen3.8 NVFP4+BF16 engram proxy (local)",
+        "options": {
+            "baseURL": f"{proxy}/v1",
+            "apiKey": token,
+            "chunkTimeout": 300000,
+            "headers": {"x-uap-proxy-token": token, hdr: profile_n},
+        },
+        "models": {
+            pin_n: {
+                "name": "Qwen3.8-Flash-Next NVFP4 + BF16 engram (UAP guardrail proxy)",
+                "reasoning": True,
+                "tool_call": True,
+                "attachment": True,
+                "limit": {"context": int(ctx_n), "output": int(out_n)},
+            },
+        },
+    }
+
 LOCAL_MODEL = "qwen-proxy/Qwen3.8-Flash-Next"
 # Current local listings — deliberate pins that must survive now that the
 # local menu carries two families (the legacy "qwen-proxy/Qwen3.8-27B"
@@ -993,6 +1065,8 @@ LOCAL_MODEL = "qwen-proxy/Qwen3.8-Flash-Next"
 # The inkling2 listing is its own provider's only model, so a pin on it is
 # always a deliberate choice.
 VALID_LOCAL = {LOCAL_MODEL, "qwen-proxy/qwen3.8-27b", f"inkling2-proxy/{pin_i}"}
+if pin_n:
+    VALID_LOCAL.add(f"nvfp4bf16-proxy/{pin_n}")
 # Old provider key; anything still referencing it would dangle.
 stale_prefixes = ("llama.cpp/", "qwen-proxy/")
 removed = prov.pop("llama.cpp", None)
@@ -1070,12 +1144,16 @@ if [ -f "$CODEX_CFG" ]; then
     # hand-mangled partial states (profile without provider header) can no
     # longer duplicate a section. The user's own sections — default model,
     # [tui], other providers/profiles — are never touched.
-    python3 - "$CODEX_CFG" "$MODEL_ALIAS" "$PROFILE_NAME" "$CTX_SESSION" "$MAX_OUTPUT" "$DIRECT_URL" <<'PY'
+    python3 - "$CODEX_CFG" "$MODEL_ALIAS" "$PROFILE_NAME" "$CTX_SESSION" "$MAX_OUTPUT" "$DIRECT_URL" \
+        "$NVF_PIN" "$NVF_PROFILE_NAME" "$NVF_CTX" "$NVF_OUT" <<'PY'
 import sys
 path, alias, profile, ctx, out, direct = sys.argv[1:7]
+pin_n, profile_n, ctx_n, out_n = sys.argv[7:11]
 ours = {"model_providers.uap-local",
         "model_providers.uap-local.http_headers",
         "profiles." + profile}
+if pin_n:
+    ours.add("profiles." + profile_n)
 
 def is_ours(line):
     s = line.strip()
@@ -1119,6 +1197,22 @@ model_provider = "uap-local"
 model_context_window = {ctx}
 model_max_output_tokens = {out}
 """.format(profile=profile, alias=alias, direct=direct, ctx=ctx, out=out)
+# The strata-nvfp4 arm (Qwen3.8-Flash-Next NVIDIA-NVFP4 + Unsloth engram-BF16
+# PLE, live 2026-12-14) rides as its own profile on the same direct Responses
+# route — the strata engine serves /v1/responses natively and tolerates any
+# requested id, so the profile's model IS the arm's wire id; the
+# qwen38-nvfp4-bf16ple cap (114688, the margin under the 131072 pool) is
+# carried client-side exactly like the alias profile above. Only written
+# when the registry's qwen3.8-flash-next family advertises the id.
+if pin_n:
+    text += """
+# Strata NVIDIA-NVFP4 + BF16 engram PLE arm (added 2026-12-14).
+[profiles.{profile_n}]
+model = "{pin_n}"
+model_provider = "uap-local"
+model_context_window = {ctx_n}
+model_max_output_tokens = {out_n}
+""".format(profile_n=profile_n, pin_n=pin_n, ctx_n=ctx_n, out_n=out_n)
 open(path, "w").write(text)
 print("   codex: uap-local + profiles.%s -> %s (direct %s, responses)" % (profile, alias, direct))
 PY
@@ -1197,6 +1291,16 @@ EOF
 
 write_claude_local "$CLAUDE_LOCAL" "$MODEL_ALIAS" "$PROFILE_NAME" "$CTX_SESSION" "$MAX_OUTPUT" "Qwen3.8"
 write_claude_local "$CLAUDE_LOCAL-inkling2" "$DROID_LOCAL_INKLING2_PIN" "inkling2" "$INK_CTX" "$INK_OUT" "Inkling 2 Mini"
+# The strata-nvfp4 arm wrapper (Qwen3.8-Flash-Next NVIDIA-NVFP4 + Unsloth
+# engram-BF16 PLE, live 2026-12-14): its own profile pin — the
+# qwen38-nvfp4-bf16ple profile carries NO model field, so ANTHROPIC_MODEL
+# (the arm's wire id) passes through the proxy unchanged instead of being
+# rewritten onto the qwen38 alias. Only written when the registry's
+# qwen3.8-flash-next family advertises the id (NVF_PIN, fail-closed).
+if [ -n "$NVF_PIN" ]; then
+  write_claude_local "$CLAUDE_LOCAL-nvfp4bf16" "$NVF_PIN" "$NVF_PROFILE_NAME" \
+    "$NVF_CTX" "$NVF_OUT" "Qwen3.8 NVFP4+BF16 engram"
+fi
 
 # ===========================================================================
 say "6/6  restart proxy + verify"

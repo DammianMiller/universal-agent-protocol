@@ -55,7 +55,11 @@ if [[ "${UAP_VERSION_BUMP_SKIP_CHECKS:-0}" != "1" ]]; then
 
   echo ""
   echo "Running tests..."
-  npm test -- --run 2>&1 || {
+  # maxWorkers cap (half the box): at the full 32-worker pool the vitest
+  # worker RPC starves under its own load — "Timeout calling onTaskUpdate"
+  # killed 2 of 4 measured runs (2026-12-14) as unhandled errors with every
+  # test passing. 16 workers keeps the run under the RPC timeout.
+  npm test -- --run --maxWorkers=16 2>&1 || {
     echo "Error: tests failed. Fix tests before bumping version."
     exit 1
   }

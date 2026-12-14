@@ -313,9 +313,74 @@
               "sha256": "316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113"
             }
           ]
+        },
+        "strata-nvfp4-bf16ple": {
+          "status": "unmeasured",
+          "engine": "strata",
+          "unit": "uap-strata-nvfp4-server",
+          "note": "The NVFP4 + BF16-PLE arm — added 2026-12-14 per x.com/unbug s.2132171249849975293 ('NVIDIA Qwen3.8-Flash NVFP4 can actually use Unsloth's BF16 PLE. Quality and speed perfectly balanced... BF16 PLE absolute must-have for all my Qwen MoE models'). Unit uap-strata-nvfp4-server.service, config ~/dev/strata-0.2.29/strata-qwen38-nvfp4-bf16ple.json, panel arm strata-nvfp4 (row_label 'Qwen3.8-Flash-Next · Strata NVFP4 + BF16 engram PLE' + NEW badge). Wire id qwen3.8-flash-next-nvidia-nvfp4-bf16ple, ONE rail over a 131072-cell int8-KV pool (live /slots 2026-12-14). Pack: Maximilian228/Qwen3.8-Flash-Next-NVIDIA-NVFP4-Strata — NVIDIA's ModelOpt NVFP4 routed experts repacked bit-exact into Strata's layout (pack/experts.bin 63.28 GiB + pack/dense.bin, native dense qwen-nvidia-nvfp4-dense.gguf, BF16 token-embd, Qwen's own MTP draft head, tokenizer) with the PLE table swapped from the repo's FP8 (ple-fp8.gguf, excluded by design, NOT downloaded) to Unsloth's LOSSLESS engram-BF16 table (unsloth/Qwen3.8-Flash-Next-GGUF engram/, 102,400,491,712 B, relative RMSE 0; local sha256 fd191dd7... verified = the HF LFS oid; mmap-verified in the engine's maps as a 95.4 GiB r--p mapping). Stock engine 0.1.73 on the strata-0.2.29 tree — no looped fork, no adapter (the unbug recipe is stock). Posture: --ple-io mmap (the table is OS page-cached; NOT --ple-io ram — 95.4 GiB mlock on top of the 63.3 GiB resident experts would squeeze the 182 GB host), experts fully resident (no --resident-budget-gib), --kv int8 --kv-resident 32768, --vram-reserve-mib 1500, STRATA_ROUTE_TAIL_SKIP=0 (NVFP4.md: the skip moves answers by more than the quantization itself), CPU vision via the shared mmproj-F16, spec 4 / spec-min-p 0.5. MEASURED 2026-12-14 (first boot): smoke 4/4 (health + exact echo + native get_weather/Paris tool call + arithmetic); decode ~117 tok/s (106.8/125.4/117.7 greedy 879-1201-token answers) — parity with strata-fn's looped-live ~116, below strata-fn's old non-looped warm 132-156; prefill 2090 tok/s @4K cold; experts loaded at 3.17 GiB/s; GPU expert cache 7537 experts / 19.41 GiB. Pack SHA256SUMS 18/18 verified at setup (the sha256 values below are those anchors; HF revs unpinned — the per-file sha256 is the verification contract). Registered 2026-12-14 (this round): the wire id joined this family's advertises so scripts/sync-local-agent-configs.sh recognizes the self-managed Droid apiKeyHelper listing (~/.factory/fleet-arm-ensure-strata-nvfp4.sh, a fleet-contract entry) and lists the arm to opencode / codex / claude-local behind the qwen38-nvfp4-bf16ple profile (context_window 114688 = the 16384-cell margin under the 131072 pool, NO model field — the requested wire id passes through). GOTCHA 2026-12-14: the 4TB volume unmounting fails the unit with a misleading 'the model's tokenizer is missing ... run setup again' (server.py stat-error path) + start-limit-hit — check the mount before re-running setup. Rollback: strata-fn (same serve tree, same drafter posture) or basalt-qwen4; unit + config self-contained.",
+          "files": [
+            {
+              "path": "/run/media/dammian/9100PRO-4TB-2/models/strata/nvfp4-nvidia/pack-repo/pack/experts.bin",
+              "repo": "Maximilian228/Qwen3.8-Flash-Next-NVIDIA-NVFP4-Strata",
+              "file": "pack/experts.bin",
+              "bytes": 67948118016,
+              "sha256": "bb42080bb7585505b64d091d5a734c05376bbd6171406fa9688a46fbc261b957"
+            },
+            {
+              "path": "/run/media/dammian/9100PRO-4TB-2/models/strata/nvfp4-nvidia/pack-repo/pack/dense.bin",
+              "repo": "Maximilian228/Qwen3.8-Flash-Next-NVIDIA-NVFP4-Strata",
+              "file": "pack/dense.bin",
+              "bytes": 1538625024,
+              "sha256": "1f1c2422069de292673ae6cee7d69f7090732dec69f3f125612a0de456279714"
+            },
+            {
+              "path": "/run/media/dammian/9100PRO-4TB-2/models/strata/nvfp4-nvidia/pack-repo/qwen-nvidia-nvfp4-dense.gguf",
+              "repo": "Maximilian228/Qwen3.8-Flash-Next-NVIDIA-NVFP4-Strata",
+              "file": "qwen-nvidia-nvfp4-dense.gguf",
+              "bytes": 5992176896,
+              "sha256": "0f795ca0cbb908e0cf2b894b30103e21455b5a05346a7ef79da208540cfd2be3"
+            },
+            {
+              "path": "/run/media/dammian/9100PRO-4TB-2/models/strata/nvfp4-nvidia/pack-repo/token-embd-bf16.gguf",
+              "repo": "Maximilian228/Qwen3.8-Flash-Next-NVIDIA-NVFP4-Strata",
+              "file": "token-embd-bf16.gguf",
+              "bytes": 1271398656,
+              "sha256": "386203af9070c7b43acb24ded8922876721d97bbad1a709b25cb49d694a7f51d"
+            },
+            {
+              "path": "/run/media/dammian/9100PRO-4TB-2/models/strata/nvfp4-nvidia/pack-repo/mtp/experts.bin",
+              "repo": "Maximilian228/Qwen3.8-Flash-Next-NVIDIA-NVFP4-Strata",
+              "file": "mtp/experts.bin",
+              "bytes": 707788800,
+              "sha256": "09398406be61f1f54c93861f449e48b8df0bfccbc9ec9b2b7636775a6ea9244f"
+            },
+            {
+              "path": "/run/media/dammian/9100PRO-4TB-2/models/strata/nvfp4-nvidia/pack-repo/mtp/dense.bin",
+              "repo": "Maximilian228/Qwen3.8-Flash-Next-NVIDIA-NVFP4-Strata",
+              "file": "mtp/dense.bin",
+              "bytes": 116099072,
+              "sha256": "c724dc0b0822ada5d2977bf5bde821605feabaa64ea2e0045b67ca656329070a"
+            },
+            {
+              "path": "/run/media/dammian/9100PRO-4TB-2/models/strata/nvfp4-nvidia/pack-repo/mtp/draft_vocab.bin",
+              "repo": "Maximilian228/Qwen3.8-Flash-Next-NVIDIA-NVFP4-Strata",
+              "file": "mtp/draft_vocab.bin",
+              "bytes": 235852,
+              "sha256": "25d7fd1670a2e0ec885868d1718d410a3baab03bceeacf0a156cf93ffe4e1ef4"
+            },
+            {
+              "path": "/run/media/dammian/9100PRO-4TB-2/models/strata/nvfp4-nvidia/Qwen3.8-Flash-Next-engram-BF16.gguf",
+              "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
+              "file": "engram/Qwen3.8-Flash-Next-engram-BF16.gguf_file",
+              "bytes": 102400491712,
+              "sha256": "fd191dd766b7b9616bc648dad1d9dec7bff7cf0a6d27cb2c9edcde9be2aef966"
+            }
+          ]
         }
       },
       "advertises": [
+        "qwen3.8-flash-next-nvidia-nvfp4-bf16ple",
         "qwen3.8-flash-next-speedy-gsq-rco-iq3_s",
         "abliterated-iq3_s",
         "qwen3.8-flash-next-speedy-abliterated-iq3_s",

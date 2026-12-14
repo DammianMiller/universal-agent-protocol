@@ -405,6 +405,16 @@ assert pi["options"]["baseURL"]=="http://127.0.0.1:4000/v1"
 assert pi["options"]["headers"]["x-uap-model-profile"]=="inkling2", pi["options"]["headers"]
 assert pi["options"]["apiKey"]==tok, "inkling2 provider not on the scoped token"
 assert set(pi["models"]) == {"Inkling 2 Mini"}, set(pi["models"])
+# The strata-nvfp4 arm: its OWN provider — the qwen38-nvfp4-bf16ple profile
+# carries NO model field, so the requested wire id must pass through instead
+# of being rewritten onto the qwen38 alias. Present only when the registry's
+# qwen3.8-flash-next family advertises the id (fail-closed skip otherwise).
+pn = d["provider"]["nvfp4bf16-proxy"]
+assert pn["options"]["baseURL"]=="http://127.0.0.1:4000/v1"
+assert pn["options"]["headers"]["x-uap-model-profile"]=="qwen38-nvfp4-bf16ple", pn["options"]["headers"]
+assert pn["options"]["apiKey"]==tok, "nvfp4bf16 provider not on the scoped token"
+assert set(pn["models"]) == {"qwen3.8-flash-next-nvidia-nvfp4-bf16ple"}, set(pn["models"])
+assert pn["models"]["qwen3.8-flash-next-nvidia-nvfp4-bf16ple"]["limit"] == {"context": 114688, "output": 32768}
 im = pi["models"]["Inkling 2 Mini"]
 assert im["name"]=="Inkling 2 Mini (UAP guardrail proxy)", im.get("name")
 assert im["limit"]=={"context":ctx_i,"output":out_i}, im["limit"]
@@ -718,6 +728,15 @@ grep -q "$FAKE_TOKEN" "$wi" && bad "claude-local-inkling2: TOKEN IS EMBEDDED" ||
 grep -Fq "x-uap-model-profile: inkling2" "$wi" && ok "claude-local-inkling2: pins the inkling2 profile (own cap + wire model)" || bad "claude-local-inkling2: wrong profile header"
 grep -Fq "ANTHROPIC_MODEL=\"\${ANTHROPIC_MODEL:-$PINI}\"" "$wi" && ok "claude-local-inkling2: ANTHROPIC_MODEL is the inkling2 wire id" || bad "claude-local-inkling2: ANTHROPIC_MODEL is not the wire id"
 grep -Fq "CLAUDE_CODE_MAX_CONTEXT_TOKENS=\"\${CLAUDE_CODE_MAX_CONTEXT_TOKENS:-$ICTX}\"" "$wi" && ok "claude-local-inkling2: client-side cap matches the profile" || bad "claude-local-inkling2: cap does not match the inkling2 profile"
+# The strata-nvfp4 arm wrapper: same wrapper shape, its OWN profile (no model
+# field in it — the wire id passes through), cap 114688.
+wn="$SANDBOX/.local/bin/claude-local-nvfp4bf16"
+[ -x "$wn" ] && ok "claude-local-nvfp4bf16: created and executable" || bad "claude-local-nvfp4bf16: missing/not executable"
+[ "$(stat -c '%a' "$wn" 2>/dev/null || echo '?')" = "700" ] && ok "claude-local-nvfp4bf16: mode 700" || bad "claude-local-nvfp4bf16: mode is not 700"
+grep -q "$FAKE_TOKEN" "$wn" && bad "claude-local-nvfp4bf16: TOKEN IS EMBEDDED" || ok "claude-local-nvfp4bf16: no embedded secret"
+grep -Fq "x-uap-model-profile: qwen38-nvfp4-bf16ple" "$wn" && ok "claude-local-nvfp4bf16: pins the nvfp4bf16 profile (wire id passes through)" || bad "claude-local-nvfp4bf16: wrong profile header"
+grep -Fq 'ANTHROPIC_MODEL="${ANTHROPIC_MODEL:-qwen3.8-flash-next-nvidia-nvfp4-bf16ple}"' "$wn" && ok "claude-local-nvfp4bf16: ANTHROPIC_MODEL is the arm wire id" || bad "claude-local-nvfp4bf16: ANTHROPIC_MODEL is not the arm wire id"
+grep -Fq 'CLAUDE_CODE_MAX_CONTEXT_TOKENS="${CLAUDE_CODE_MAX_CONTEXT_TOKENS:-114688}"' "$wn" && ok "claude-local-nvfp4bf16: client-side cap matches the profile" || bad "claude-local-nvfp4bf16: cap does not match the profile"
 
 # 6. idempotence — a second run must leave all three droid files BYTE-identical
 cp "$SANDBOX/.factory/config.json"   "$SANDBOX/.sb-1.json"
@@ -730,6 +749,9 @@ cmp -s "$SANDBOX/.sb-1.json" "$SANDBOX/.factory/config.json"   && ok "droid: con
 cmp -s "$SANDBOX/.sb-2.json" "$SANDBOX/.factory/settings.json" && ok "droid: settings.json byte-identical on re-run"  || bad "droid: settings.json drifted on re-run"
 cmp -s "$SANDBOX/.sb-3.json" "$PSET"                           && ok "droid: project settings byte-identical on re-run" || bad "droid: project settings drifted on re-run"
 [ "$(grep -c '^\[profiles.qwen38\]' "$c")" = "1" ] && ok "codex: idempotent (no duplicate append)" || bad "codex: duplicated on re-run"
+[ "$(grep -c '^\[profiles.qwen38-nvfp4-bf16ple\]' "$c")" = "1" ] && ok "codex: nvfp4bf16 profile present (single)" || bad "codex: nvfp4bf16 profile missing or duplicated"
+grep -Fq 'model = "qwen3.8-flash-next-nvidia-nvfp4-bf16ple"' "$c" && ok "codex: nvfp4bf16 profile pins the arm wire id" || bad "codex: nvfp4bf16 profile model is not the arm wire id"
+grep -Fq 'model_context_window = 114688' "$c" && ok "codex: nvfp4bf16 profile carries the session cap" || bad "codex: nvfp4bf16 profile cap is not 114688"
 [ "$(grep -c '^PROXY_CONCURRENCY_LIMIT=' "$env_f")" = "1" ] && ok "proxy: idempotent" || bad "proxy: duplicated on re-run"
 tok2=$(python3 -c "
 import json;d=json.load(open('$SANDBOX/.config/opencode/opencode.json'))
