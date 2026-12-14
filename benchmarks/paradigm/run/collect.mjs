@@ -53,7 +53,7 @@ export function aggregate(rows) {
   for (const r of rows) {
     const a = byArm.get(r.arm) ?? {
       runs: 0, accepted: 0, blocked: 0, wallMs: 0, lapses: [], failedProbes: [],
-      toolCalls: 0, promptTokens: 0, completionTokens: 0, accToolCalls: 0, accCompletion: 0, accRuns: 0,
+      toolCalls: 0, promptTokens: 0, outputTokens: 0, completionTokens: 0, accToolCalls: 0, accCompletion: 0, accOutput: 0, accRuns: 0,
     };
     a.runs++;
     if (r.blocked) a.blocked++;
@@ -62,6 +62,7 @@ export function aggregate(rows) {
       a.accRuns++;
       a.accToolCalls += r.toolCalls ?? 0;
       a.accCompletion += r.completionTokens ?? 0;
+      a.accOutput += r.outputTokensDelta ?? 0;
     }
     // Normalize to wallMs ONCE, here: run-arm.sh writes wallS (seconds — bash
     // EPOCHREALTIME; date +%s%3N is not honored on this box). A wallMs that
@@ -69,6 +70,7 @@ export function aggregate(rows) {
     a.wallMs += r.wallS != null ? r.wallS * 1000 : (r.wallMs ?? 0);
     a.toolCalls += r.toolCalls ?? 0;
     a.promptTokens += r.promptTokensDelta ?? r.promptTokens ?? 0;
+    a.outputTokens += r.outputTokensDelta ?? r.outputTokens ?? 0;
     a.completionTokens += r.completionTokens ?? 0;
     for (const p of r.failedProbes ?? []) a.failedProbes.push(p);
     for (const req of r.lapseRequirements ?? []) if (!a.lapses.includes(req)) a.lapses.push(req);
@@ -84,6 +86,8 @@ export function aggregate(rows) {
     avgToolCalls: a.runs ? Math.round((a.toolCalls / a.runs) * 10) / 10 : null,
     toolCallsPerAccepted: a.accRuns ? Math.round((a.accToolCalls / a.accRuns) * 10) / 10 : null,
     avgPromptTokens: a.runs ? Math.round(a.promptTokens / a.runs) : null,
+    avgOutputTokens: a.runs ? Math.round(a.outputTokens / a.runs) : null,
+    outputTokensPerAccepted: a.accRuns ? Math.round(a.accOutput / a.accRuns) : null,
     avgCompletionTokens: a.runs ? Math.round(a.completionTokens / a.runs) : null,
     completionTokensPerAccepted: a.accRuns ? Math.round(a.accCompletion / a.accRuns) : null,
     intentLapses: a.lapses,
@@ -172,7 +176,10 @@ function md(report) {
     '|---|---|---|---|---|---|---|---|',
   ];
   for (const a of report.arms) {
-    const tok = `${a.avgPromptTokens ?? 'n/a'}/${a.avgCompletionTokens ?? 'n/a'}`;
+    // Amendment 2: token columns come from the backing engine's totals
+    // deltas (prompt_tokens / output_tokens); capture-based completion
+    // counts remain in report.json for runs that saw stream usage.
+    const tok = `${a.avgPromptTokens ?? 'n/a'}/${a.avgOutputTokens ?? 'n/a'}`;
     lines.push(
       `| ${a.arm} | ${a.runs} | ${a.accepted} | ${a.acceptanceRate === null ? 'n/a' : `${Math.round(a.acceptanceRate * 100)}%`} | ${a.avgWallMs === null ? 'n/a' : `${Math.round(a.avgWallMs / 1000)}s`} | ${a.avgToolCalls ?? 'n/a'} | ${tok} | ${a.intentLapses.join(', ') || 'none'} |`,
     );

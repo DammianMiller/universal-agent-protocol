@@ -76,13 +76,21 @@ const server = createServer((req, res) => {
         const ctype = String(ur.headers['content-type'] ?? '');
         if (ctype.includes('text/event-stream')) {
           let pending = '';
+          // Amendment 2: the :4000 gateway strips stream usage even with
+          // include_usage — record usage when a chunk carries it, otherwise
+          // exactly ONE null-usage line per request at stream end, so
+          // per-arm request counts stay exact and nothing is invented.
+          let recorded = false;
           const scan = (text) => {
             for (const line of text.split('\n')) {
               const m = line.match(/^data:\s*(.+)$/);
               if (!m || m[1] === '[DONE]') continue;
               try {
                 const u = usageOf(JSON.parse(m[1]));
-                if (u) record({ ts: Date.now(), model: null, ...u });
+                if (u) {
+                  recorded = true;
+                  record({ ts: Date.now(), model: null, ...u });
+                }
               } catch {
                 /* not a JSON chunk */
               }
@@ -97,6 +105,7 @@ const server = createServer((req, res) => {
           });
           ur.on('end', () => {
             if (pending) scan(pending); // final chunk may lack the trailing newline
+            if (!recorded) record({ ts: Date.now(), model: null, prompt_tokens: null, completion_tokens: null, cached_tokens: null });
             res.end();
           });
         } else {
@@ -108,9 +117,10 @@ const server = createServer((req, res) => {
           ur.on('end', () => {
             try {
               const u = usageOf(JSON.parse(Buffer.concat(parts).toString('utf8')));
-              if (u) record({ ts: Date.now(), model: null, ...u });
+              record({ ts: Date.now(), model: null, ...(u ?? { prompt_tokens: null, completion_tokens: null, cached_tokens: null }) });
             } catch {
               /* non-JSON body */
+              record({ ts: Date.now(), model: null, prompt_tokens: null, completion_tokens: null, cached_tokens: null });
             }
             res.end();
           });

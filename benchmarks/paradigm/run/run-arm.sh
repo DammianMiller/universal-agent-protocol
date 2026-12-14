@@ -31,8 +31,10 @@ UAP_PROXY_ENDPOINT="${UAP_PROXY_ENDPOINT:-${PARADIGM_PROXY_ENDPOINT:-http://127.
 # every arm snapshots the SERVER's cumulative /metrics totals before and
 # after its run. The deltas are arm-agnostic because runs are sequential and
 # every arm's model traffic terminates at this server (uap-agile's proxy
-# forwards here too). Nothing here changes an arm's behavior — observation
-# only. collect.mjs folds tokens.json into the report.
+# forwards here too). Amendment 2: the backing engine's totals schema is
+# {requests, prompt_tokens, output_tokens, decode_ms} (strata-nvfp4 arm,
+# 2026-12-14); the old basalt names {requests, prompt, decode_ms} are kept
+# as fallbacks. Nothing here changes an arm's behavior — observation only.
 SERVER_BASE="${PARADIGM_SERVER_BASE:-http://127.0.0.1:8080}"
 snapshot_totals() {
   curl -s -m 5 "$SERVER_BASE/metrics" 2>/dev/null | node -e '
@@ -40,9 +42,14 @@ snapshot_totals() {
     process.stdin.on("data", (d) => (s += d)).on("end", () => {
       try {
         const t = JSON.parse(s).totals ?? {};
-        console.log(JSON.stringify({ requests: t.requests ?? null, prompt: t.prompt ?? null, decodeMs: t.decode_ms ?? null }));
+        console.log(JSON.stringify({
+          requests: t.requests ?? null,
+          prompt: t.prompt_tokens ?? t.prompt ?? null,
+          output: t.output_tokens ?? null,
+          decodeMs: t.decode_ms ?? null,
+        }));
       } catch {
-        console.log(JSON.stringify({ requests: null, prompt: null, decodeMs: null }));
+        console.log(JSON.stringify({ requests: null, prompt: null, output: null, decodeMs: null }));
       }
     });'
 }
@@ -306,7 +313,7 @@ TOTALS_AFTER="$(snapshot_totals)"
 node -e '
   const [b, a] = process.argv.slice(1).map((x) => JSON.parse(x));
   const d = (k) => (a[k] != null && b[k] != null ? a[k] - b[k] : null);
-  console.log(JSON.stringify({ requestsDelta: d("requests"), promptTokensDelta: d("prompt"), decodeMsDelta: d("decodeMs") }));
+  console.log(JSON.stringify({ requestsDelta: d("requests"), promptTokensDelta: d("prompt"), outputTokensDelta: d("output"), decodeMsDelta: d("decodeMs") }));
 ' "$TOTALS_BEFORE" "$TOTALS_AFTER" > "$OUT/tokens.json"
 [ -n "${CAP_ALL_PID:-}" ] && kill "$CAP_ALL_PID" 2>/dev/null
 log "done in $((END_S - START_S))s"

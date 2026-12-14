@@ -4,6 +4,29 @@ Status: preregistered 2026-12-14, BEFORE any se-style run. Metrics, sources,
 diagnosis rules, and decision thresholds below are frozen before measurement.
 Spec: `.factory/specs/2026-12-14-benchmark-uap-vs-searchevo-style-harness-paradigm-bench.md`.
 
+## Amendment 2 (2026-12-14, measured before the campaign's first scored run)
+
+The `:4000` gateway strips stream usage even with `stream_options.include_usage`
+(verified live), so exact per-request completion tokens are unavailable
+through it. Two consequences, both measured before any scored run:
+
+1. The token metric moves to the BACKING ENGINE's cumulative totals deltas.
+   `:8080` now serves the same model the gateway fronts
+   (qwen3.8-flash-next-nvidia-nvfp4-bf16ple, strata-nvfp4 arm) and its
+   `/metrics` totals expose `requests`, `prompt_tokens`, `output_tokens`,
+   `decode_ms` — richer than the old basalt schema. `run-arm.sh` snapshots
+   these for every arm (fallbacks keep the old names working).
+2. `capture-proxy.mjs` logs EVERY chat completion: usage when a response
+   carries it, otherwise exactly one null-usage line per request — request
+   counts stay exact, no token is ever invented.
+
+Consequence for scoring: token columns come from server totals deltas
+(prompt/output per run and per accepted run); `completionTokens` from
+capture stays in report.json where available. The FIRST raw run of the
+campaign (sevo1 r1) ran before the schema fix and carries null prompt/output
+deltas — it is re-run on restart. Tool-call and acceptance metrics are
+unaffected throughout.
+
 ## Amendment 1 (2026-12-14, operator instruction — before any measurement run)
 
 The model endpoint moves from `:8080` (basalt Qwen4-35B-A3B) to the fleet

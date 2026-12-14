@@ -81,14 +81,14 @@ describe('paradigm-bench collector', () => {
 
   it('aggregates per-accepted-run efficiency: a cheap failed run is not efficiency', () => {
     const report = aggregate([
-      { task: 't4', arm: 'se-style', run: '1', accepted: true, toolCalls: 10, completionTokens: 400, wallMs: 1, failedProbes: [], lapseRequirements: [] },
-      { task: 't4', arm: 'se-style', run: '2', accepted: false, toolCalls: 2, completionTokens: 50, wallMs: 1, failedProbes: [], lapseRequirements: [] },
-      { task: 't4', arm: 'raw-opencode', run: '1', accepted: true, toolCalls: 30, completionTokens: 900, wallMs: 1, failedProbes: [], lapseRequirements: [] },
+      { task: 't4', arm: 'se-style', run: '1', accepted: true, toolCalls: 10, completionTokens: 400, outputTokensDelta: 350, wallMs: 1, failedProbes: [], lapseRequirements: [] },
+      { task: 't4', arm: 'se-style', run: '2', accepted: false, toolCalls: 2, completionTokens: 50, outputTokensDelta: 45, wallMs: 1, failedProbes: [], lapseRequirements: [] },
+      { task: 't4', arm: 'raw-opencode', run: '1', accepted: true, toolCalls: 30, completionTokens: 900, outputTokensDelta: 880, wallMs: 1, failedProbes: [], lapseRequirements: [] },
     ]);
     const se = report.arms.find((a) => a.arm === 'se-style');
     const raw = report.arms.find((a) => a.arm === 'raw-opencode');
     // denominator is ACCEPTED runs only: (10)/(1), not (10+2)/(2)
-    expect(se).toMatchObject({ toolCallsPerAccepted: 10, completionTokensPerAccepted: 400, avgToolCalls: 6 });
-    expect(raw).toMatchObject({ toolCallsPerAccepted: 30, completionTokensPerAccepted: 900 });
+    expect(se).toMatchObject({ toolCallsPerAccepted: 10, completionTokensPerAccepted: 400, outputTokensPerAccepted: 350, avgToolCalls: 6 });
+    expect(raw).toMatchObject({ toolCallsPerAccepted: 30, outputTokensPerAccepted: 880 });
   });
 });
