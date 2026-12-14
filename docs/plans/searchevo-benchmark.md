@@ -4,6 +4,34 @@ Status: preregistered 2026-12-14, BEFORE any se-style run. Metrics, sources,
 diagnosis rules, and decision thresholds below are frozen before measurement.
 Spec: `.factory/specs/2026-12-14-benchmark-uap-vs-searchevo-style-harness-paradigm-bench.md`.
 
+## Amendment 3 (2026-12-14, operator clarification — supersedes Amendment 1's endpoint)
+
+The `:4000` gateway IS UAP's inference proxy. Amendment 1's endpoint switch
+therefore baked UAP into every arm — precisely the confound this benchmark
+exists to remove. Corrections, all before any scored run is kept:
+
+1. Model endpoint for `raw-opencode` and `se-style`: `:8080` DIRECT — the
+   model server (qwen3.8-flash-next-nvidia-nvfp4-bf16ple), no UAP anywhere
+   in the request path. The gateway has no role in this benchmark.
+2. `uap-agile`: UAP's treatment is the `deliver` governed loop itself
+   (memory, policy enforcers, gates); its model transport routes to the same
+   raw `:8080/v1` endpoint (`UAP_PROXY_ENDPOINT=:8080/v1`) so the arms share
+   one endpoint. UAP's separate inference-proxy guardrails (loop-breakers,
+   empty-output recovery) are NOT part of this comparison — they would need
+   their own arm.
+3. The two `raw-opencode sevo1` runs made through the gateway are
+   DISCARDED as contaminated (they measured UAP-proxy + raw agent).
+4. Capture and server-side totals both point at `:8080`, where stream usage
+   IS emitted (verified) — exact per-request usage returns for all direct
+   arms, and the totals schema of Amendment 2 applies unchanged.
+5. The evolution loop ran its practice passes through the gateway before
+   this correction. The two accepted edits are endpoint-agnostic protocol
+   text (fix ledger; verification command), and the layer files are frozen
+   as-is; the transfer suite will show whether that evolution transfers,
+   which is recorded as a known-limitation candidate in the report.
+
+Decision thresholds and all other metric definitions are unchanged.
+
 ## Amendment 2 (2026-12-14, measured before the campaign's first scored run)
 
 The `:4000` gateway strips stream usage even with `stream_options.include_usage`
