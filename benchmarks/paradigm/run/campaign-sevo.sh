@@ -26,6 +26,14 @@ log() { echo "[campaign-${RUN}] $*"; }
 
 for ARM in raw-opencode uap-agile se-style; do
   for i in $(seq 1 "$N"); do
+    OUT="$HERE/../results/${ARM}-${RUN}-r${i}"
+    # Skip-if-done: a run that already produced meta.json + verify-raw.json
+    # is complete and evaluated — resume after a pause continues here instead
+    # of redoing GPU-hours (added when the operator paused mid-campaign).
+    if [ -f "$OUT/meta.json" ] && [ -f "$OUT/verify-raw.json" ]; then
+      log "T4 ${ARM} r${i} — already done, skipping"
+      continue
+    fi
     log "T4 ${ARM} r${i}"
     bash "$HERE/run-arm.sh" "$ARM" "${RUN}-r${i}" t4 || log "run-arm ${ARM} r${i} exited nonzero"
     bash "$HERE/evaluate.sh" "$ARM" "${RUN}-r${i}" t4 || log "evaluate ${ARM} r${i} exited nonzero"
