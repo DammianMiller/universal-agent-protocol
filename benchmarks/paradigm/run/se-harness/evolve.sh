@@ -52,7 +52,10 @@ EOF
     sig="$(signals "$sandbox/agent.log" "$sandbox")"
     out+="{\"task\":\"$name\",\"pass\":$pass,\"toolCalls\":$(echo "$sig" | cut -d' ' -f1),\"repeatReads\":$(echo "$sig" | cut -d' ' -f2),\"fixLoops\":$(echo "$sig" | cut -d' ' -f3),\"hasPlan\":$(echo "$sig" | cut -d' ' -f4),\"evidenceLines\":$(echo "$sig" | cut -d' ' -f5)},"
     log "practice $tag/$name pass=$pass $(echo "$sig" | cut -d' ' -f1) tool-calls"
-  done < <(task_dirs)
+    # fd-3 read: opencode/node inside the body would otherwise consume the
+    # task_dirs stream on stdin and silently drop every task after the first
+    # (measured: iteration 1 recorded exactly one task, 2026-12-14).
+  done 3< <(task_dirs)
   echo "[${out%,}]"
 }
 

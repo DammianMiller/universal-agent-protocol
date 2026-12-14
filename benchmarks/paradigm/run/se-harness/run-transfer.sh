@@ -68,6 +68,8 @@ for ARM in se-style raw; do
   while IFS= read -r tf; do
     d="$(dirname "$tf")"
     run_task "$ARM" "$d" "$(basename "$d")" $([ "$ARM" = se-style ] && echo yes || echo no)
-  done < <(find "$HELDOUT" -mindepth 2 -maxdepth 2 -name task.json | sort)
+    # fd-3 read: same stdin-consumption hazard as evolve.sh's practice loop —
+    # node inside run_task would eat the remaining find output on stdin.
+  done 3< <(find "$HELDOUT" -mindepth 2 -maxdepth 2 -name task.json | sort)
 done
 log "transfer complete — results in $RESULTS/transfer-*-{$RUN}.json"
