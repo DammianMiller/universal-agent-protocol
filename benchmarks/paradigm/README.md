@@ -16,7 +16,9 @@ the model), and is judged by the SAME frozen outer evaluation it never sees.
 - `t4/reference/` — a correct reference implementation used to VALIDATE the
   outer suite before any run; `t4/broken-*` are seeded mutants that must FAIL.
 - `run/run-arm.sh <arm> <run-id>` — arms: `raw-opencode` (raw agent, no UAP),
-  `uap-agile` (the `uap deliver` governed loop), `chatdev`, `metagpt`
+  `uap-agile` (the `uap deliver` governed loop), `se-style` (opencode +
+  the frozen evolved SearchEvo-recipe harness from `run/se-harness/`,
+  preregistered in `docs/plans/searchevo-benchmark.md`), `chatdev`, `metagpt`
   (native SOP arms), `speckit` (native SDD arm). OpenHands T5 arm: not yet —
   see the plan's execution order.
 - `run/evaluate.sh <arm> <run-id>` — evaluate one artifact.

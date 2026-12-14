@@ -1,0 +1,126 @@
+# Preregistration: UAP vs a SearchEvo-style evolved harness (paradigm-bench)
+
+Status: preregistered 2026-12-14, BEFORE any se-style run. Metrics, sources,
+diagnosis rules, and decision thresholds below are frozen before measurement.
+Spec: `.factory/specs/2026-12-14-benchmark-uap-vs-searchevo-style-harness-paradigm-bench.md`.
+
+## What prompted this
+
+TeksEdge (x.com/TeksEdge/status/2132015163674952060, 2026-12-13)boosts
+SearchEvo (arXiv 2612.15230): harness evolution with frozen weights on SEARCH
+agents — 4 evolvable execution layers (retrieval tools, evidence memory, loop
+control, research planning) under 3 locked evaluation layers, evolved by
+bottom-up diagnosis + ledger-guided single-layer edits + a three-state
+acceptance gate. Vendor-adjacent claims: up to 6.9x fewer tool calls, up to
+57% lower end-to-end cost, +10.1 DRACO, 88.3% BrowseComp, +15.9 zero-shot
+transfer. No public code found as of 2026-12-14.
+
+UAP makes the same class of claim on CODING agents: same model, better harness
+discipline underneath it. This benchmark fights that fight in one ring.
+
+## The honest framing (read before citing any result)
+
+1. We test the SearchEvo RECIPE reimplemented on coding tasks, not their
+   artifact. If they release code, their harness becomes a fourth arm and this
+   doc gets a revision note.
+2. Their published numbers are on search benchmarks with different backbones.
+   They appear here as context only, never as a same-ring score.
+3. UAP is a discipline layer, not a harness; the comparison surface is the
+   same one the terminal-bench paired shims use (AGENTS.md-style protocol in
+   the sandbox), so all arms hold model + harness-runtime + task fixed.
+
+## Arms (model fixed: fleet Qwen4-35B-A3B, `PARADIGM_MODEL_BASE`, default :8080)
+
+| Arm | Surface | Treatment |
+|---|---|---|
+| `raw-opencode` | opencode headless | none (baseline) |
+| `uap-agile` | `uap deliver` governed loop | UAP policy/memory/gates via the bench proxy |
+| `se-style` | opencode headless | `AGENTS.md` assembled from the FROZEN evolved layer files (`run/se-harness/`), no UAP code in the loop |
+
+Layer mapping (recipe → coding):
+
+| SearchEvo layer | Coding-arm realization |
+|---|---|
+| retrieval tools | search-first file-access discipline (Layer R) |
+| evidence memory | `evidence.md` scratchpad protocol (Layer M) |
+| loop control | fix-attempt caps + stop-when-green (Layer L) |
+| research planning | plan-first `plan.md` protocol (Layer P) |
+
+Locked evaluation layers are paradigm-bench's existing frozen outer suite
+(`t4/manifest.json` + `evaluate.sh`), never visible to any arm — same
+separation the paper draws, already built here.
+
+## Evolution loop (`run/se-harness/evolve.sh`)
+
+- Practice set: `benchmarks/suites/real-gate-medium` tasks (repo + `verifyCmd`).
+  Execution signal = the task's own `verifyCmd` exit code — judge-independent,
+  exactly the paper's separation.
+- Per iteration: fresh sandbox per task, run opencode under the current
+  assembled harness, collect signals: pass/fail per task, tool calls (log
+  markers, definition below), repeat-reads, plan/evidence artifacts.
+- Diagnosis (deterministic, first match wins): fixLoops>=2 → L; plan.md absent
+  → P; repeat-reads>=2 → R; evidence.md missing or <2 updates with >=8 tool
+  calls → M; else rotate L→P→R→M.
+- Single-layer edit: the next unused candidate for that layer from
+  `se-harness/edits/`, applied to a candidate copy for the NEXT iteration.
+- Three-state acceptance gate: iteration i+1 score >= iteration i score →
+  accept (edit committed to the layer file); lower → reject (edit reverted);
+  no measurement → retry. Every decision lands in `ledger.jsonl`
+  (iteration, signals, layer, edit, decision) — the paper's ledger, kept.
+- Default `SEVO_ITERS=3`. Post-evolution the layer files are FROZEN; only the
+  ledger records how they got there. Measurement runs never evolve.
+
+## Transfer (zero-shot, the +15.9 analogue)
+
+`run/se-harness/run-transfer.sh` runs the frozen evolved harness vs plain
+opencode (raw) on the full `real-gate-heldout` suite (>=10 tasks), scored by
+each task's `verifyCmd`. One pass per task per arm; per-task results land in
+`results/transfer-<arm>-<run>.json`. The evolved harness transfers unchanged.
+
+## Metrics (frozen definitions)
+
+Collected per run by `run-arm.sh` into the run dir; aggregated by
+`collect.mjs`:
+
+1. **Acceptance** — frozen outer gate (T4), unchanged.
+2. **Tool calls** — count of tool-invocation marker lines in the ANSI-stripped
+   `agent.log`: lines starting `← ` (tool use) or `$ ` (shell). This is the
+   analogue of the paper's tool-call metric. Regex frozen here:
+   after ANSI-strip, `/^(?:←|\$)\s/` per line.
+3. **Tokens** — three sources, in fidelity order:
+   a. `capture.jsonl` (exact): arms routed through `run/capture-proxy.mjs`
+      (se-style by default; any arm via `PARADIGM_CAPTURE=1`), one JSONL line
+      per chat completion with `usage.prompt_tokens`/`completion_tokens`
+      (stream usage enabled via `stream_options.include_usage`, verified live
+      on the fleet endpoint 2026-12-14).
+   b. Server deltas (`tokens.json`, ALL arms, sequential runs): `/metrics`
+      JSON `totals.{requests,prompt,decode_ms}` before/after the run —
+      prompt tokens + request count + decode seconds, neutral for uap-agile
+      too (its proxy forwards to the same server).
+   c. Nothing invented: no estimates are reported as measurements.
+4. **Wall seconds** — existing `meta.json` (existing collector normalization).
+5. **Intent lapses / failed probes** — existing collector definitions.
+
+## Sample sizes and decision thresholds (frozen)
+
+- T4: >=5 runs per arm. Report median and spread, not just means.
+- Transfer: full held-out suite, one pass per task per arm.
+- Efficiency denominators: per ACCEPTED run only (a cheap failed run is not
+  efficiency).
+- Primary comparison (UAP vs se-style): UAP matches-or-beats iff median
+  tool-calls-per-accepted-run(uap) <= 1.1 x median(se-style) AND acceptance
+  rate(uap) >= acceptance(se-style) - 0.10. Anything else is reported as a
+  loss for UAP — the honest-loss convention of COMPARISON.md section 6.
+- vs raw baseline: a harness (either one) "lifts" iff median tool calls per
+  accepted run drops >=20% vs raw at non-worse acceptance. If se-style beats
+  UAP on both axes, COMPARISON.md records that as a loss with the numbers.
+
+## Deliverables
+
+- `run/se-harness/` — layers, edits menu, `assemble.sh`, `evolve.sh`,
+  `run-transfer.sh`, `ledger.jsonl` (append-only).
+- `run/capture-proxy.mjs` — exact per-request usage capture.
+- `run-arm.sh` — `se-style` branch + server-totals snapshots for all arms.
+- `collect.mjs` — tool-call and token aggregation (+ vitest coverage).
+- Smoke: 1 se-style T4 run end-to-end before full-scale runs.
+- COMPARISON.md SearchEvo row: FOLLOW-UP PR, only after numbers land.

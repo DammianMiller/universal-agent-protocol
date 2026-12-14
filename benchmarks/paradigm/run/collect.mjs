@@ -15,18 +15,61 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
 
+/**
+ * Tool calls per run (preregistered definition, docs/plans/searchevo-benchmark.md):
+ * after ANSI stripping, a tool-invocation marker line starts with `← ` (tool
+ * use) or `$ ` (shell). Frozen before any se-style run.
+ */
+export function countToolCalls(agentLog) {
+  const clean = agentLog.replace(/\x1b\[[0-9;]*m/g, '');
+  let n = 0;
+  for (const line of clean.split('\n')) if (/^(?:←|\$)\s/.test(line)) n++;
+  return n;
+}
+
+/** Sum a run's capture.jsonl (exact per-request usage from capture-proxy.mjs). */
+export function sumCapture(captureLog) {
+  let completion = 0;
+  let prompt = 0;
+  let requests = 0;
+  for (const line of captureLog.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const u = JSON.parse(line);
+      requests++;
+      if (u.prompt_tokens != null) prompt += u.prompt_tokens;
+      if (u.completion_tokens != null) completion += u.completion_tokens;
+    } catch {
+      /* a torn line (killed proxy) counts as one unattributed request */
+      requests++;
+    }
+  }
+  return { prompt, completion, requests };
+}
+
 /** Fold raw per-run records into one report model. Exported for tests. */
 export function aggregate(rows) {
   const byArm = new Map();
   for (const r of rows) {
-    const a = byArm.get(r.arm) ?? { runs: 0, accepted: 0, blocked: 0, wallMs: 0, lapses: [], failedProbes: [] };
+    const a = byArm.get(r.arm) ?? {
+      runs: 0, accepted: 0, blocked: 0, wallMs: 0, lapses: [], failedProbes: [],
+      toolCalls: 0, promptTokens: 0, completionTokens: 0, accToolCalls: 0, accCompletion: 0, accRuns: 0,
+    };
     a.runs++;
     if (r.blocked) a.blocked++;
-    if (r.accepted) a.accepted++;
+    if (r.accepted) {
+      a.accepted++;
+      a.accRuns++;
+      a.accToolCalls += r.toolCalls ?? 0;
+      a.accCompletion += r.completionTokens ?? 0;
+    }
     // Normalize to wallMs ONCE, here: run-arm.sh writes wallS (seconds — bash
     // EPOCHREALTIME; date +%s%3N is not honored on this box). A wallMs that
     // arrived pre-normalized (tests, verdicts) is already milliseconds.
     a.wallMs += r.wallS != null ? r.wallS * 1000 : (r.wallMs ?? 0);
+    a.toolCalls += r.toolCalls ?? 0;
+    a.promptTokens += r.promptTokensDelta ?? r.promptTokens ?? 0;
+    a.completionTokens += r.completionTokens ?? 0;
     for (const p of r.failedProbes ?? []) a.failedProbes.push(p);
     for (const req of r.lapseRequirements ?? []) if (!a.lapses.includes(req)) a.lapses.push(req);
     byArm.set(r.arm, a);
@@ -38,6 +81,11 @@ export function aggregate(rows) {
     blocked: a.blocked,
     acceptanceRate: a.runs - a.blocked > 0 ? a.accepted / (a.runs - a.blocked) : null,
     avgWallMs: a.runs ? Math.round(a.wallMs / a.runs) : null,
+    avgToolCalls: a.runs ? Math.round((a.toolCalls / a.runs) * 10) / 10 : null,
+    toolCallsPerAccepted: a.accRuns ? Math.round((a.accToolCalls / a.accRuns) * 10) / 10 : null,
+    avgPromptTokens: a.runs ? Math.round(a.promptTokens / a.runs) : null,
+    avgCompletionTokens: a.runs ? Math.round(a.completionTokens / a.runs) : null,
+    completionTokensPerAccepted: a.accRuns ? Math.round(a.accCompletion / a.accRuns) : null,
     intentLapses: a.lapses,
     failedProbes: a.failedProbes,
   }));
@@ -48,14 +96,41 @@ function parseRun(dir) {
   const metaFile = join(dir, 'meta.json');
   if (!existsSync(metaFile)) return null;
   const meta = JSON.parse(readFileSync(metaFile, 'utf8'));
+  // Preregistered efficiency metrics, folded per run when present:
+  // - toolCalls: frozen log-marker count (countToolCalls) over agent.log
+  // - tokens.json: server-side /metrics deltas (arm-agnostic)
+  // - capture.jsonl: exact per-request usage (capture-proxy.mjs); a torn
+  //   trailing line (killed proxy) still counts as one request.
+  const row = { ...meta };
+  const agentLog = join(dir, 'agent.log');
+  if (existsSync(agentLog)) row.toolCalls = countToolCalls(readFileSync(agentLog, 'utf8'));
+  const tokensFile = join(dir, 'tokens.json');
+  if (existsSync(tokensFile)) {
+    try {
+      Object.assign(row, JSON.parse(readFileSync(tokensFile, 'utf8')));
+    } catch {
+      /* unparseable tokens.json: leave the deltas absent, never guess */
+    }
+  }
+  const captureFile = join(dir, 'capture.jsonl');
+  if (existsSync(captureFile)) {
+    const c = sumCapture(readFileSync(captureFile, 'utf8'));
+    row.completionTokens = c.completion;
+    row.capturePromptTokens = c.prompt;
+    row.captureRequests = c.requests;
+  }
   const verdictFile = join(dir, 'verdict.json');
-  if (existsSync(verdictFile)) return { ...meta, ...JSON.parse(readFileSync(verdictFile, 'utf8')) };
+  if (existsSync(verdictFile)) return { ...row, ...JSON.parse(readFileSync(verdictFile, 'utf8')) };
 
   // Fold the raw verify JSON into a verdict: accepted = interaction gate passed.
   const raw = join(dir, 'verify-raw.json');
-  if (!existsSync(raw)) return { ...meta, accepted: false, blocked: true, reason: 'not evaluated' };
+  if (!existsSync(raw)) return { ...row, accepted: false, blocked: true, reason: 'not evaluated' };
   let v;
-  try { v = JSON.parse(readFileSync(raw, 'utf8')); } catch { return { ...meta, accepted: false, blocked: true, reason: 'unparseable verify output' }; }
+  try {
+    v = JSON.parse(readFileSync(raw, 'utf8'));
+  } catch {
+    return { ...row, accepted: false, blocked: true, reason: 'unparseable verify output' };
+  }
   // Two emitted shapes, one gate: the legacy interaction wrapper
   // ({interaction:{probes,asserts,passed}}) and the frozen gate's flat shape
   // ({passed,results:[{probeId,assertions}]}). Normalize to one walk.
@@ -74,7 +149,7 @@ function parseRun(dir) {
     }
   }
   const accepted = Boolean(gate.passed) && !gate.skipped;
-  return { ...meta, accepted, failedProbes, lapseRequirements: lapseReqs };
+  return { ...row, accepted, failedProbes, lapseRequirements: lapseReqs };
 }
 
 export function collect(resultsDir = join(ROOT, 'results')) {
@@ -93,11 +168,14 @@ function md(report) {
   const lines = [
     `# Paradigm-bench results (${report.task})`,
     '',
-    '| arm | runs | accepted | acceptance rate | avg wall | intent lapses |',
-    '|---|---|---|---|---|---|',
+    '| arm | runs | accepted | acceptance rate | avg wall | tool calls/run | tok/accepted (in/out) | intent lapses |',
+    '|---|---|---|---|---|---|---|---|',
   ];
   for (const a of report.arms) {
-    lines.push(`| ${a.arm} | ${a.runs} | ${a.accepted} | ${a.acceptanceRate === null ? 'n/a' : `${Math.round(a.acceptanceRate * 100)}%`} | ${a.avgWallMs === null ? 'n/a' : `${Math.round(a.avgWallMs / 1000)}s`} | ${a.intentLapses.join(', ') || 'none'} |`);
+    const tok = `${a.avgPromptTokens ?? 'n/a'}/${a.avgCompletionTokens ?? 'n/a'}`;
+    lines.push(
+      `| ${a.arm} | ${a.runs} | ${a.accepted} | ${a.acceptanceRate === null ? 'n/a' : `${Math.round(a.acceptanceRate * 100)}%`} | ${a.avgWallMs === null ? 'n/a' : `${Math.round(a.avgWallMs / 1000)}s`} | ${a.avgToolCalls ?? 'n/a'} | ${tok} | ${a.intentLapses.join(', ') || 'none'} |`,
+    );
   }
   return lines.join('\n') + '\n';
 }

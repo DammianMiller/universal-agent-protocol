@@ -3,7 +3,7 @@
 #
 #   run-arm.sh <arm> <run-id> [task]
 #
-# Arms: raw-opencode | uap-agile | chatdev | metagpt | speckit
+# Arms: raw-opencode | uap-agile | se-style | chatdev | metagpt | speckit
 # Every arm works in its own sandbox under /tmp/paradigm-bench/ and copies its
 # artifact to benchmarks/paradigm/results/<arm>-<run-id>/artifact/.
 # The model is FIXED across arms (the fleet's local OpenAI-compatible endpoint)
@@ -26,6 +26,26 @@ TIMEOUT_S="${PARADIGM_TIMEOUT_S:-1800}"
 # protected :4000 service is untouched.
 UAP_BIN="${UAP_BIN:-node $REPO/dist/bin/cli.js}"
 UAP_PROXY_ENDPOINT="${UAP_PROXY_ENDPOINT:-${PARADIGM_PROXY_ENDPOINT:-http://127.0.0.1:4002/v1}}"
+
+# Token instrumentation (preregistered, docs/plans/searchevo-benchmark.md):
+# every arm snapshots the SERVER's cumulative /metrics totals before and
+# after its run. The deltas are arm-agnostic because runs are sequential and
+# every arm's model traffic terminates at this server (uap-agile's proxy
+# forwards here too). Nothing here changes an arm's behavior — observation
+# only. collect.mjs folds tokens.json into the report.
+SERVER_BASE="${PARADIGM_SERVER_BASE:-http://127.0.0.1:8080}"
+snapshot_totals() {
+  curl -s -m 5 "$SERVER_BASE/metrics" 2>/dev/null | node -e '
+    let s = "";
+    process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      try {
+        const t = JSON.parse(s).totals ?? {};
+        console.log(JSON.stringify({ requests: t.requests ?? null, prompt: t.prompt ?? null, decodeMs: t.decode_ms ?? null }));
+      } catch {
+        console.log(JSON.stringify({ requests: null, prompt: null, decodeMs: null }));
+      }
+    });'
+}
 
 BRIEF_TEXT="$(sed -n '/^---$/,/^---$/p' "$BRIEF" | sed '1d;$d')"
 mkdir -p "$OUT" "$SANDBOX"
@@ -54,6 +74,7 @@ copy_artifact() {
 # and failed argparse in 1s). One run, one sandbox, from nothing.
 rm -rf "$SANDBOX"
 mkdir -p "$SANDBOX"
+TOTALS_BEFORE="$(snapshot_totals)"
 
 case "$ARM" in
   raw-opencode)
@@ -112,6 +133,46 @@ EOF
     done
     UAP_PROXY_ENDPOINT="$UAP_PROXY_ENDPOINT" $UAP_BIN deliver --await-run >> "$OUT/agent.log" 2>&1 || true
     log "deliver mission awaited (poll loop exited)"
+    copy_artifact
+    ;;
+
+  se-style)
+    # The SearchEvo-recipe arm (preregistration: docs/plans/searchevo-benchmark.md):
+    # opencode EXACTLY like raw-opencode — same config shape, same endpoint —
+    # plus the frozen evolved AGENTS.md assembled from se-harness/layers. The
+    # capture proxy in the request path records exact per-request usage
+    # (metric 3a); the treatment delta vs raw is the AGENTS.md and nothing else.
+    cd "$SANDBOX"
+    # $ROOT is benchmarks/paradigm (see header); se-harness hangs off run/.
+    bash "$ROOT/run/se-harness/assemble.sh" \
+      "$ROOT/run/se-harness" > "$SANDBOX/AGENTS.md"
+    CAP_PORT="${PARADIGM_CAPTURE_PORT:-4102}"
+    PARADIGM_CAPTURE_LOG="$OUT/capture.jsonl" \
+      node "$ROOT/run/capture-proxy.mjs" "$SERVER_BASE" > "$OUT/capture-proxy.log" 2>&1 &
+    CAP_PID=$!
+    for _ in $(seq 1 10); do
+      curl -s -o /dev/null -m 1 "http://127.0.0.1:${CAP_PORT}/v1/models" 2>/dev/null && break
+      sleep 1
+    done
+    cat > opencode.json <<EOF
+{
+  "\$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "paradigm-fleet": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Paradigm Fleet (se-style)",
+      "options": { "baseURL": "http://127.0.0.1:${CAP_PORT}/v1" },
+      "models": { "${MODEL_ID}": { "name": "${MODEL_ID}" } }
+    }
+  },
+  "model": "paradigm-fleet/${MODEL_ID}"
+}
+EOF
+    log "running opencode headless (se-style harness, frozen evolved layers; capture :$CAP_PORT)"
+    timeout "$TIMEOUT_S" opencode run "$BRIEF_TEXT" > "$OUT/agent.log" 2>&1
+    RC=$?
+    log "opencode exit: $RC"
+    kill "$CAP_PID" 2>/dev/null || true
     copy_artifact
     ;;
 
@@ -219,4 +280,11 @@ END_S="${EPOCHREALTIME%%.*}"
 # for its wallMs aggregate — the old wallMs field here actually held seconds,
 # which is exactly the unit bug the collector had to paper over.
 echo "{\"arm\":\"$ARM\",\"run\":\"$RUN\",\"wallS\":$((END_S - START_S))}" > "$OUT/meta.json"
+# Token deltas for THIS run (server-side, arm-agnostic — see snapshot_totals).
+TOTALS_AFTER="$(snapshot_totals)"
+node -e '
+  const [b, a] = process.argv.slice(1).map((x) => JSON.parse(x));
+  const d = (k) => (a[k] != null && b[k] != null ? a[k] - b[k] : null);
+  console.log(JSON.stringify({ requestsDelta: d("requests"), promptTokensDelta: d("prompt"), decodeMsDelta: d("decodeMs") }));
+' "$TOTALS_BEFORE" "$TOTALS_AFTER" > "$OUT/tokens.json"
 log "done in $((END_S - START_S))s"

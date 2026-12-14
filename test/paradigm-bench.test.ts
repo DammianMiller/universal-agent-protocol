@@ -4,7 +4,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateManifest } from '../src/delivery/interaction/manifest.js';
 import type { InteractionManifest } from '../src/delivery/interaction/types.js';
-import { aggregate } from '../benchmarks/paradigm/run/collect.mjs';
+import { aggregate, countToolCalls, sumCapture } from '../benchmarks/paradigm/run/collect.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MANIFEST_PATH = join(HERE, '..', 'benchmarks', 'paradigm', 't4', 'manifest.json');
@@ -51,5 +51,44 @@ describe('paradigm-bench collector', () => {
     ]);
     const uap = report.arms.find((a) => a.arm === 'uap-agile');
     expect(uap).toMatchObject({ runs: 2, accepted: 2, avgWallMs: 447_000 });
+  });
+
+  it('counts tool calls with the preregistered ANSI-stripped marker regex', () => {
+    // Frozen before any se-style run (docs/plans/searchevo-benchmark.md):
+    // after ANSI stripping, `← ` (tool) and `$ ` (shell) lines count;
+    // assistant-turn markers (`> build ·`) and prose do not.
+    const log = [
+      '\x1b[0m> build · Qwen4-35B-A3B',
+      '\x1b[0m← \x1b[0mWrite probe.txt',
+      '\x1b[0m$ \x1b[0mls -la probe.txt',
+      'Done. Created `probe.txt`.',
+    ].join('\n');
+    expect(countToolCalls(log)).toBe(2);
+    expect(countToolCalls('no markers here\njust prose')).toBe(0);
+  });
+
+  it('sums capture.jsonl exactly and counts a torn line as one unattributed request', () => {
+    const capture = [
+      '{"ts":1,"prompt_tokens":24,"completion_tokens":16,"cached_tokens":0}',
+      '{"ts":2,"prompt_tokens":10,"completion_tokens":5,"cached_tokens":3}',
+      '{"ts":3,"prompt_tokens":7,"completion_tok', // torn: proxy killed mid-write
+    ].join('\n');
+    // The torn line bumps requests but contributes NO tokens: inventing a
+    // completion count from a half-read line is exactly what the collector
+    // must never do (preregistration: nothing estimated, only measured).
+    expect(sumCapture(capture)).toEqual({ prompt: 34, completion: 21, requests: 3 });
+  });
+
+  it('aggregates per-accepted-run efficiency: a cheap failed run is not efficiency', () => {
+    const report = aggregate([
+      { task: 't4', arm: 'se-style', run: '1', accepted: true, toolCalls: 10, completionTokens: 400, wallMs: 1, failedProbes: [], lapseRequirements: [] },
+      { task: 't4', arm: 'se-style', run: '2', accepted: false, toolCalls: 2, completionTokens: 50, wallMs: 1, failedProbes: [], lapseRequirements: [] },
+      { task: 't4', arm: 'raw-opencode', run: '1', accepted: true, toolCalls: 30, completionTokens: 900, wallMs: 1, failedProbes: [], lapseRequirements: [] },
+    ]);
+    const se = report.arms.find((a) => a.arm === 'se-style');
+    const raw = report.arms.find((a) => a.arm === 'raw-opencode');
+    // denominator is ACCEPTED runs only: (10)/(1), not (10+2)/(2)
+    expect(se).toMatchObject({ toolCallsPerAccepted: 10, completionTokensPerAccepted: 400, avgToolCalls: 6 });
+    expect(raw).toMatchObject({ toolCallsPerAccepted: 30, completionTokensPerAccepted: 900 });
   });
 });

@@ -410,6 +410,40 @@ function spawnJourneyStep(
   return r;
 }
 
+/**
+ * Model-authored cli journeys frequently write the FLAG as argv[0]
+ * ("--help"): the author means "run THIS project's CLI with these flags",
+ * but a verbatim spawn would exec a file named `--help` — ENOENT, the same
+ * unsatisfiable-gate class the python→python3 fallback below already
+ * handles. When argv[0] starts with '-' it is a flag, not an interpreter:
+ * prepend the project's own CLI (package.json `bin` → dist entry) when that
+ * entry exists on disk. An explicit-binary journey is returned untouched.
+ * Exported for tests (this bug burned real deliver turns as the `cli-help`
+ * user-path gate).
+ */
+export function injectCliArgv(argv: string[], projectRoot: string): { argv: string[]; injected: boolean } {
+  if (argv.length === 0 || !argv[0].startsWith('-')) return { argv, injected: false };
+  const cliEntry = distCliEntry(projectRoot);
+  if (!cliEntry) return { argv, injected: false };
+  return { argv: [process.execPath, cliEntry, ...argv], injected: true };
+}
+
+/** package.json `bin` → the project's dist CLI entry, absolute, only when it
+ * exists (a missing build must NOT silently turn into a different failure). */
+function distCliEntry(projectRoot: string): string | null {
+  try {
+    const pkg = JSON.parse(readFileSync(join(projectRoot, 'package.json'), 'utf8')) as {
+      bin?: string | Record<string, string>;
+    };
+    const raw = typeof pkg.bin === 'string' ? pkg.bin : Object.values(pkg.bin ?? {}).find((v) => v.endsWith('.js'));
+    if (!raw) return null;
+    const entry = join(projectRoot, raw);
+    return existsSync(entry) ? entry : null;
+  } catch {
+    return null;
+  }
+}
+
 function runCliPath(path: UserPath, ctx: RunContext): PathResult {
   const steps: StepResult[] = [];
   let failed = false;
@@ -423,7 +457,8 @@ function runCliPath(path: UserPath, ctx: RunContext): PathResult {
     try {
       if (step.run !== undefined) {
         lastArgv = step.run.argv;
-        const r = spawnJourneyStep(step.run.argv, ctx, step.run);
+        const injected = injectCliArgv(step.run.argv, ctx.projectRoot);
+        const r = spawnJourneyStep(injected.argv, ctx, step.run);
         if (r.error) {
           // A spawn failure (ENOENT interpreter, ETIMEDOUT) used to surface
           // as an opaque `exit=null` at the NEXT step — an unsatisfiable gate
@@ -436,7 +471,8 @@ function runCliPath(path: UserPath, ctx: RunContext): PathResult {
             step: label,
             ok: false,
             observed:
-              `spawn failed: ${r.error.message} (argv[0]='${step.run.argv[0]}' — ` +
+              `spawn failed: ${r.error.message} (argv[0]='${injected.argv[0]}'` +
+              `${injected.injected ? ` — injected for declared flag-first argv[0]='${step.run.argv[0]}'` : ''} — ` +
               `if ENOENT, that interpreter does not exist on this box; fix the manifest)`.slice(0, 300),
           });
           failed = true;
@@ -449,7 +485,7 @@ function runCliPath(path: UserPath, ctx: RunContext): PathResult {
         steps.push({
           step: label,
           ok: true,
-          observed: `exit=${String(lastExit)}${via ? ` via=${via}` : ''} stdout=${lastStdout.slice(0, 120)}`,
+          observed: `exit=${String(lastExit)}${injected.injected ? ' via=cli-inject' : ''}${via ? ` via=${via}` : ''} stdout=${lastStdout.slice(0, 120)}`,
         });
       } else if (step.expect_exit !== undefined) {
         const ok = lastExit === step.expect_exit;
