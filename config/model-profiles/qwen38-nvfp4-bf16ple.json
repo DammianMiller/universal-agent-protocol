@@ -1,0 +1,63 @@
+{
+  "_profile": "qwen38-nvfp4-bf16ple",
+  "_description": "Qwen3.8-Flash-Next on the strata NVIDIA-NVFP4 arm with Unsloth's lossless engram-BF16 PLE table (uap-strata-nvfp4-server, panel arm strata-nvfp4, the unbug recipe x.com/unbug s.2132171249849975293, live 2026-12-14). The per-session cap profile for THAT arm: its pool is 131072 cells (one rail, live /slots), so context_window sits 16384 cells under it — the same margin doctrine qwen38 applies to a 131072-pool arm. Deliberately NOT qwen38-nvfp4: that profile spans the basalt/infernix NVFP4 arms whose 262144-cell pools carry the 245760 cap, and applying it here would let sessions size past this arm's pool.",
+  "_engine": "Strata 0.2.29 tree, stock engine 0.1.73 (NVFP4-native, 142 nvfp4 symbols), unit uap-strata-nvfp4-server.service on :8080. Pack Maximilian228/Qwen3.8-Flash-Next-NVIDIA-NVFP4-Strata (ModelOpt NVFP4 routed experts, bit-exact repack) + Unsloth engram-BF16 PLE (lossless, 102.4 GB, --ple-io mmap — OS page-cached, NOT mlock) + Qwen's own MTP draft head (spec 4 / spec-min-p 0.5), int8 KV resident 32768, CPU vision via the shared mmproj-F16, STRATA_ROUTE_TAIL_SKIP=0. Measured 2026-12-14: decode ~117 tok/s, prefill 2090 tok/s @4K, smoke 4/4. See the model registry's qwen3.8-flash-next family, configs.strata-nvfp4-bf16ple.",
+  "_no_model_field": "Deliberately NO top-level model field: the proxy rewrites the wire model to the profile's model when one is present, and this profile must pass the REQUESTED id through unchanged — the Droid/opencode/claude listings pin qwen3.8-flash-next-nvidia-nvfp4-bf16ple, and a model field here (say the qwen38 alias) would silently reroute every request onto that other arm, the exact trap the inkling2 provider comment documents. The proxy maps every requested id onto whichever arm serves :8080, so when a different arm is resident the id is served by it under its own tolerance — the fleet-wide wire-id doctrine, not this profile's concern.",
+  "max_tokens": 49152,
+  "_max_tokens_comment": "The arm's client-facing output cap (panel client_caps.output 49152) — the completion budget the proxy applies. Flash-Next emits chain-of-thought in a separate reasoning field that spends completion budget invisibly (the qwen38 doctrine), so the budget stays generous; the proxy still clamps tool turns to PROXY_TOOL_TURN_MAX_TOKENS=32768 regardless.",
+  "temperature": 0.3,
+  "top_p": 0.9,
+  "top_k": 20,
+  "min_p": 0.05,
+  "repetition_penalty": 1.0,
+  "_sampling_comment": "Carried from qwen38 unchanged: UAP's tool-call-tuned values, not the vendor chat defaults. Re-tune with `uap tune` before changing them.",
+  "stop_sequences": [
+    "<|im_end|>"
+  ],
+  "timeout_ms": 300000,
+  "context_window": 114688,
+  "_context_window_comment": "PER-SESSION CAP, LOAD-BEARING, sized for THIS arm's pool: 131072 cells (live /slots 2026-12-14) minus the 16384-cell engine margin — the same arithmetic the qwen38 profile applies to a 131072-pool arm. The proxy's detection reads slots[0].n_ctx and would otherwise hand clients the whole pool; the opencode provider, the codex profile and the claude-local-nvfp4bf16 wrapper that sync-local-agent-configs.sh writes send this profile by header (opencode/claude) or carry the cap client-side (codex model_context_window, Droid maxContextLimit — Droid cannot send headers).",
+  "optimize_for_tool_calls": true,
+  "mode_switch_buffer_tokens": 500,
+  "enable_thinking": true,
+  "_thinking_comment": "Top-level; the proxy probes the backend and adapts (PROXY_CHAT_TEMPLATE_KWARGS=auto|on|off), correct across the strata engines.",
+  "dynamic_temperature": {
+    "enabled": true,
+    "decay": 0.5,
+    "floor": 0.2,
+    "_comment": "On retry, temp = max(floor, base_temp * decay^attempt). Carried from qwen38."
+  },
+  "tool_call_batching": {
+    "enabled": true,
+    "system_prompt_suffix": "When multiple tools are needed, call ALL of them in a single response. Do not call one tool and wait - emit all tool calls together.",
+    "_comment": "Carried from qwen38: reduces round-trips by encouraging multi-tool emission in one turn."
+  },
+  "concurrency": {
+    "max_parallel_requests": 1,
+    "_comment": "The serving arm runs ONE rail (live /slots 2026-12-14: a single slot over the shared 131072-cell pool). Request concurrency stays with the rail: PROXY_CONCURRENCY_LIMIT=1, UAP_MODEL_SLOTS=1 (the move-together rule). Session admission stays a queue-depth knob at the durable default 4 — contention degrades to queueing (idle sessions prune at the 90s TTL, waiters force-admit at 300s by evicting the LRU admission), not pool corruption.",
+    "kv_capacity_shared": true,
+    "_kv_shared_comment": "One rail, one pool: trivially shared."
+  },
+  "server_optimization": {
+    "kv_dtype": "int8",
+    "_kv_dtype_comment": "int8 KV with 32768 resident cells (--kv int8 --kv-resident 32768); the pool is the full 131072 (--max-context 131072).",
+    "prefill_chunk": 2048,
+    "max_context": 131072,
+    "kv_capacity": 131072,
+    "_capacity_comment": "Whole pool, one rail (131072 — the strata-nvfp4 arm, live /slots 2026-12-14). Per-session allowance is context_window above (114688, deliberately under the pool).",
+    "parallel_rails": 1,
+    "speculative_decoding": {
+      "enabled": true,
+      "type": "mtp",
+      "draft_model": "",
+      "draft_max": 4,
+      "draft_conf": 0.5,
+      "_comment": "The arm drafts with the pack's own MTP head (--mtp mtp/) at spec 4 / spec-min-p 0.5 — the posture the 2026-12-14 measured decode (~117 tok/s) was taken at. No external draft artifact (draft_model empty by reality). Update this pin on every posture change."
+    },
+    "_comment": "The flags the serve unit actually runs with (strata-qwen38-nvfp4-bf16ple.json), recorded so a rebuild reproduces the measured behaviour."
+  },
+  "routing": {
+    "endpoint": "http://127.0.0.1:4000/v1",
+    "_comment": "Route through the anthropic-proxy, NOT the :8080 arm directly — the proxy applies the tool/finalize guardrails and, via this profile, the per-session context window clients size their history to. Clients select this profile with the header 'x-uap-model-profile: qwen38-nvfp4-bf16ple' (or a uap_model_profile body param); no model field is sent, so the requested wire id passes through."
+  }
+}
