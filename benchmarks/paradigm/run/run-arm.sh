@@ -76,6 +76,23 @@ rm -rf "$SANDBOX"
 mkdir -p "$SANDBOX"
 TOTALS_BEFORE="$(snapshot_totals)"
 
+# Optional exact-usage capture for ALL arms (PARADIGM_CAPTURE=1): a capture
+# proxy sits in front of $MODEL_BASE so every arm that talks to the model
+# endpoint directly is logged per-request. uap-agile keeps its own
+# deliver-side accounting. The se-style branch reuses this instance.
+if [ "${PARADIGM_CAPTURE:-0}" = "1" ]; then
+  CAP_PORT="${PARADIGM_CAPTURE_PORT:-4102}"
+  PARADIGM_CAPTURE_LOG="$OUT/capture.jsonl" \
+    node "$ROOT/run/capture-proxy.mjs" "$MODEL_BASE" > "$OUT/capture-proxy.log" 2>&1 &
+  CAP_ALL_PID=$!
+  for _ in $(seq 1 10); do
+    curl -s -o /dev/null -m 1 "http://127.0.0.1:${CAP_PORT}/v1/models" 2>/dev/null && break
+    sleep 1
+  done
+  MODEL_BASE="http://127.0.0.1:${CAP_PORT}/v1"
+  log "capture proxy :${CAP_PORT} in front of $MODEL_BASE (all-arm usage capture)"
+fi
+
 case "$ARM" in
   raw-opencode)
     cd "$SANDBOX"
@@ -146,14 +163,18 @@ EOF
     # $ROOT is benchmarks/paradigm (see header); se-harness hangs off run/.
     bash "$ROOT/run/se-harness/assemble.sh" \
       "$ROOT/run/se-harness" > "$SANDBOX/AGENTS.md"
-    CAP_PORT="${PARADIGM_CAPTURE_PORT:-4102}"
-    PARADIGM_CAPTURE_LOG="$OUT/capture.jsonl" \
-      node "$ROOT/run/capture-proxy.mjs" "$SERVER_BASE" > "$OUT/capture-proxy.log" 2>&1 &
-    CAP_PID=$!
-    for _ in $(seq 1 10); do
-      curl -s -o /dev/null -m 1 "http://127.0.0.1:${CAP_PORT}/v1/models" 2>/dev/null && break
-      sleep 1
-    done
+    if [ "${PARADIGM_CAPTURE:-0}" != "1" ]; then
+      # No global capture instance: start a private one for this arm.
+      CAP_PORT="${PARADIGM_CAPTURE_PORT:-4102}"
+      PARADIGM_CAPTURE_LOG="$OUT/capture.jsonl" \
+        node "$ROOT/run/capture-proxy.mjs" "$SERVER_BASE" > "$OUT/capture-proxy.log" 2>&1 &
+      CAP_PID=$!
+      for _ in $(seq 1 10); do
+        curl -s -o /dev/null -m 1 "http://127.0.0.1:${CAP_PORT}/v1/models" 2>/dev/null && break
+        sleep 1
+      done
+      MODEL_BASE="http://127.0.0.1:${CAP_PORT}/v1"
+    fi
     cat > opencode.json <<EOF
 {
   "\$schema": "https://opencode.ai/config.json",
@@ -161,18 +182,18 @@ EOF
     "paradigm-fleet": {
       "npm": "@ai-sdk/openai-compatible",
       "name": "Paradigm Fleet (se-style)",
-      "options": { "baseURL": "http://127.0.0.1:${CAP_PORT}/v1" },
+      "options": { "baseURL": "${MODEL_BASE}" },
       "models": { "${MODEL_ID}": { "name": "${MODEL_ID}" } }
     }
   },
   "model": "paradigm-fleet/${MODEL_ID}"
 }
 EOF
-    log "running opencode headless (se-style harness, frozen evolved layers; capture :$CAP_PORT)"
+    log "running opencode headless (se-style harness, frozen evolved layers; endpoint ${MODEL_BASE})"
     timeout "$TIMEOUT_S" opencode run "$BRIEF_TEXT" > "$OUT/agent.log" 2>&1
     RC=$?
     log "opencode exit: $RC"
-    kill "$CAP_PID" 2>/dev/null || true
+    [ -n "${CAP_PID:-}" ] && kill "$CAP_PID" 2>/dev/null
     copy_artifact
     ;;
 
@@ -287,4 +308,5 @@ node -e '
   const d = (k) => (a[k] != null && b[k] != null ? a[k] - b[k] : null);
   console.log(JSON.stringify({ requestsDelta: d("requests"), promptTokensDelta: d("prompt"), decodeMsDelta: d("decodeMs") }));
 ' "$TOTALS_BEFORE" "$TOTALS_AFTER" > "$OUT/tokens.json"
+[ -n "${CAP_ALL_PID:-}" ] && kill "$CAP_ALL_PID" 2>/dev/null
 log "done in $((END_S - START_S))s"

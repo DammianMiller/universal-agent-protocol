@@ -9,7 +9,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PARENT="$(cd "$HERE/.." && pwd)"                       # benchmarks/paradigm/run
-ROOT="$(cd "$PARENT/../.." && pwd)"
+ROOT="$(cd "$HERE/../../../.." && pwd)"
 HELDOUT="$ROOT/benchmarks/suites/real-gate-heldout"
 RESULTS="$PARENT/results"
 SANDBOX_BASE="${SEVO_SANDBOX_BASE:-/tmp/sevo-transfer}"

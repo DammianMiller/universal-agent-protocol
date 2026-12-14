@@ -4,6 +4,19 @@ Status: preregistered 2026-12-14, BEFORE any se-style run. Metrics, sources,
 diagnosis rules, and decision thresholds below are frozen before measurement.
 Spec: `.factory/specs/2026-12-14-benchmark-uap-vs-searchevo-style-harness-paradigm-bench.md`.
 
+## Amendment 1 (2026-12-14, operator instruction — before any measurement run)
+
+The model endpoint moves from `:8080` (basalt Qwen4-35B-A3B) to the fleet
+gateway `:4000`, whose served model is
+`qwen3.8-flash-next-nvidia-nvfp4-bf16ple` (the strata-nvfp4 arm). All three
+arms use the SAME endpoint, so the comparison still isolates the harness;
+the smoke that validated the plumbing (se-style smoke2, gate ACCEPTED) ran
+on the old endpoint and does not count as a measurement. Metric sources are
+unchanged except: capture is enabled for ALL arms via `PARADIGM_CAPTURE=1`
+(every arm that talks to the endpoint directly gets exact per-request
+usage), because the gateway has no server-side `/metrics` totals. Runs are
+still sequential, one sandbox each.
+
 ## What prompted this
 
 TeksEdge (x.com/TeksEdge/status/2132015163674952060, 2026-12-13)boosts

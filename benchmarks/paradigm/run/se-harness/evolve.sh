@@ -11,7 +11,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PARENT="$(cd "$HERE/.." && pwd)"
-ROOT="$(cd "$PARENT/../.." && pwd)"
+ROOT="$(cd "$HERE/../../../.." && pwd)"                # worktree root (se-harness is 4 deep)
 PRACTICE="$ROOT/benchmarks/suites/real-gate-medium"
 LEDGER="$HERE/ledger.jsonl"
 SANDBOX_BASE="${SEVO_SANDBOX_BASE:-/tmp/sevo-evolve}"
