@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# sevo-bench measurement campaign — executes the preregistered runs in order:
+#   1. T4: raw-opencode, uap-agile, se-style x <runs> runs each, each run
+#      evaluated by the frozen outer gate immediately after it finishes.
+#   2. collect.mjs once at the end (aggregates all arms into report.md/json).
+#   3. Transfer suite: frozen evolved se-harness vs raw on real-gate-heldout.
+# The model endpoint and id come from the environment (Amendment 1: the
+# fleet gateway :4000, qwen3.8-flash-next-nvidia-nvfp4-bf16ple) and are the
+# SAME for every arm. Runs are sequential — server-side deltas and capture
+# attribution both assume it.
+#
+#   campaign-sevo.sh <run-id> [runs-per-arm]   (default 5)
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"                  # benchmarks/paradigm/run
+RUN="${1:?run id required}"
+N="${2:-5}"
+export PARADIGM_CAPTURE="${PARADIGM_CAPTURE:-1}"
+
+log() { echo "[campaign-${RUN}] $*"; }
+
+for ARM in raw-opencode uap-agile se-style; do
+  for i in $(seq 1 "$N"); do
+    log "T4 ${ARM} r${i}"
+    bash "$HERE/run-arm.sh" "$ARM" "${RUN}-r${i}" t4 || log "run-arm ${ARM} r${i} exited nonzero"
+    bash "$HERE/evaluate.sh" "$ARM" "${RUN}-r${i}" t4 || log "evaluate ${ARM} r${i} exited nonzero"
+  done
+done
+node "$HERE/collect.mjs" || log "collect exited nonzero"
+log "T4 campaign complete — running transfer"
+bash "$HERE/se-harness/run-transfer.sh" "${RUN}-transfer" || log "transfer exited nonzero"
+log "campaign complete"
