@@ -31,7 +31,7 @@ for ARM in raw-opencode uap-agile se-style; do
     bash "$HERE/evaluate.sh" "$ARM" "${RUN}-r${i}" t4 || log "evaluate ${ARM} r${i} exited nonzero"
   done
 done
-node "$HERE/collect.mjs" || log "collect exited nonzero"
+node "$HERE/collect.mjs" "${RUN}-" || log "collect exited nonzero"
 log "T4 campaign complete — running transfer"
 bash "$HERE/se-harness/run-transfer.sh" "${RUN}-transfer" || log "transfer exited nonzero"
 log "campaign complete"

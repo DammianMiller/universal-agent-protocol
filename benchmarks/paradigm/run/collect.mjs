@@ -181,7 +181,12 @@ function md(report) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const rows = collect();
+  // Optional run-id prefix filter: `node collect.mjs sevo1-` reports ONLY
+  // that campaign's runs. Required whenever older runs sit in results/ —
+  // the Dec-06 first pass used a different model endpoint, and mixing
+  // endpoints into one per-arm aggregate would corrupt the comparison.
+  const prefix = process.argv[2] ?? '';
+  const rows = collect().filter((r) => !prefix || String(r.run ?? '').startsWith(prefix));
   const report = aggregate(rows);
   writeFileSync(join(ROOT, 'results', 'report.json'), JSON.stringify(report, null, 2));
   writeFileSync(join(ROOT, 'results', 'report.md'), md(report));
