@@ -15,12 +15,13 @@ HERE="$(cd "$(dirname "$0")" && pwd)"                  # benchmarks/paradigm/run
 RUN="${1:?run id required}"
 N="${2:-5}"
 export PARADIGM_CAPTURE="${PARADIGM_CAPTURE:-1}"
-# Amendment 1: every arm shares the fleet gateway (:4000). uap-agile's
-# deliver routes its local-auto model through UAP_PROXY_ENDPOINT, so point
-# it at the SAME gateway and pin the model id (the gateway's served model)
-# — otherwise the governed arm silently benchmarks a different endpoint.
-export UAP_PROXY_ENDPOINT="${UAP_PROXY_ENDPOINT:-${PARADIGM_MODEL_BASE:-http://127.0.0.1:4000/v1}}"
-export UAP_DELIVER_MODEL="${UAP_DELIVER_MODEL:-${PARADIGM_MODEL_ID:-qwen3.8-flash-next-nvidia-nvfp4-bf16ple}}"
+# Amendment 3: every arm shares the raw :8080 endpoint. uap-agile's deliver
+# routes its model through UAP_PROXY_ENDPOINT; the MODEL must be the PRESET
+# 'local-auto' (resolves the served model from the endpoint at call time) —
+# a raw model id is not a preset and deliver exits 2 (measured: all five
+# uap-agile sevo1 runs died in ~2s with "Unknown model preset").
+export UAP_PROXY_ENDPOINT="${UAP_PROXY_ENDPOINT:-${PARADIGM_MODEL_BASE:-http://127.0.0.1:8080/v1}}"
+export UAP_DELIVER_MODEL="${UAP_DELIVER_MODEL:-local-auto}"
 
 log() { echo "[campaign-${RUN}] $*"; }
 
