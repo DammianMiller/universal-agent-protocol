@@ -1,78 +1,71 @@
-# Paradigm-bench T4 — first measured results (2026-12-06)
+# sevo-bench T4 results — campaign `sevo1` (2026-12-15)
 
-Protocol: `docs/plans/agentic-paradigm-port-and-benchmark.md` (PR #1016). Task
-T4 = the MetaGPT/ChatDev one-sentence-game showcase, brief frozen at
-`briefs/t4-game.md`, outer evaluation frozen at `t4/manifest.json`
-(7 probes P1–P7 ⇐ requirements R1–R9, specHash `t4-frozen-outer-v1`).
-Model FIXED across arms: the fleet's Qwen4-35B-A3B (basalt qwen4-nvfp4 on
-:8080). Raw `verify-raw.json` per run is the evidence; `report.md`/`report.json`
-are the collector's aggregation.
+Preregistration: `docs/plans/searchevo-benchmark.md` (Amendments 1–3, current truth = Am 3).
+Endpoint: every arm on the raw `:8080` engine (strata-nvfp4, qwen3.8-flash-next-nvfp4-bf16ple);
+uap-agile's treatment = UAP-delivered loop with `UAP_PROXY_ENDPOINT=:8080/v1` (`local-auto` preset).
+Frozen thresholds: UAP matches-or-beats se-style iff median toolCallsPerAccepted(uap) ≤ 1.1× se-style
+AND acceptance within 10pp; harness lift vs raw iff ≥20% tool-call drop at non-worse acceptance.
 
-| arm | runs | accepted | rate | avg wall | intent lapses |
+## T4 grid (5 runs per arm, fresh sandbox per run)
+
+| arm | accepted | acceptance | avg wall | tool calls/run | tok/run in→out (accepted) |
 |---|---|---|---|---|---|
-| raw-opencode | 2 | 2 | 100% | 107s | none |
-| uap-agile (UAP deliver, governed) | 2 | 1 | 50% | 2055s | R5 |
-| chatdev (native SOP, v1.1.1) | 1 | 0 | 0% | 31s | R1–R9 (no code produced) |
+| raw-opencode | 5/5 | 100% | 456s | 35.8 | 1.43M → 29.7K |
+| se-style | 5/5 | 100% | 842s | 43 | 2.26M → 85.6K |
+| uap-agile | 0/5 (see below) | 0% | 6302s* | n/a | n/a (attempts burned ≈3.33M in / 738.6K out across 5) |
 
-## What each cell means
+*uap-agile attempt-1 wall dominated by harness-side kills (launcher timeout, zombie-mission
+hijack); discarded batch archived at `results/discarded-uap-agile-sevo1-attempt1/`.
 
-- **raw-opencode 2/2 (100%, ~107s).** The un-governed raw agent, pointed at
-  the same model, satisfied the frozen outer gate both runs. Fastest arm.
-- **uap-agile 1/2 (50%, ~2055s).**
-  - r1 **PASSED all 7 frozen probes** (wall 754s): the governed pipeline can
-    produce a frozen-gate-valid artifact end to end.
-  - r2 **failed only P5** (`score rises on a driven pipe pass`, R5). The
-    mission's INNER gates reached 100% three separate times (turns 1/4/5
-    across its restarts) while the FROZEN OUTER eval failed the same
-    requirement — the inner/outer divergence the protocol was built to
-    measure, captured live.
-  - Ops findings from r2 (recorded, not hidden): the mission kept iterating
-    past its green gate and never formally closed ("not delivered" at 28
-    turns); its post-green model escalation targets the strata service, which
-    is inactive — escalation turns each burned ~170s on a dead endpoint.
-- **chatdev 0/1 (0%, 31s).** The SOP chat chain ran to completion (25
-  utterances, ~156k tokens; its own test phase claimed "run successfully
-  without errors") but **extracted 0 code lines** — no game artifact. The
-  phase pipeline's outputs did not parse into code with this model on this
-  task. Not a blocked run: the arm executed and was measured.
+## Threshold verdicts (preregistered, frozen)
 
-## Client-compat adapters (documented, capability-neutral)
+- **Harness lift (se-style vs raw): NOT MET.** Acceptance equal (100% both) but tool calls
+  +20% (43 vs 35.8), wall +85%, input tokens +58%. The frozen evolved layers did not pay for
+  themselves on T4.
+- **UAP matches-or-beats se-style: NOT EVALUABLE yet.** No accepted uap-agile run exists; the
+  toolCallsPerAccepted comparison needs ≥5 runs with verdicts (attempt-2 rerun in progress).
 
-ChatDev v1.1.1 is a 2023 codebase; three mechanical adaptations were needed
-before its chain would even address the fleet model (all logged in
-`run-arm.sh`):
+## Transfer suite (held-out tasks, 2 arms × 17)
 
-1. Upstream requirements bug: `install==1.3.5` is not a PyPI package —
-   that one line removed; everything else installs per its README.
-2. Python 3.10 venv: the era's pins (pyyaml 6.0, yarl 1.9.2, multidict 6.0.4)
-   ship no cp312 wheels and their C sources fail against 3.12 headers.
-3. `OPENAI_API_BASE` (the 0.27.x name) alongside `OPENAI_BASE_URL`; and the
-   chain routed through the think-stripping proxy (:4002) because the 2023
-   OpenAI client crashes on the modern `reasoning_content` field the raw
-   endpoint returns. Same model, same hardware — a field-compat shim, not a
-   capability change.
+| arm | pass |
+|---|---|
+| raw | 15/17 |
+| se-style | **16/17** |
 
-## Infrastructure findings (uplifts shipped in this branch)
+se-style wins generalization (16 vs 15 held-out tasks) despite losing the cost metrics on T4 —
+an honest split result: the evolved harness generalizes better but costs more per run.
 
-- basalt needs `--grammar --gbnf-grammar on` for UAP's grammar-constrained
-  client path (systemd drop-in, backup in `.uap-backups/2026-12-06/`).
-- The proxy must not inject a GBNF grammar on requests that carry their own
-  `response_format` json contract — engines mapping `response_format` to
-  `grammar_schema` reject the pair (HTTP 400, surfaced as endless 529
-  retries). Guard + 4 pytest in `test_proxy_thinking_grammar_response_format.py`.
-- `_fit_max_tokens_to_context`: clamp max_tokens to the room left; engines
-  that refuse truncation 400 forever once the prompt approaches the window.
-- `UAP_PROXY_ENDPOINT`: preset endpoint override so a second proxy instance
-  can serve a workload without restarting the protected :4000 service.
-- `uap deliver` DETACHES its mission; runners must await it (fresh sandbox
-  per run + bounded await loop in run-arm.sh).
+## uap-agile attempt-1: what actually happened (root-caused)
+
+1. `UAP_DELIVER_MODEL` must be the `local-auto` preset — a raw model id makes deliver exit 2
+   (first batch: 5 runs dead in ~2s).
+2. Launcher budgets: the deliver launcher can stay foreground for the WHOLE mission; killed at
+   1800s (mission still working at 2702s), then at 5400s (mission alive at 5881s, ~20 min/turn).
+3. Zombie-mission hijack: after a timeout kill, fresh `uap deliver` calls attached to the stale
+   registry mission and only FOLLOWED it — five runs produced no artifact of their own.
+4. Attempt-2 verdicts (r1, r2): real FAILs. Missions ran 2h10–2h17, hit "100% of gates"
+   internally, regressed, no-regress reverted to the turn-1 best, and the frozen T4 gate failed
+   the final artifact on P5 (score never increments on a driven pipe pass) and P6 (game over
+   unreachable). UAP's internal acceptance and the external behavioral gate disagree.
+
+## UAP fixes shipped from this evidence (PR #1026, merged)
+
+- Blueprint generation: loud `onError` + one retry (a silently-missing blueprint/scene contract
+  meant the loop iterated against structure-only rungs).
+- Per-turn execution rung evaluates the blueprint scene contract in the browser session it
+  already opens (both web paths; fail-open on probe error, blocking on real violations).
+- Greenfield capability arming: baseline pinned from the first measured per-turn reading so the
+  no-regress veto engages instead of sitting disarmed.
+- Convergence-stall breaker: 3 consecutive identical failing turns AFTER a model switch stop
+  the loop (designed stagnation mechanics keep their runway).
 
 ## Caveats
 
-- N is small (2/2/1) — this is the first live measurement of the protocol,
-  not a concluded comparison. r3+ per arm is queued follow-up work.
-- The uap-agile arm's two runs bracket its real behavior (one clean pass,
-  one inner/outer divergence); more runs will locate the rate between.
-- chatdev's single run: the 0-code-lines outcome is consistent across its
-  own logs but one run cannot distinguish variance from systematic
-  incompatibility. A second chatdev run is the highest-value follow-up.
+- All SearchEvo claims (arXiv 2612.15230) are context only — never same-ring; the se-style arm
+  is our re-implementation of the recipe on this ring, with evolved layers frozen before T4.
+- Evolution ran through the pre-correction gateway (accepted layer edits are protocol text);
+  noted as a limitation candidate in the prereg.
+- uap-agile r1 tokens were unrecoverable (killed launcher lost the totals baseline); collect
+  carries it as null per Amendment 2 — never invented.
+- COMPARISON.md SearchEvo row deliberately NOT written yet; it lands after the fixed-binary
+  uap-agile rerun produces evaluable runs.
