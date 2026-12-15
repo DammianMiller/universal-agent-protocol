@@ -165,14 +165,26 @@ EOF
     # Hijack guard (measured overnight: r2-r5 attached to an older in-flight
     # mission via the global registry and only FOLLOWED it, producing no
     # artifact): record the mission pid this launcher reported, and count the
-    # wait as live only while THAT pid exists.
+    # wait as live only while THAT pid exists. A scan that finds NOTHING with
+    # this sandbox cwd means the launcher is gone — break, don't spin to the
+    # deadline (measured: an empty-scan-continue bug stalled r1's wrap-up for
+    # hours after the mission had already finished).
     MISSION_PID=""
+    EMPTY_SCANS=0
     while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+      FOUND=""
       for p in $(pgrep -f "uap deliver" 2>/dev/null); do
-        [ "$(readlink /proc/$p/cwd 2>/dev/null)" = "$SANDBOX" ] && MISSION_PID="$p"
+        [ "$(readlink /proc/$p/cwd 2>/dev/null)" = "$SANDBOX" ] && FOUND="$p"
       done
-      [ -n "$MISSION_PID" ] && ! kill -0 "$MISSION_PID" 2>/dev/null && break
-      [ -z "$MISSION_PID" ] && sleep 5 && continue
+      if [ -z "$FOUND" ]; then
+        EMPTY_SCANS=$((EMPTY_SCANS + 1))
+        [ "$EMPTY_SCANS" -ge 2 ] && break
+        sleep 5
+        continue
+      fi
+      EMPTY_SCANS=0
+      MISSION_PID="$FOUND"
+      ! kill -0 "$MISSION_PID" 2>/dev/null && break
       sleep 20
     done
     UAP_PROXY_ENDPOINT="$UAP_PROXY_ENDPOINT" $UAP_BIN deliver --await-run >> "$OUT/agent.log" 2>&1 || true
