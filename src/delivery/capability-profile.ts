@@ -432,6 +432,34 @@ export const writeCapabilityCurrent = (root: string, p: CapabilityProfile): bool
 export const writeCapabilityBaseline = (root: string, p: CapabilityProfile): boolean => writeProfile(baselinePath(root), p);
 
 /**
+ * Greenfield capability arming: pin the run's capability baseline from the
+ * CURRENT reading when no baseline exists yet.
+ *
+ * A fresh-sandbox (greenfield) mission has no app to measure pre-run, so the
+ * pre-run pin correctly reports "not measured" and the no-regress capability
+ * veto sits disarmed for the whole run (measured: sevo-bench uap-agile r1/r2 —
+ * a gutted state was adopted as the run's "best" with no veto to stop it).
+ * The execution gate writes `.uap/capability/current.json` as a byproduct of
+ * each turn's browser session, so the FIRST measured turn is exactly when a
+ * baseline becomes meaningful: pin it then, and the veto arms from the next
+ * turn onward.
+ *
+ * Returns 'pinned' | 'already-armed' | 'unmeasured'. Fail-soft by contract:
+ * never throws, never overwrites an existing baseline.
+ */
+export function armGreenfieldCapabilityBaseline(root: string): 'pinned' | 'already-armed' | 'unmeasured' {
+  try {
+    if (readCapabilityBaseline(root)) return 'already-armed';
+    const cur = readCapabilityCurrent(root);
+    if (!cur?.measured) return 'unmeasured';
+    writeCapabilityBaseline(root, cur);
+    return 'pinned';
+  } catch {
+    return 'unmeasured';
+  }
+}
+
+/**
  * Coerce an untrusted reading into a profile, or null.
  *
  * EVERY number here is attacker-controllable: the page under test is code a

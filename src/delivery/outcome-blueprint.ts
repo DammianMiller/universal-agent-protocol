@@ -100,6 +100,16 @@ export interface GenerateBlueprintOptions {
   executor: (prompt: string) => Promise<string>;
   repoHints?: string;
   persist?: boolean;
+  /**
+   * Observer for the fail-soft catch. Generation failing silently is how a
+   * mission ends up with NO acceptance anchors — the executor then iterates
+   * against structure-only gates and the behavioral contract is invisible
+   * until DONE (measured: sevo-bench uap-agile r1/r2 built behaviorally
+   * broken artifacts under 11 straight "100% of gates" turns). The default
+   * behavior is unchanged: fail-soft, return null — but a caller that passes
+   * onError hears about it.
+   */
+  onError?: (error: unknown) => void;
 }
 
 interface RawBlueprintSubsystem {
@@ -556,11 +566,17 @@ export async function generateOutcomeBlueprint(
         chunkCount: chunks.length,
       });
       const parsed = parseOutcomeBlueprint(await opts.executor(prompt));
-      if (!parsed) return null;
+      if (!parsed) {
+        opts.onError?.(new Error(`blueprint chunk ${index + 1}/${chunks.length}: executor output did not parse`));
+        return null;
+      }
       extracted.push(parsed);
     }
     const parsed = mergeBlueprintChunks(extracted);
-    if (!parsed) return null;
+    if (!parsed) {
+      opts.onError?.(new Error(`blueprint merge produced no valid blueprint from ${extracted.length} chunk(s)`));
+      return null;
+    }
     // Authority rule, enforced: an explicit external-dependency mandate in the
     // spec beats any derived self-containment/zero-external-request entry.
     const { blueprint: bp, dropped } = dropSpecContradictions(parsed, opts.instruction);
@@ -580,7 +596,8 @@ export async function generateOutcomeBlueprint(
       saveOutcomeBlueprint(opts.projectRoot, bp);
     }
     return bp;
-  } catch {
+  } catch (error) {
+    opts.onError?.(error);
     return null;
   }
 }

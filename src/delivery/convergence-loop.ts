@@ -896,6 +896,31 @@ interface TurnOutcome {
 }
 
 /**
+ * Identity of a FAILING turn for the convergence-stall breaker: which rungs
+ * failed, the first line of the ladder feedback, and the SET of files this
+ * turn touched. Deliberately coarse — turn prose varies (timestamps, model
+ * phrasing), but the failing rung set, the headline complaint, and the touched
+ * region are what "stuck on the same problem" means. The file set keeps this
+ * breaker disjoint from legitimate broad iteration: a model writing DIFFERENT
+ * files each turn against the same flat failure is exploring (the no-progress
+ * breaker's test pins that as alive); re-editing the SAME region against the
+ * SAME failure for three turns is the measured r1/r2 thrash.
+ * Returns null for passing/absent-ladder turns (nothing to stall on).
+ */
+function stallKey(outcome: TurnOutcome, filesApplied: readonly string[]): string | null {
+  if (outcome.ladder?.passed) return null;
+  const failing = (outcome.ladder?.results ?? [])
+    .filter((r) => !r.passed && !r.skipped)
+    .map((r) => r.id)
+    .sort()
+    .join(',');
+  const headline = (outcome.ladder?.feedback ?? outcome.applyError ?? '').trim().split('\n')[0] ?? '';
+  if (!failing && !headline) return null;
+  const files = [...filesApplied].sort().join(',').slice(0, 300);
+  return `${failing}|${headline.slice(0, 200)}|${files}`;
+}
+
+/**
  * Optional behavioral-completeness gate, run AFTER objective gates pass: judges
  * whether the spec's requirements are actually implemented and returns
  * `{ passed, feedback }` (feedback = the unmet criteria). Injected by the CLI so
@@ -1566,6 +1591,8 @@ export class ConvergenceLoop {
     let success = false;
     let finalOutput = '';
     let finalFeedback = '';
+    // Convergence-stall breaker state: the last 3 failing-turn signatures.
+    let stallHistory: string[] = [];
     let prevContext: Omit<PromptContext, 'instruction' | 'turn'> = { practices, principles, protectedFiles: protectedList };
     // GEPA reflect (S6): the live instruction fed to the PromptBuilder. A reflect
     // directive (IterationDirective.mutateInstruction) rewrites the APPROACH here
@@ -1818,6 +1845,44 @@ export class ConvergenceLoop {
         success = true;
         this.config.onIteration?.(record);
         break;
+      }
+
+      // Convergence-stall breaker (sevo-bench 2026-12-15): a run whose failing
+      // feedback is IDENTICAL for three consecutive turns is not converging —
+      // it is re-deriving the same dead end (measured: r1 burned 15 turns and
+      // r2 burned 22 re-planning around the same two behavioral failures,
+      // ~2h each, with the tier escalation re-firing every time). Stopping at
+      // the stall preserves the keep-best state for the end-of-run rollback
+      // instead of letting later regressive turns displace it, and returns
+      // hours of endpoint budget.
+      //
+      // Gated on a model switch ALREADY having happened: the designed
+      // stagnation machinery (escalation ladders, write narrowing, acceptance
+      // progress) acts WITHOUT a switch and needs its runway — every such flow
+      // fails turns with stable feedback on purpose (until-delivered extension
+      // arithmetic, escalation-practice e2e, failure-replay narrowing all pin
+      // exact turn counts). The breaker's territory is strictly the
+      // post-intervention loop: the executor was switched and the failure
+      // STILL repeats identically. Writes-only scope: the no-progress breaker
+      // (octopus stall, 2026-07-20) owns the unchanged-tree case; two breakers
+      // racing the same run makes their abort-turn arithmetic unpredictable.
+      const stallSignature = record.filesApplied.length > 0 ? stallKey(outcome, record.filesApplied) : null;
+      if (stallSignature) {
+        stallHistory = stallHistory.slice(-2);
+        stallHistory.push(stallSignature);
+        if (
+          modelEscalated &&
+          stallHistory.length >= 3 &&
+          stallHistory[0] === stallHistory[1] &&
+          stallHistory[1] === stallHistory[2]
+        ) {
+          finalFeedback =
+            `${finalFeedback ?? ''}\nConvergence stall: the same failure persisted for 3 consecutive ` +
+            `turns after the executor switch with no measurable change — stopping rather than burning the remaining budget.`.trim();
+          break;
+        }
+      } else {
+        stallHistory = [];
       }
 
       const directive = normalizeDirective(this.config.onIteration?.(record));
