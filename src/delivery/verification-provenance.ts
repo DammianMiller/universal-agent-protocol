@@ -28,7 +28,8 @@ export interface JudgePlan {
  * Decide who judges. PURE. Precedence:
  *  1. an explicitly-configured evaluator preset  → distinct
  *  2. operator opted into self-judge             → generator (distinct=false)
- *  3. configured escalation arm (distinct, known preset) → the escalation model
+ *  3. configured escalation arm (distinct, known preset, NOT under a local-auto
+ *     generator) → the escalation model
  *  4. cloud generator, distinct cheap judge avail → the distinct judge
  *  5. local/offline (no distinct reachable)       → generator (distinct=false)
  *
@@ -63,10 +64,16 @@ export function resolveJudgePlan(opts: {
   }
   // The escalation arm outranks the implicit cheap-judge default: setting it
   // is an explicit operator designation of the quality critic. It must be a
-  // KNOWN preset (stale ids fail soft) and actually distinct from the generator.
+  // KNOWN preset (stale ids fail soft) and actually distinct from the
+  // generator. EXCEPT when the generator is 'local-auto': an endpoint-resolved
+  // model cannot promise a pinned judge name exists on that endpoint (measured:
+  // sevo-bench uap-agile r3-r5 — the escalation judge resolved to a preset the
+  // auto endpoint never advertised), so a local-auto generator self-judges
+  // here the same way the offline rung does.
   if (
     opts.escalateModelId &&
     opts.escalateModelId !== opts.generatorId &&
+    opts.generatorId !== 'local-auto' &&
     opts.hasPreset(opts.escalateModelId)
   ) {
     return { judgeModelId: opts.escalateModelId, distinct: true, reason: 'escalation-judge' };

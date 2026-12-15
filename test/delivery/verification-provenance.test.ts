@@ -145,6 +145,20 @@ describe('resolveJudgePlan', () => {
     expect(p.judgeModelId).toBe('qwen38-27b');
   });
 
+  it('0.3: a local-auto generator skips the pinned escalation judge (endpoint-resolved models cannot promise pinned names exist)', () => {
+    const p = resolveJudgePlan({
+      evaluatorPresetId: null,
+      generatorId: 'local-auto',
+      generatorProvider: 'custom',
+      allowSelfJudge: false,
+      escalateModelId: 'qwen38-27b',
+      hasPreset: (id) => ['qwen38-27b', 'haiku-4.5'].includes(id),
+    });
+    expect(p.judgeModelId).toBe('local-auto');
+    expect(p.distinct).toBe(false);
+    expect(p.reason).toBe('offline-local-no-distinct-judge');
+  });
+
   it('0.3: a stale/unknown escalation preset fails soft to the offline fallback', () => {
     const p = resolveJudgePlan({
       evaluatorPresetId: null,
