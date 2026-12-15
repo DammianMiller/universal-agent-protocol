@@ -79,6 +79,7 @@ import {
   invalidateCapabilityBaseline,
   readCapabilityBaseline,
   readCapabilityCurrent,
+  armGreenfieldCapabilityBaseline,
   writeCapabilityBaseline,
   fpsOf,
   drawsPerFrame,
@@ -3744,6 +3745,32 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
         captureBestKeep(record, evidenceRoot);
         return undefined;
       },
+      (record) => {
+        // Greenfield capability arming: a fresh-sandbox mission has no app to
+        // measure pre-run, so pinCapabilityBaseline correctly reports "not
+        // measured" and the no-regress capability veto sits disarmed for the
+        // whole run (measured: sevo-bench uap-agile r1/r2 — a gutted state
+        // was adopted as the run's "best" with no veto to stop it). The
+        // execution gate writes .uap/capability/current.json as a byproduct
+        // of each turn's browser session, so the FIRST measured turn is
+        // exactly when a baseline becomes meaningful: pin it then, and the
+        // veto arms from the next turn onward. Fail-soft — never steer.
+        if (record.filesApplied.length > 0) {
+          const armed = armGreenfieldCapabilityBaseline(projectRoot);
+          if (armed === 'pinned') {
+            const cur = readCapabilityCurrent(projectRoot);
+            if (cur?.measured) {
+              console.log(
+                chalk.dim(
+                  `  capability baseline (greenfield, turn ${record.turn}): ` +
+                    `${fpsOf(cur).toFixed(1)} fps, ${drawsPerFrame(cur).toFixed(2)} draws/frame`
+                )
+              );
+            }
+          }
+        }
+        return undefined;
+      },
       repair ? (record) => repair.onIteration(record) : undefined,
       coordinator ? (record) => coordinator.onIteration(record) : undefined,
       escalation ? (record) => escalation.onIteration(record) : undefined
@@ -4051,13 +4078,36 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
     measureQueryComplexity(instruction, DELIVERY_COMPLEXITY_THRESHOLDS) !== 'simple'
   ) {
     try {
-      const bp =
-        loadOutcomeBlueprint(projectRoot) ??
-        (await generateOutcomeBlueprint({
+      // A blueprint (and with it the scene contract) is the mission's
+      // acceptance anchor: without it the loop iterates against
+      // structure-only rungs and the behavioral contract stays invisible
+      // until DONE (measured: sevo-bench uap-agile r1/r2 — 11 straight
+      // "100% of gates" turns on artifacts whose game logic never worked,
+      // because the blueprint generation had silently returned null and
+      // the catch swallowed it). So a null result is now LOUD, retried
+      // once, and — only if the retry also fails — the mission continues
+      // with an explicit warning instead of a silent gap.
+      const blueprintOnError = (error: unknown): void => {
+        const message = error instanceof Error ? error.message : String(error);
+        console.log(chalk.yellow(`  blueprint: generation failed — ${message}`));
+      };
+      let bp = loadOutcomeBlueprint(projectRoot);
+      if (!bp) {
+        bp = await generateOutcomeBlueprint({
           instruction,
           projectRoot,
           executor: blueprintRoleExecutor,
-        }));
+          onError: blueprintOnError,
+        });
+      }
+      if (!bp) {
+        bp = await generateOutcomeBlueprint({
+          instruction,
+          projectRoot,
+          executor: blueprintRoleExecutor,
+          onError: blueprintOnError,
+        });
+      }
       if (bp) {
         loopConfig.blueprintContract = formatBlueprintContract(bp);
         console.log(
@@ -4065,9 +4115,16 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
             `  blueprint: ${bp.subsystems.length} subsystem(s), ${bp.runtimeInvariants.length} invariant(s) (${roleRouting.blueprint.modelId}/${roleRouting.blueprint.source})`
           )
         );
+      } else {
+        console.log(
+          chalk.yellow(
+            '  blueprint: UNAVAILABLE after retry — this mission runs without its acceptance anchors (scene contract, fidelity targets). Behavioral gates will only bind at DONE.'
+          )
+        );
       }
-    } catch {
-      /* blueprint generation is a best-effort completeness aid */
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.log(chalk.yellow(`  blueprint: generation failed — ${message}`));
     }
   }
   // Say up front when the task names files this run cannot reach. Refusing the

@@ -38,6 +38,8 @@ import {
   writeCapabilityCurrent,
   type CapabilityProfile,
 } from './capability-profile.js';
+import { loadOutcomeBlueprint } from './outcome-blueprint.js';
+import { sampleSceneContract, type SceneProbeBrowser } from './scene-probe.js';
 
 /**
  * Env for spawned smoke-runs with secret-bearing vars stripped, mirroring
@@ -1039,6 +1041,8 @@ async function runCanvasLivenessCheck(
         all
       );
     }
+    const sceneFail = await sceneContractFailure(browser, capabilityRoot, start);
+    if (sceneFail) return withBrowserErrors(sceneFail, all);
     return null;
   } catch {
     return null; // any error → fail-open
@@ -1075,6 +1079,68 @@ function driverName(browser: BrowserDriver): string {
   return typeof browser.addInitScript === 'function' && typeof browser.evaluate === 'function'
     ? 'playwright'
     : 'unknown';
+}
+
+/**
+ * Per-turn behavioral probes: evaluate the project's outcome-blueprint scene
+ * contract in the SAME browser session the smoke just drove, and fail the rung
+ * when the live report violates it.
+ *
+ * Why here: the acceptance gate runs the scene probes only at DONE time, so a
+ * convergence loop iterated 11+ turns at "100% of gates" on artifacts whose
+ * game logic never worked (sevo-bench uap-agile r1/r2, 2026-12-15) — the
+ * per-turn rungs were structural and the behavioral contract was invisible
+ * until the end, which is also how keep-best snapshotted a gutted state as the
+ * run's "best". Folding the contract into the runtime tier gives the loop a
+ * per-turn behavioral signal (the rung's outputTail carries the failing
+ * assertion paths + messages, so the next executor prompt can aim at them).
+ *
+ * Fail-open by design: a missing/unreadable blueprint or a probe error returns
+ * null (no opinion) — a broken probe must never fabricate a red gate, matching
+ * this file's rule that a capability/profile error never changes a verdict.
+ * The contract binds only when the project actually declared one. Exported for
+ * direct unit testing — the web paths that call it need a live browser.
+ */
+export async function sceneContractFailure(
+  browser: BrowserDriver,
+  root: string | undefined,
+  startedAt: number
+): Promise<ExecutionResult | null> {
+  if (!root || typeof browser?.evaluate !== 'function') return null;
+  const driver: SceneProbeBrowser = {
+    evaluate: <T,>(script: string) => browser.evaluate!<T>(script),
+  };
+  let contract;
+  try {
+    contract = loadOutcomeBlueprint(root)?.sceneContract;
+  } catch {
+    return null;
+  }
+  if (!contract) return null;
+  try {
+    // Driver pre-flight: sampleSceneContract folds a THROWN evaluate into the
+    // report's `error` string, indistinguishable from the artifact's own
+    // failure to expose the report global. A broken driver must fail OPEN
+    // (no opinion), while a missing report global is a real contract
+    // violation — so prove the driver works before trusting the error path.
+    await driver.evaluate('1');
+    const report = await sampleSceneContract(driver, contract, undefined, 5000);
+    if (report.passed) return null;
+    const failed = report.results
+      .filter((r) => !r.passed)
+      .map((r) => `${r.path}: ${r.message}`.trim());
+    const detail = (report.error ? `scene report error: ${report.error}\n` : '') + failed.join('\n');
+    return {
+      passed: false,
+      exitCode: 1,
+      failureReason: `scene contract violated (${failed.length > 0 ? failed.length : 1} assertion(s))`,
+      outputTail: detail.slice(0, 4000),
+      durationMs: Date.now() - startedAt,
+      via: 'browser',
+    };
+  } catch {
+    return null; // probe error → no opinion, never a fabricated failure
+  }
 }
 
 /** Best-effort: a capability reading must never change an execution verdict. */
@@ -1307,6 +1373,8 @@ async function runWeb(
       // meaningful and the ordering rule ("never grade the capability of a build
       // that does not run") is satisfied structurally rather than by convention.
       if (capabilityRoot) await persistCapability(browser, capKey, capabilityRoot, entry);
+      const sceneFail = await sceneContractFailure(browser, capabilityRoot, start);
+      if (sceneFail) return sceneFail;
       return {
         passed: true,
         exitCode: 0,
