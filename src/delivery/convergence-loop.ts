@@ -1854,27 +1854,31 @@ export class ConvergenceLoop {
       // ~2h each, with the tier escalation re-firing every time). Stopping at
       // the stall preserves the keep-best state for the end-of-run rollback
       // instead of letting later regressive turns displace it, and returns
-      // hours of endpoint budget. Three is loose enough that a slow-but-real
-      // convergence (feedback changing each turn) is never cut.
+      // hours of endpoint budget.
       //
-      // Scoped to WRITING turns only: the no-progress circuit-breaker
-      // (octopus stall, 2026-07-20) already owns the unchanged-tree case, and
-      // two breakers racing on the same run makes their abort-turn arithmetic
-      // unpredictable. This breaker's territory is the worse one to leak:
-      // files ARE changing every turn, so the run LOOKS alive while it
-      // re-derives the same dead end.
+      // Gated on a model switch ALREADY having happened: the designed
+      // stagnation machinery (escalation ladders, write narrowing, acceptance
+      // progress) acts WITHOUT a switch and needs its runway — every such flow
+      // fails turns with stable feedback on purpose (until-delivered extension
+      // arithmetic, escalation-practice e2e, failure-replay narrowing all pin
+      // exact turn counts). The breaker's territory is strictly the
+      // post-intervention loop: the executor was switched and the failure
+      // STILL repeats identically. Writes-only scope: the no-progress breaker
+      // (octopus stall, 2026-07-20) owns the unchanged-tree case; two breakers
+      // racing the same run makes their abort-turn arithmetic unpredictable.
       const stallSignature = record.filesApplied.length > 0 ? stallKey(outcome, record.filesApplied) : null;
       if (stallSignature) {
         stallHistory = stallHistory.slice(-2);
         stallHistory.push(stallSignature);
         if (
+          modelEscalated &&
           stallHistory.length >= 3 &&
           stallHistory[0] === stallHistory[1] &&
           stallHistory[1] === stallHistory[2]
         ) {
           finalFeedback =
             `${finalFeedback ?? ''}\nConvergence stall: the same failure persisted for 3 consecutive ` +
-            `turns with no measurable change — stopping rather than burning the remaining budget.`.trim();
+            `turns after the executor switch with no measurable change — stopping rather than burning the remaining budget.`.trim();
           break;
         }
       } else {
