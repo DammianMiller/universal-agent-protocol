@@ -37,11 +37,17 @@ describe('role-router (Option C3) & OpenAICompatClient thinking/multimodal', () 
     expect(fallback.critic.source).toBe('local-fresh-context');
     expect(fallback.vision.source).toBe('local-fresh-context');
 
-    // 2. Escalate model fallback when distinct & known preset (applies to blueprint + critic, not vision)
+    // 2. Escalate model fallback when distinct & known preset (applies to
+    //    blueprint + critic, not vision) — but ONLY for a concrete active
+    //    model. When the active model is 'local-auto' (endpoint-resolved at
+    //    call time), a pinned escalate model cannot be assumed to exist on the
+    //    auto endpoint (measured: sevo-bench r3-r5 blueprint generation died
+    //    escalating to a preset the endpoint never advertised), so roles stay
+    //    on the auto-resolved path.
     const fromEscalate = resolveRoleRouting(
       { deliver: { escalateModel: 'sonnet' } },
       {},
-      'local-auto',
+      'qwen35-a3b',
       'http://127.0.0.1:4000/v1'
     );
     expect(fromEscalate.blueprint.modelId).toBe('sonnet');
@@ -49,6 +55,18 @@ describe('role-router (Option C3) & OpenAICompatClient thinking/multimodal', () 
     expect(fromEscalate.critic.modelId).toBe('sonnet');
     expect(fromEscalate.critic.source).toBe('escalate-model');
     expect(fromEscalate.vision.source).toBe('local-fresh-context');
+
+    const autoIgnoresEscalate = resolveRoleRouting(
+      { deliver: { escalateModel: 'sonnet' } },
+      {},
+      'local-auto',
+      'http://127.0.0.1:4000/v1'
+    );
+    expect(autoIgnoresEscalate.blueprint).toMatchObject({
+      modelId: 'local-auto',
+      source: 'local-fresh-context',
+    });
+    expect(autoIgnoresEscalate.critic.source).toBe('local-fresh-context');
 
     // 3. .uap.json multiModel.<role>Model overrides escalate fallback
     const fromConfig = resolveRoleRouting(
