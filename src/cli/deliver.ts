@@ -210,6 +210,14 @@ export function resolveEvaluatorPreset(opts: {
 }): string | null {
   const wanted = opts.evaluatorModel ?? opts.envEvaluator;
   if (!wanted || wanted === opts.generatorPreset) return null;
+  // The ESCALATION-env fallback (as opposed to an explicit --evaluator-model)
+  // must not hijack a local-auto generator: an endpoint-resolved model cannot
+  // promise a pinned evaluator name exists on that endpoint (measured: sevo-bench
+  // uap-agile r3-r5 — the evaluator resolved to a preset the auto endpoint never
+  // advertised, so every acceptance judgment was unrunnable). The escalate-env
+  // fallback fails soft to the generator here; an explicit --evaluator-model
+  // keeps failing hard upstream by design.
+  if (!opts.evaluatorModel && opts.generatorPreset === 'local-auto') return null;
   return wanted;
 }
 

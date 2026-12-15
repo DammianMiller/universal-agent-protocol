@@ -143,6 +143,16 @@ describe('resolveEvaluatorPreset (generator≠evaluator)', () => {
     ).toBe('opus');
   });
 
+  it('escalation-env fallback fails soft for a local-auto generator (endpoint-resolved preset cannot promise pinned names)', () => {
+    expect(
+      resolveEvaluatorPreset({ generatorPreset: 'local-auto', envEvaluator: 'qwen38-27b' })
+    ).toBeNull();
+    // An explicit flag still hijacks deliberately.
+    expect(
+      resolveEvaluatorPreset({ evaluatorModel: 'qwen38-27b', generatorPreset: 'local-auto' })
+    ).toBe('qwen38-27b');
+  });
+
   it('flag wins over env', () => {
     expect(
       resolveEvaluatorPreset({ evaluatorModel: 'sonnet', generatorPreset: 'qwen35-a3b', envEvaluator: 'opus' })
