@@ -3294,16 +3294,28 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
 
   // Phase 5: escalation ladder. Cheap strategies first (widen exploration →
   // enable critic) then, if a stronger model is configured, switch to it.
+  // A local-auto generator skips the model-switch tier entirely: an
+  // endpoint-resolved model cannot promise a pinned escalate preset is served
+  // on that endpoint (measured: sevo-bench r4 turn 6 — the switched executor
+  // errored for 1800s against a model name the endpoint never advertised),
+  // so the ladder keeps the cheap tiers and the auto-resolved base model.
   const escalateModelId = cfgEscalateModel;
   let escalateExecutor: LoopExecutor | undefined;
   let escalateModelName: string | undefined;
-  const strongModel = options.escalate ? resolveEscalateOrWarn(escalateModelId, 'escalation') : undefined;
+  const strongModel =
+    options.escalate && model.id !== 'local-auto'
+      ? resolveEscalateOrWarn(escalateModelId, 'escalation')
+      : undefined;
   if (strongModel) {
     escalateModelName = strongModel.name;
     escalateExecutor = async (prompt) => (await client.complete(strongModel, prompt, { temperature })).content;
   } else if (options.escalate) {
     console.log(
-      chalk.dim('  escalation: no stronger model configured ($UAP_ESCALATE_MODEL or .uap.json deliver.escalateModel) — cheap tiers only')
+      chalk.dim(
+        model.id === 'local-auto'
+          ? '  escalation: single auto-resolved endpoint — model-switch tier unavailable, cheap tiers only'
+          : '  escalation: no stronger model configured ($UAP_ESCALATE_MODEL or .uap.json deliver.escalateModel) — cheap tiers only'
+      )
     );
   }
 
