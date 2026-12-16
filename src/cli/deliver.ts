@@ -2909,7 +2909,7 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
     console.log(chalk.dim(`  fleet-critic: ${fleetDecision.reason}`));
   }
 
-  const blueprintRoleExecutor = createRoleExecutor(client, roleRouting.blueprint, model, 49152);
+  const blueprintRoleExecutor = createRoleExecutor(client, roleRouting.blueprint, model);
   const adversarialCriticExecutor = createRoleExecutor(client, roleRouting.critic, model);
 
   // Generator!=Evaluator (loop-engineering rule #1): when an evaluator model is

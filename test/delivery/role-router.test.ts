@@ -192,7 +192,7 @@ describe('role-router (Option C3) & OpenAICompatClient thinking/multimodal', () 
     expect(out).toBe('{"axes":{"completeness":9}}');
     expect(sentHeaders['x-uap-reasoning']).toBe('1');
     expect(sentHeaders['x-uap-json-response']).toBeUndefined();
-    expect(sentBody.max_tokens).toBe(16384);
+    expect(sentBody.max_tokens).toBe(86016);
     expect(sentBody.chat_template_kwargs).toEqual({ enable_thinking: true });
 
     const msgs = sentBody.messages as Array<{ role: string; content: Array<{ type: string }> }>;

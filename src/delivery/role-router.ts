@@ -212,7 +212,12 @@ export function createRoleExecutor(
   client: OpenAICompatClient,
   target: ResolvedRoleTarget,
   fallbackBase: ModelConfig,
-  maxTokens = 16384
+  // 84K (86016): the role calls author the blueprint, the self-gate, and the
+  // acceptance verdict — verbose structured outputs that a 16K cap truncated
+  // mid-object (measured: sevo-bench r3 blueprint JSON cut at 14.4K of the
+  // 16K budget). The model pool is ~196K tokens; this fits alongside any
+  // role prompt the router can compose.
+  maxTokens = 86016
 ): RoleExecutor {
   const modelCfg = buildRoleModelConfig(target, fallbackBase);
   return async (prompt: string, images?: string[]): Promise<string> => {

@@ -32,7 +32,10 @@ interface ChatCompletionResponse {
   error?: { message?: string } | string;
 }
 
-const THINKING_DEFAULT_MAX_TOKENS = 16384;
+// 84K (86016): reasoning-heavy completions on the local fleet routinely spend
+// tens of thousands of tokens thinking before the visible answer; 16384 was
+// measured truncating blueprint-scale JSON mid-object (sevo-bench r3-r5).
+const THINKING_DEFAULT_MAX_TOKENS = 86016;
 
 /**
  * Budget for the single automatic re-request after a truncated completion.
