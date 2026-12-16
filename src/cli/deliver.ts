@@ -45,7 +45,7 @@ import { measureQueryComplexity } from '../utils/query-complexity.js';
 import { RoutingPresets, resolvePresetModel, resolvePhaseChain } from '../models/types.js';
 import type { TaskComplexity } from '../models/types.js';
 import { classifyComplexity, tierToRouting } from '../models/complexity.js';
-import { resolveAdaptiveTurnBudget } from '../delivery/adaptive-budget.js';
+import { resolveAdaptiveTurnBudget, resolveTurnBudgetEnv } from '../delivery/adaptive-budget.js';
 import { applyCapabilityTiering, resolveHarnessCapability } from '../delivery/harness-capability.js';
 import { promptSelectionFromConfig } from '../self-tuning/prompt-variants.js';
 import { authorAcceptanceGate } from '../delivery/self-gate.js';
@@ -308,7 +308,7 @@ import {
   resolveUserValidationMode,
   synthesizeUserValidationRung,
 } from '../delivery/user-validation.js';
-import { deriveUserPaths, fallbackWebManifest, loadUserPaths, mergeUserPaths, renderAcceptanceContract, USER_PATHS_FILE } from '../delivery/user-paths.js';
+import { blueprintJourneyDigest, deriveUserPaths, fallbackWebManifest, loadUserPaths, mergeUserPaths, renderAcceptanceContract, USER_PATHS_FILE } from '../delivery/user-paths.js';
 import { detectArtifactType } from '../delivery/execution-gate.js';
 
 /** Raw .uap.json reader usable before the main cfgRawEarly declaration. */
@@ -2422,6 +2422,19 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
       fail(`--max-turns must be an integer between 1 and ${MAX_TURNS_LIMIT}, got '${options.maxTurns}'`);
     }
   }
+  // UAP_DELIVER_MAX_TURNS: operator env override between the CLI flag and the
+  // adaptive tier budget. Measured need (sevo-bench sevo1 r4/r5): a 42 tok/s
+  // dense model fits only ~5 turns in the wall-clock budget and per-roll
+  // variance costs 1-2 of them, so the flat 5-turn default left no recovery
+  // runway. Env (operator) outranks the tier heuristic; an explicit
+  // --max-turns still wins over both.
+  if (maxTurns === undefined && !resumeState) {
+    const envTurns = resolveTurnBudgetEnv(process.env.UAP_DELIVER_MAX_TURNS, MAX_TURNS_LIMIT);
+    if (envTurns !== undefined) {
+      maxTurns = envTurns;
+      console.log(chalk.dim(`  turn budget from UAP_DELIVER_MAX_TURNS: ${envTurns}`));
+    }
+  }
   // Adaptive budget (loss 10 remediation): with no operator --max-turns, the
   // flat 5-turn default is replaced by the effort profile's tier budget when
   // the task classifies high or critical (the measured ceiling: T4 runs
@@ -4111,12 +4124,29 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
         const message = error instanceof Error ? error.message : String(error);
         console.log(chalk.yellow(`  blueprint: generation failed — ${message}`));
       };
+      // Journey-fed blueprint steering (sevo2 uplift): the user-validation
+      // miner runs BEFORE this block and its journeys are what the outer
+      // acceptance gate drives through a real client (measured: sevo1 r5 —
+      // the turn-2 best passed every internal gate yet failed outer P4/P7
+      // because the blueprint's scene contract never covered the flap input
+      // or the game-over/restart cycle the probes exercise). Feeding the
+      // journeys into the blueprint prompt makes the scene contract aim at
+      // the same behaviors the outer gate measures. Best-effort: an unread
+      // manifest degrades to today's instruction-only prompt.
+      let blueprintHints: string | undefined;
+      try {
+        const ups = loadUserPaths(projectRoot);
+        blueprintHints = (ups?.ok && ups.manifest ? blueprintJourneyDigest(ups.manifest.paths) : null) ?? undefined;
+      } catch {
+        blueprintHints = undefined;
+      }
       let bp = loadOutcomeBlueprint(projectRoot);
       if (!bp) {
         bp = await generateOutcomeBlueprint({
           instruction,
           projectRoot,
           executor: blueprintRoleExecutor,
+          repoHints: blueprintHints,
           onError: blueprintOnError,
         });
       }
@@ -4125,6 +4155,7 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
           instruction,
           projectRoot,
           executor: blueprintRoleExecutor,
+          repoHints: blueprintHints,
           onError: blueprintOnError,
         });
       }

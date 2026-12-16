@@ -154,6 +154,36 @@ export function mergeUserPaths(projectRoot: string, derived: UserPathsManifest):
   return merged;
 }
 
+/**
+ * Compact digest of the derived user journeys for blueprint steering (sevo2
+ * uplift). The blueprint's scene contract is the loop's per-turn behavioral
+ * target; the outer acceptance gate drives these same journeys through a real
+ * client, so aiming the blueprint at them closes the measured gap (sevo1 r5:
+ * the internal gates ran 100% while outer P4/P7 failed on behaviors the scene
+ * contract never asserted — flap input, game-over/restart reporting). Pure.
+ * Returns null for an empty manifest (prompt falls back to instruction-only).
+ */
+export function blueprintJourneyDigest(paths: readonly UserPath[]): string | null {
+  if (paths.length === 0) return null;
+  const digest = paths
+    .slice(0, 6)
+    .map((p) => {
+      const acts = p.steps
+        .map((s) => s.goto ?? s.click ?? s.press ?? (s.fill ? `fill ${s.fill.selector}` : null))
+        .filter((x): x is string => Boolean(x))
+        .join(' → ');
+      return `- ${p.rule}${acts ? ` [${acts}]` : ''}`;
+    })
+    .join('\n');
+  return (
+    'ACCEPTANCE-CRITICAL USER JOURNEYS — the outer gate drives these through a real browser ' +
+    'client, so the scene contract MUST carry concrete interaction and observable-outcome ' +
+    'assertions covering each journey (inputs flip state, the score increments on its measured ' +
+    'event, game-over and restart are reachable and reported):\n' +
+    digest
+  );
+}
+
 /** Extract the first JSON object or array from model output (```json fences or bare). */
 export function parseManifestFromModel(text: string): UserPathsManifest | null {
   const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(text);

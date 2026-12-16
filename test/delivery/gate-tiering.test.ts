@@ -19,7 +19,7 @@ import {
   resolveHarnessCapability,
   applyCapabilityTiering,
 } from '../../src/delivery/harness-capability.js';
-import { resolveAdaptiveTurnBudget } from '../../src/delivery/adaptive-budget.js';
+import { resolveAdaptiveTurnBudget, resolveTurnBudgetEnv } from '../../src/delivery/adaptive-budget.js';
 
 describe('capability resolution (conservative by construction)', () => {
   const dirs: string[] = [];
@@ -110,6 +110,25 @@ describe('adaptive turn budgets (scale up, never down)', () => {
     expect(resolveAdaptiveTurnBudget({ explicitMaxTurns: 3, tier: 'critical' })).toEqual({
       maxTurns: 3,
       source: 'explicit',
+    });
+  });
+
+  describe('resolveTurnBudgetEnv (sevo2 uplift: UAP_DELIVER_MAX_TURNS operator env)', () => {
+    const LIMIT = 20;
+    it('parses a valid integer into the budget the campaign needs', () => {
+      expect(resolveTurnBudgetEnv('8', LIMIT)).toBe(8);
+      expect(resolveTurnBudgetEnv('1', LIMIT)).toBe(1);
+      expect(resolveTurnBudgetEnv('20', LIMIT)).toBe(20);
+    });
+
+    it('rejects invalid, out-of-range, and absent values so the chain falls through', () => {
+      expect(resolveTurnBudgetEnv(undefined, LIMIT)).toBeUndefined();
+      expect(resolveTurnBudgetEnv('', LIMIT)).toBeUndefined();
+      expect(resolveTurnBudgetEnv('abc', LIMIT)).toBeUndefined();
+      expect(resolveTurnBudgetEnv('7.5', LIMIT)).toBeUndefined();
+      expect(resolveTurnBudgetEnv('0', LIMIT)).toBeUndefined();
+      expect(resolveTurnBudgetEnv('21', LIMIT)).toBeUndefined();
+      expect(resolveTurnBudgetEnv('-3', LIMIT)).toBeUndefined();
     });
   });
 });
