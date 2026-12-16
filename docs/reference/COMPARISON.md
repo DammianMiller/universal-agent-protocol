@@ -57,6 +57,16 @@ Codex, ForgeCode, Oh-My-Pi, Hermes.
 | **Factory Droid** | Harness platform | Sessions, instruction files, skills | Skills, MCP, plugins, Spec Mode | Spec Mode + CI droids; configurable | Missions, parallel droids, worktrees | Model-agnostic | Proprietary SaaS |
 | **Gemini CLI / Jules → Antigravity** | CLI (sunset 2026) + async cloud | GEMINI.md | MCP, extensions | Jules runs tests in VM + PR approval | Task pool; Antigravity multi-agent | Gemini only | Mixed |
 | **Devin (Cognition)** | Autonomous cloud agent + IDE (absorbed Windsurf, June 2026) | Playbooks, persistent VMs | API, webhooks | Runs tests in own VM before PR | Parallel sessions | Proprietary SWE + frontier | Commercial |
+| **SearchEvo (arXiv 2612.15230)** | Evolved harness *recipe* (selection over loop scaffolds) | Recipe-defined | Recipe-defined (evolved) | Recipe's fitness eval | Recipe-defined | Recipe-agnostic | Paper (arXiv, 2026) |
+
+SearchEvo is not an installable harness but a recipe for evolving one, so its
+row is intentionally thin. Our measured contact point: a re-implementation of
+the recipe's shape on our own ring (the se-style arm of the paradigm-bench T4
+grid, evolution frozen before measurement) went 5/5 on acceptance vs raw
+opencode's 5/5 — but paid +20% tool calls, +85% wall, +58% input tokens, and
+won the held-out transfer suite 16/17 vs 15/17. UAP's governed arm on the same
+grid went 1/5 under its delivery loop. Details:
+`benchmarks/paradigm/results/RESULTS-t4.md` (campaign `sevo1`).
 
 ### What a harness gives you that UAP doesn't
 

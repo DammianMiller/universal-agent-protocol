@@ -9,7 +9,10 @@
  * Precedence:
  *   1. Explicit role env override (UAP_<ROLE>_MODEL / UAP_<ROLE>_ENDPOINT)
  *   2. Explicit `.uap.json` `multiModel.<role>Model` (+ `<role>Endpoint`)
- *   3. Existing `deliver.escalateModel` / `UAP_ESCALATE_MODEL` (for blueprint & critic)
+ *   3. Existing `deliver.escalateModel` / `UAP_ESCALATE_MODEL` (for blueprint & critic) —
+ *      skipped when the active model is `local-auto`: an endpoint-resolved model cannot
+ *      promise a pinned escalate name exists on the same endpoint, so roles stay on the
+ *      auto-resolved path (explicit env/config role pins still win)
  *   4. Active local model in fresh-context thinking-ON mode (C1)
  */
 
@@ -111,7 +114,16 @@ function resolveOneRole(
 
   if (role !== 'vision') {
     const escalateModel = cleanStr(env.UAP_ESCALATE_MODEL) ?? cleanStr(cfg.deliver?.escalateModel);
-    if (escalateModel && escalateModel !== activeModel) {
+    // local-auto means "whatever THIS endpoint serves, resolved at call time" —
+    // a pinned escalate model against an auto-resolved endpoint is a config
+    // error the router used to honor blindly: the role then calls an apiModel
+    // name the endpoint never advertised and the cognitive role dies (measured:
+    // sevo-bench uap-agile r3-r5, blueprint generation "fetch failed"/unresolved
+    // while the executor itself ran fine on the same endpoint). When the active
+    // model is local-auto, every role stays on the auto-resolved path unless the
+    // operator pinned the role EXPLICITLY (env or multiModel.<role>Model, both
+    // handled above).
+    if (escalateModel && escalateModel !== activeModel && activeModel !== 'local-auto') {
       return {
         role,
         modelId: escalateModel,
@@ -200,7 +212,12 @@ export function createRoleExecutor(
   client: OpenAICompatClient,
   target: ResolvedRoleTarget,
   fallbackBase: ModelConfig,
-  maxTokens = 16384
+  // 84K (86016): the role calls author the blueprint, the self-gate, and the
+  // acceptance verdict — verbose structured outputs that a 16K cap truncated
+  // mid-object (measured: sevo-bench r3 blueprint JSON cut at 14.4K of the
+  // 16K budget). The model pool is ~196K tokens; this fits alongside any
+  // role prompt the router can compose.
+  maxTokens = 86016
 ): RoleExecutor {
   const modelCfg = buildRoleModelConfig(target, fallbackBase);
   return async (prompt: string, images?: string[]): Promise<string> => {
