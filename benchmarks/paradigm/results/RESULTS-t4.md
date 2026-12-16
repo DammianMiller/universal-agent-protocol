@@ -1,4 +1,4 @@
-# sevo-bench T4 results — campaign `sevo1` (2026-12-15)
+# sevo-bench T4 results — campaign `sevo1` (2026-12-15/16)
 
 Preregistration: `docs/plans/searchevo-benchmark.md` (Amendments 1–3, current truth = Am 3).
 Endpoint: every arm on the raw `:8080` engine (strata-nvfp4, qwen3.8-flash-next-nvfp4-bf16ple);
@@ -12,18 +12,30 @@ AND acceptance within 10pp; harness lift vs raw iff ≥20% tool-call drop at non
 |---|---|---|---|---|---|
 | raw-opencode | 5/5 | 100% | 456s | 35.8 | 1.43M → 29.7K |
 | se-style | 5/5 | 100% | 842s | 43 | 2.26M → 85.6K |
-| uap-agile | 0/5 (see below) | 0% | 6302s* | n/a | n/a (attempts burned ≈3.33M in / 738.6K out across 5) |
+| uap-agile | 1/5 | 20% | 11443s | n/a (see caveat) | 3.32M → 809K (accepted run) |
 
-*uap-agile attempt-1 wall dominated by harness-side kills (launcher timeout, zombie-mission
-hijack); discarded batch archived at `results/discarded-uap-agile-sevo1-attempt1/`.
+uap-agile per-run verdicts (fixed binary, dist 2.100.2 + round-2 fix chain): r1 FAIL, r2 FAIL,
+**r3 ACCEPT (7/7 probes incl. P5 score-increments + P6 game-over)**, r4 FAIL (P6 game-over only),
+r5 FAIL (P4, P5, P6, P7). Attempt-1 wall was dominated by harness-side kills (launcher timeout,
+zombie-mission hijack); discarded batch archived at `results/discarded-uap-agile-sevo1-attempt1/`.
 
-## Threshold verdicts (preregistered, frozen)
+## Threshold verdicts (preregistered, frozen — FINAL)
 
 - **Harness lift (se-style vs raw): NOT MET.** Acceptance equal (100% both) but tool calls
   +20% (43 vs 35.8), wall +85%, input tokens +58%. The frozen evolved layers did not pay for
   themselves on T4.
-- **UAP matches-or-beats se-style: NOT EVALUABLE yet.** No accepted uap-agile run exists; the
-  toolCallsPerAccepted comparison needs ≥5 runs with verdicts (attempt-2 rerun in progress).
+- **UAP matches-or-beats se-style: NOT MET.** Acceptance 20% vs 100% (gap 80pp ≫ 10pp);
+  wall 13.6× (11443s vs 842s). The toolCallsPerAccepted half of the threshold is not
+  measurable for this arm as configured: the UAP delivery loop's tool calls happen inside the
+  loop, not through the harness capture proxy, so the collector records n/a (Amendment 3
+  measures both arms on the raw engine; instrumenting the loop's internal calls was out of
+  scope). With acceptance 80pp short, the conjunction fails regardless.
+- **uap-agile capability: demonstrated but not reliable.** r3's full pass (7/7) proves the
+  fixed stack can produce an artifact that passes every frozen behavioral probe including the
+  two (P5, P6) that r1/r2 never reached. The binding constraint is no longer a harness defect:
+  it is the dense 42 tok/s model's reliability across 2–5 turns within a run-length budget
+  (r4 failed only P6; r5's turn-2 best passed internal gates but missed 4 outer probes —
+  blueprint quality varies by roll and thinner scene contracts under-police behavior).
 
 ## Transfer suite (held-out tasks, 2 arms × 17)
 
@@ -59,6 +71,46 @@ an honest split result: the evolved harness generalizes better but costs more pe
 - Convergence-stall breaker: 3 consecutive identical failing turns AFTER a model switch stop
   the loop (designed stagnation mechanics keep their runway).
 
+## Round-2 fixes shipped from the fixed-binary rerun (feature/100-sevo-bench, this campaign)
+
+The first fixed-binary attempts (r3 launch 2026-12-15 23:15) still failed — each fix below is
+measured, not speculative:
+
+1. **Role router: pinned escalate models are meaningless under `local-auto`.** The operator
+   config's `deliver.escalateModel` (qwen38-27b) hijacked the blueprint/critic roles to a
+   preset whose pinned `apiModel` (`qwen3.8-27b`) the auto endpoint never serves. Fix: when the
+   active model is `local-auto`, role routing stays on the auto-resolved path unless the role
+   is pinned explicitly (env or `multiModel.<role>Model`).
+2. **Judge plan: same guard.** `resolveJudgePlan`'s escalation rung handed the acceptance
+   judge to a pinned preset under a `local-auto` generator; now skipped (self-judge fallback).
+3. **Evaluator preset: same guard.** `resolveEvaluatorPreset`'s escalation-env fallback no
+   longer hijacks a `local-auto` generator (explicit `--evaluator-model` still fails hard).
+4. **Blueprint output budget 16384 → 49152.** The 16K role-executor cap truncated verbose
+   blueprint JSON mid-object (`executor output did not parse` with the answer at 14.4K of the
+   16K cap). The main executor already enjoyed ~126K.
+5. **`UAP_DELIVER_ALLOW_SELF_JUDGE=1` (bench env).** With the misroutes gone, a single-model
+   endpoint has NO distinct critic; the fresh-critic enforcement aborted every tier-relevant
+   delivery. The documented operator escape applies. (In r1/r2 the "distinct" judge was
+   nominal-only — its calls could never run on :8080.)
+6. **`UAP_DELIVER_MAX_MINUTES=225` (bench env).** The run's internal wall-clock budget
+   (default 120 + phase scaling ≈ 140 min) is shorter than one 42 tok/s mission needs; r3
+   burned it after 2 turns and stopped "not delivered" even though its checkpointed artifact
+   PASSED the frozen gate (7/7). Soft cap: enforced at turn boundaries; long turns overshoot.
+7. **Escalation model-switch tier skipped under `local-auto`.** The switched executor errored
+   for 1800s against the unservable pinned name (r4 turns 6–7 burned ~60 min this way).
+
+Campaign-hygiene finding: stale `verdict.json`/`no-artifact.json` markers from a dead attempt
+override the fresh `verify-raw.json` in the collector (it prefers `verdict.json`), which
+mis-counted acceptance as 25% and excluded the run from the denominator. Stale attempt markers
+are now renamed `.attempt3-stale`; collectors should prefer the freshest gate output.
+
+## Round-2 result in one line
+
+r3 = ACCEPT 7/7 (the scene-contract probes passed silently inside honest "100% of gates"
+turns; capability baseline armed after turn 1). r4/r5 still FAIL on behavior: with all harness
+defects closed, the remaining variance is the model's per-roll reliability under the
+turn/budget envelope, not the protocol.
+
 ## Caveats
 
 - All SearchEvo claims (arXiv 2612.15230) are context only — never same-ring; the se-style arm
@@ -67,5 +119,7 @@ an honest split result: the evolved harness generalizes better but costs more pe
   noted as a limitation candidate in the prereg.
 - uap-agile r1 tokens were unrecoverable (killed launcher lost the totals baseline); collect
   carries it as null per Amendment 2 — never invented.
-- COMPARISON.md SearchEvo row deliberately NOT written yet; it lands after the fixed-binary
-  uap-agile rerun produces evaluable runs.
+- uap-agile `tool calls/run` is n/a by measurement design (loop-internal tool calls are not
+  routed through the harness capture proxy); the tok/run figure for uap-agile is the accepted
+  run's total, not an arm mean of accepted runs.
+- COMPARISON.md SearchEvo row written after this update (follow-up PR if master moved).
