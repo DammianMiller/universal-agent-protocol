@@ -45,7 +45,11 @@ import { measureQueryComplexity } from '../utils/query-complexity.js';
 import { RoutingPresets, resolvePresetModel, resolvePhaseChain } from '../models/types.js';
 import type { TaskComplexity } from '../models/types.js';
 import { classifyComplexity, tierToRouting } from '../models/complexity.js';
-import { resolveAdaptiveTurnBudget, resolveTurnBudgetEnv } from '../delivery/adaptive-budget.js';
+import {
+  FLAT_DEFAULT_TURNS,
+  resolveAdaptiveTurnBudget,
+  resolveTurnBudgetEnv,
+} from '../delivery/adaptive-budget.js';
 import { applyCapabilityTiering, resolveHarnessCapability } from '../delivery/harness-capability.js';
 import { promptSelectionFromConfig } from '../self-tuning/prompt-variants.js';
 import { authorAcceptanceGate } from '../delivery/self-gate.js';
@@ -2428,7 +2432,11 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
   // variance costs 1-2 of them, so the flat 5-turn default left no recovery
   // runway. Env (operator) outranks the tier heuristic; an explicit
   // --max-turns still wins over both.
-  if (maxTurns === undefined && !resumeState) {
+  // NOTE: the guard is maxTurnsExplicit, NOT `maxTurns === undefined` —
+  // commander defaults --max-turns to the string '5', so the local is ALWAYS
+  // defined here (measured: the first env cut never fired and the adaptive
+  // tier budget below it is dead code in the CLI for the same reason).
+  if (!options.maxTurnsExplicit && !resumeState) {
     const envTurns = resolveTurnBudgetEnv(process.env.UAP_DELIVER_MAX_TURNS, MAX_TURNS_LIMIT);
     if (envTurns !== undefined) {
       maxTurns = envTurns;
@@ -2440,7 +2448,17 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
   // the task classifies high or critical (the measured ceiling: T4 runs
   // plateaued at 67-75% of gates on ~5-turn budgets). Scale-up only; an
   // explicit --max-turns is untouched.
-  if (maxTurns === undefined && !resumeState) {
+  // Same commander-default trap as the env block above: the flat default is
+  // ALWAYS present in options.maxTurns, so the historical
+  // `maxTurns === undefined` guard made this remediation dead code in the CLI
+  // (the T4 plateau it was written against persisted through it). The guard
+  // is now explicitness, and it only replaces the UNTOUCHED flat default —
+  // an env-provided budget (e.g. 8) is not re-scaled by the tier heuristic.
+  if (
+    !options.maxTurnsExplicit &&
+    !resumeState &&
+    (maxTurns === undefined || maxTurns === FLAT_DEFAULT_TURNS)
+  ) {
     const budget = resolveAdaptiveTurnBudget({ tier: classifyComplexity({ instruction }).tier });
     if (budget.maxTurns !== undefined) {
       maxTurns = budget.maxTurns;
