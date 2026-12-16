@@ -85,9 +85,12 @@ measured, not speculative:
    judge to a pinned preset under a `local-auto` generator; now skipped (self-judge fallback).
 3. **Evaluator preset: same guard.** `resolveEvaluatorPreset`'s escalation-env fallback no
    longer hijacks a `local-auto` generator (explicit `--evaluator-model` still fails hard).
-4. **Blueprint output budget 16384 → 49152.** The 16K role-executor cap truncated verbose
-   blueprint JSON mid-object (`executor output did not parse` with the answer at 14.4K of the
-   16K cap). The main executor already enjoyed ~126K.
+4. **Role/thinking output budget raised 16384 → 86016 (84K, operator directive).** The 16K
+   role-executor cap truncated verbose blueprint JSON mid-object (`executor output did not
+   parse` with the answer at 14.4K of the 16K cap). First shipped as a blueprint-only 49152;
+   the operator then raised the default everywhere (all role executors + the thinking-mode
+   completion default) to 86016. The model pool is ~196K tokens, so the budget fits any role
+   prompt the router composes.
 5. **`UAP_DELIVER_ALLOW_SELF_JUDGE=1` (bench env).** With the misroutes gone, a single-model
    endpoint has NO distinct critic; the fresh-critic enforcement aborted every tier-relevant
    delivery. The documented operator escape applies. (In r1/r2 the "distinct" judge was
