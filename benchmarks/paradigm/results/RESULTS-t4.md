@@ -114,6 +114,45 @@ turns; capability baseline armed after turn 1). r4/r5 still FAIL on behavior: wi
 defects closed, the remaining variance is the model's per-roll reliability under the
 turn/budget envelope, not the protocol.
 
+## sevo2 uplift campaign (feature/102-sevo2-uplift) — 2026-12-16/17
+
+Directive: "re-run and uplift UAP to perform >= paper (se-style 5/5)". Three levers shipped
+on the branch before the rerun: `UAP_DELIVER_MAX_TURNS=8` (recovery runway), journey-fed
+blueprint steering (scene contract asserts every mined user journey), and — found during the
+campaign — two dead-code/wedge fixes (commits c6f3ddd0, 0ee5fa9c):
+
+- The turn-budget env AND the adaptive tier budget were dead code in the CLI: commander
+  defaults `--max-turns` to the string `'5'`, so `maxTurns` is always defined and the
+  `maxTurns === undefined` guards never fired. Re-guarded on `maxTurnsExplicit`.
+- The epic acceptance judge rejected EVERY epic of EVERY run while all objective gates were
+  green: the criteria lint's "ACCEPTANCE EVIDENCE REQUIRED" clause demands mission-level
+  `.uap/` journey artifacts the judge's source-code evidence walk cannot see, and build-time
+  "Do not add X yet" steering grades the accumulated tree where later epics legitimately
+  added X. Epic specs now judge through `epicAcceptanceSpec` (measured: the same tree went
+  from 0/10 to 10/10 criteria met under the real judge).
+
+| run | mode | wall | probes | verdict |
+|---|---|---|---|---|
+| r6 | epic, 5 turns (control, pre-guard-fix) | 15239s | 6/7 | FAIL P6-game-over |
+| r7 | epic, 8 turns + journey hints | 14927s | 6/7 | FAIL P6-game-over |
+| r8 | epic, 8 turns | 15308s | 6/7 | FAIL P6-game-over |
+| r9 | epic, 8 turns + epic-judge fix | 15308s | **7/7** | **ACCEPT** |
+| r10 | single-loop (`UAP_DELIVER_EPICS=0`), 8 turns | 15308s | 6/7 | FAIL P6-game-over |
+
+**sevo2 = 1/5 (20%)** — se-style parity (5/5) NOT MET. But the failure profile changed:
+4/5 runs' artifacts passed 6/7 frozen probes (sevo1: 1/5 with r3 at 7/7 and the rest
+collapsing at 3-5/7), and the one persistently missing behavior is P6-game-over — the
+artifact never reached the collision→game-over→restart slice within the 225-min wall.
+Mission-level "delivered" also stayed rare: every run burned the whole wall at green gates
+(epic orchestration re-planning; single-loop at a stuck 67% of judge gates), so the artifact
+that gets probed is whatever the last checkpoint left.
+
+Campaign take-aways: (a) the uplift levers measurably stabilized the artifact (6/7 floor),
+but turn/wall budget is the binding constraint on the LAST behavioral slice, not the
+harness; (b) the mission-termination problem (green-but-never-delivered) is a real UAP
+defect class — acceptance-criteria provenance, not model capability; (c) r9 shows the
+uplifted stack CAN clear the full probe suite on this ring.
+
 ## Caveats
 
 - All SearchEvo claims (arXiv 2612.15230) are context only — never same-ring; the se-style arm
