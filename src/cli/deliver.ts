@@ -50,6 +50,7 @@ import {
   resolveAdaptiveTurnBudget,
   resolveTurnBudgetEnv,
 } from '../delivery/adaptive-budget.js';
+import { epicAcceptanceSpec } from '../delivery/epic-acceptance-view.js';
 import { applyCapabilityTiering, resolveHarnessCapability } from '../delivery/harness-capability.js';
 import { promptSelectionFromConfig } from '../self-tuning/prompt-variants.js';
 import { authorAcceptanceGate } from '../delivery/self-gate.js';
@@ -4789,7 +4790,15 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
           ? async (spec) => {
               try {
                 const judged = await runAcceptanceGate({
-                  spec,
+                  // Judge view, not the builder's spec: build-time scope
+                  // steering ("Do not add X yet") and mission-level evidence
+                  // artifacts (journey assertions the epic judge's source-code
+                  // evidence walk can never see) are unsatisfiable at epic
+                  // scope and rejected every attempt of every epic while all
+                  // objective gates were green (sevo2 r7/r8) — the wedge that
+                  // burned the whole wall budget on re-plans. The executable
+                  // verification still happens at mission level.
+                  spec: epicAcceptanceSpec(spec),
                   projectRoot,
                   executor: verdictExecutor,
                   runtimeNote:

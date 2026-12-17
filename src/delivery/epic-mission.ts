@@ -538,6 +538,12 @@ export async function runEpicMission(deps: EpicMissionDeps): Promise<DeliveryRes
               note(`  ⚖ epic ${epic.id}: acceptance judge unavailable — objective verdicts stand`);
             } else if (!verdict.passed) {
               acceptanceFailure = (verdict.feedback ?? '').slice(0, 240);
+              // The rejection reason previously reached only the next
+              // attempt's prompt (truncated) and the split planner — never the
+              // operator-facing log, so a wedged epic was undiagnosable
+              // post-hoc (sevo2 r7/r8: every attempt rejected, zero evidence
+              // why in the deliver log).
+              note(`  ⚖ epic ${epic.id}: acceptance rejected — ${acceptanceFailure}`);
             }
           }
           const effective: DeliveryResult = acceptanceFailure !== null
