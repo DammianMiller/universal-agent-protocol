@@ -153,6 +153,28 @@ harness; (b) the mission-termination problem (green-but-never-delivered) is a re
 defect class — acceptance-criteria provenance, not model capability; (c) r9 shows the
 uplifted stack CAN clear the full probe suite on this ring.
 
+## sevo3 wall extension (same binary, 330-min wall) — 2026-12-17
+
+Sevo2's residual was budget exhaustion before the P6 slice, so the same stack was re-run
+with the wall raised 225→330 min (outer timeout 6 h), epic mode (the accepted r9 config):
+
+| run | wall | probes | verdict |
+|---|---|---|---|
+| r1 | ~5.5h | **7/7** | **ACCEPT** (mission state: not delivered; artifact probed from checkpoint) |
+| r2 | ~5.5h | 1/7 | FAIL — 38 green turns, then a late cycle REGRESSED the working game; probed checkpoint was broken (r2's only miss class: a working artifact destroyed by continued editing) |
+| r3 | ~5.5h | **7/7** | **ACCEPT** |
+| r4 | ~5.5h | 6/7 | FAIL P6-game-over |
+| r5 | ~5.5h | **7/7** | **ACCEPT** |
+
+**sevo3 = 3/5 (60%)** — se-style parity (5/5) still NOT MET, but the acceptance rate
+tripled over sevo1/sevo2 (1/5, 1/5). Campaign chain: 20% → 20% → 60% as harness defects
+closed (round-2 fixes → sevo2 dead-code/wedge fixes → wall extension). Residual variance:
+(1) P6-game-over still the single miss when the wall ends mid-slice (r4); (2) checkpoint
+regression — a late cycle can destroy a complete game because the loop never accepts a
+green artifact as terminal (r2, and every run's "not delivered" state). Both are the SAME
+defect: the loop lacks a terminal condition for a green artifact; it keeps editing until
+the wall kills it. That is the next uplift target, and it is protocol work, not model work.
+
 ## Caveats
 
 - All SearchEvo claims (arXiv 2612.15230) are context only — never same-ring; the se-style arm
