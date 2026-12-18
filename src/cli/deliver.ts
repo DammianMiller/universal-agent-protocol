@@ -51,6 +51,7 @@ import {
   resolveTurnBudgetEnv,
 } from '../delivery/adaptive-budget.js';
 import { epicAcceptanceSpec } from '../delivery/epic-acceptance-view.js';
+import { missionNamedFiles } from '../delivery/mission-files.js';
 import { applyCapabilityTiering, resolveHarnessCapability } from '../delivery/harness-capability.js';
 import { promptSelectionFromConfig } from '../self-tuning/prompt-variants.js';
 import { authorAcceptanceGate } from '../delivery/self-gate.js';
@@ -4801,6 +4802,13 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
                   spec: epicAcceptanceSpec(spec),
                   projectRoot,
                   executor: verdictExecutor,
+                  // Single-file artifacts (the bench's index.html) run 2-4k
+                  // lines; the 60k-char default excerpt cut off the test-hook
+                  // and DOM wiring sections, so the judge MISSed behaviors the
+                  // frozen probes PASSED on the same tree (measured live on a
+                  // 7/7 tree). 200k chars ≈ 55k tokens — fits the 131k model
+                  // context beside the prompt.
+                  maxChars: 200_000,
                   runtimeNote:
                     'Objective project gates ALL PASSED for every task and on the combined tree — treat build/test requirements as objectively verified.',
                 });
@@ -4820,12 +4828,50 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
       missionGatesGreen:
         options.acceptance && !skipJudgeForSimple
           ? async () => {
+              // 1. DETERMINISTIC signal first: the user-validation rung's own
+              // verdict — real-client journeys over the delivered artifact,
+              // no model in the loop. On this ring the LLM judge MISSed
+              // test-hook code that the journeys had actually PASSED (the
+              // hooks are exposed via Object.assign, not literal
+              // `window.x =`), so a judge-only terminal check never fires.
+              // Staleness guard: the report must postdate every mission-named
+              // file's last edit — a green report from before further edits
+              // does not describe the current tree (sevo3-r2: a late cycle
+              // regressed a complete game after its validation rung passed).
+              try {
+                const reportAbs = join(projectRoot, 'agents', 'data', 'validation', 'latest.json');
+                const reportMtime = statSync(reportAbs).mtimeMs;
+                const report = JSON.parse(readFileSync(reportAbs, 'utf-8')) as { verdict?: string };
+                if (report.verdict === 'pass') {
+                  const named = missionNamedFiles(projectRoot, instruction);
+                  if (named.length > 0) {
+                    const stale = named.some((abs) => {
+                      try {
+                        return statSync(abs).mtimeMs > reportMtime;
+                      } catch {
+                        return true; // a named file vanished — not complete
+                      }
+                    });
+                    if (!stale) return true;
+                  }
+                }
+              } catch {
+                /* no report / unreadable — fall through to the judge */
+              }
+              // 2. Mission-level LLM judge, fail-CLOSED: only a parseable
+              // verdict with extracted criteria may declare completion —
+              // judge garbage must never end a live loop.
               const missionSpec = [instruction, loopConfig.blueprintContract].filter(Boolean).join('\n\n');
               try {
                 const judged = await runAcceptanceGate({
                   spec: missionSpec,
                   projectRoot,
                   executor: verdictExecutor,
+                  // Same excerpt-truncation fix as judgeEpic above: the
+                  // mission-level terminal check on a 7/7-probe tree MISSed
+                  // every test-hook criterion with "no visible ... in the
+                  // excerpt" until the evidence covered the whole artifact.
+                  maxChars: 200_000,
                   runtimeNote:
                     'Decide whether the MISSION as a whole is complete on this tree — not whether one epic is. ' +
                     'Every runtime behavior the mission names must be present and wired, not stubbed.',

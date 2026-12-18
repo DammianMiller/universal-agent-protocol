@@ -531,6 +531,13 @@ export function buildMissionAcceptanceGate(deps: MissionAcceptanceDeps): Accepta
         spec: resolvedSpec,
         projectRoot: root,
         executor: deps.judgeExecutor,
+        // Single-file deliverables (the bench's index.html runs 2-4k lines)
+        // were truncated to a 20k-char head by the evidence defaults, so the
+        // judge MISSed behaviors the frozen probes PASSED on the same tree —
+        // measured live on a 7/7 tree (sevo3-r1). The 200k budget fits the
+        // 131k-token model context beside the prompt. Paired with the
+        // promoted-file cap scale in gatherEvidence.
+        maxChars: 200_000,
         ...(deps.criticForm ? { criticForm: true } : {}),
         ...(runtimeNote ? { runtimeNote } : {}),
       });
