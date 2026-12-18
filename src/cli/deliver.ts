@@ -4810,6 +4810,32 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
               }
             }
           : null,
+      // Terminal condition for the WHOLE mission (sevo2/sevo3 measured defect:
+      // green-gates-never-delivered — the loop kept editing a complete game
+      // until the wall killed it, and one late cycle regressed the artifact).
+      // The epic controller consults this before a failed epic's re-plan split
+      // and before starting each later epic; a green mission verdict stops the
+      // editing. Fail-CLOSED: only a parseable verdict with extracted criteria
+      // may declare completion — judge garbage must never end a live loop.
+      missionGatesGreen:
+        options.acceptance && !skipJudgeForSimple
+          ? async () => {
+              const missionSpec = [instruction, loopConfig.blueprintContract].filter(Boolean).join('\n\n');
+              try {
+                const judged = await runAcceptanceGate({
+                  spec: missionSpec,
+                  projectRoot,
+                  executor: verdictExecutor,
+                  runtimeNote:
+                    'Decide whether the MISSION as a whole is complete on this tree — not whether one epic is. ' +
+                    'Every runtime behavior the mission names must be present and wired, not stubbed.',
+                });
+                return judged.passed && !judged.parseError && judged.criteria.length > 0;
+              } catch {
+                return false;
+              }
+            }
+          : undefined,
       openTask: (title) => openDeliveryTask(title, projectRoot, missionTask?.id),
       completeTask: (record, r) => completeDeliveryTask(record, r),
       ledgerInit: (items) =>

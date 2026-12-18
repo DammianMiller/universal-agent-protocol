@@ -103,6 +103,18 @@ export interface EpicControllerConfig {
    */
   checkAcceptance?: (epic: Epic, result: EpicRunResult) => boolean | Promise<boolean>;
   /**
+   * Terminal condition for the WHOLE mission (sevo2/sevo3 measured defect:
+   * green-gates-never-delivered). "The accumulated tree already satisfies the
+   * mission's objective requirements" — the mission-level judge/gates, not any
+   * single epic's. Consulted at two points: before spending a failed epic's
+   * re-plan split (its goal may already be subsumed by the delivered whole),
+   * and before starting each later epic (a complete game must not be edited
+   * further until the wall kills the run — sevo3-r2's working artifact was
+   * regressed this way). Fail-closed: a throw reads as "not yet complete" and
+   * the loop proceeds normally.
+   */
+  missionGatesGreen?: () => boolean | Promise<boolean>;
+  /**
    * P1 contract-first: return the frozen shared contract (module APIs, the
    * CONFIG shape, event names, the verify contract) that ALL epics must conform
    * to — VERBATIM, not a lossy summary. Injected into every epic's ctx.contract
@@ -260,6 +272,34 @@ export async function runEpics(config: EpicControllerConfig): Promise<EpicContro
       config.onEpic?.(epic, outcome);
       continue;
     }
+    // Terminal check BEFORE starting an epic: if the accumulated tree already
+    // satisfies the mission's objective requirements, the remaining epics are
+    // bookkeeping, not work. Running them means paying fresh attempts to edit
+    // a COMPLETE artifact — the sevo3-r2 regression (a working game destroyed
+    // by continued editing until the wall stopped the run). Accept on evidence.
+    if (config.missionGatesGreen) {
+      let missionComplete = false;
+      try {
+        missionComplete = await config.missionGatesGreen();
+      } catch {
+        missionComplete = false;
+      }
+      if (missionComplete) {
+        const outcome: EpicOutcome = {
+          epicId: epic.id,
+          accepted: true,
+          attempts: 0,
+          turns: 0,
+          summary: 'objective mission gates green — the accumulated tree already delivers this epic',
+        };
+        done.add(epic.id);
+        priorSummaries.push(`${epic.title}: ${outcome.summary}`.slice(0, 200));
+        outcomes.push(outcome);
+        config.onEpic?.(epic, outcome);
+        continue;
+      }
+    }
+
     const deps = epic.deps ?? [];
     const blockedBy = deps.filter((d) => failed.has(d) || !done.has(d));
     if (blockedBy.length > 0) {
@@ -386,6 +426,23 @@ export async function runEpics(config: EpicControllerConfig): Promise<EpicContro
       // levels (#4c): sub-epics inherit the prior summaries and may split again
       // one level shallower until each piece fits a rail. Default depth 1 keeps
       // the conservative one-level behavior.
+      // Before paying for a re-plan: if the WHOLE mission's objective gates are
+      // already green, the failed epic's goal is subsumed by the delivered
+      // whole (sevo2 r7/r8: every attempt rejected while all gates were green;
+      // the split re-planned completed work until the wall died). Accept on
+      // evidence instead. Fail-closed: a throw means "not proven complete".
+      if (!accepted && config.missionGatesGreen) {
+        try {
+          if (await config.missionGatesGreen()) {
+            accepted = true;
+            lastSummary =
+              `accepted on objective mission gates after ${attempts} ` +
+              `unaccepted attempt(s) — the accumulated tree already delivers it`;
+          }
+        } catch {
+          /* not proven complete — proceed to split/fail as before */
+        }
+      }
       const depthRemaining = config.splitDepth ?? 1;
       // STRUCTURED signal only (the deprecated summary-substring match was
       // removed as promised in v1.153 — runEpic implementations must set
