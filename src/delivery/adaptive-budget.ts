@@ -44,3 +44,19 @@ export function resolveAdaptiveTurnBudget(input: AdaptiveBudgetInput): AdaptiveB
   }
   return { maxTurns: undefined, source: 'flat-default' };
 }
+
+/**
+ * The `UAP_DELIVER_MAX_TURNS` operator env, parsed. Sits between an explicit
+ * `--max-turns` (which always wins) and the adaptive tier heuristic (which it
+ * outranks): a measured campaign (sevo-bench sevo1 r4/r5) needed 8 turns on a
+ * slow model whose flat 5-turn budget left no recovery runway for per-roll
+ * variance. Invalid, non-integer, out-of-range, or absent values are
+ * `undefined` — the downstream chain falls through untouched.
+ */
+export function resolveTurnBudgetEnv(
+  envValue: string | undefined,
+  limit: number
+): number | undefined {
+  const n = Number(envValue);
+  return Number.isInteger(n) && n >= 1 && n <= limit ? n : undefined;
+}

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  blueprintJourneyDigest,
   deriveUserPaths,
   dropRedundantStaticServer,
   fallbackWebManifest,
@@ -27,6 +28,45 @@ const VALID: UserPathsManifest = {
     },
   ],
 };
+
+describe('blueprintJourneyDigest (sevo2 uplift: journey-fed blueprint steering)', () => {
+  it('renders each journey as a rule with its browser interaction chain, capped at 6', () => {
+    const digest = blueprintJourneyDigest([
+      {
+        id: 'flap',
+        rule: 'flap input lifts the bird',
+        client: 'browser',
+        entry: 'index.html',
+        steps: [
+          { goto: 'index.html' },
+          { press: 'Space' },
+          { expect_visible: 'canvas' },
+        ],
+      },
+      {
+        id: 'score',
+        rule: 'score increments on pipe pass',
+        client: 'browser',
+        steps: [{ click: '#start' }, { wait_ms: 1000 }],
+      },
+      ...Array.from({ length: 7 }, (_, i) => ({
+        id: `extra-${i}`,
+        rule: `extra journey ${i}`,
+        client: 'browser' as const,
+        steps: [{ goto: 'index.html' }],
+      })),
+    ]);
+    expect(digest).toContain('flap input lifts the bird [index.html → Space]');
+    expect(digest).toContain('score increments on pipe pass [#start]');
+    expect(digest).toContain('scene contract MUST carry');
+    expect(digest).not.toContain('extra-6'); // only the first 6 journeys digest
+    expect(digest).not.toContain('extra journey 6');
+  });
+
+  it('returns null for an empty manifest so the prompt falls back to instruction-only', () => {
+    expect(blueprintJourneyDigest([])).toBeNull();
+  });
+});
 
 describe('validateManifest', () => {
   it('accepts a valid manifest', () => {

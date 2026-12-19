@@ -86,6 +86,15 @@ export interface EpicMissionDeps {
    * verdicts stand. Pass null to disable entirely (acceptance off).
    */
   judgeEpic: ((spec: string) => Promise<{ passed: boolean; feedback?: string } | null>) | null;
+  /**
+   * Terminal condition for the WHOLE mission (sevo2/sevo3 measured defect:
+   * green-gates-never-delivered, and sevo3-r2's late-cycle regression of a
+   * complete game). "The accumulated tree satisfies the mission's objective
+   * requirements" — mission-level judge/gates, not any single epic's. Forwarded
+   * to the epic controller, which consults it before a failed epic's re-plan
+   * split and before starting each later epic. Omit when acceptance is off.
+   */
+  missionGatesGreen?: () => Promise<boolean>;
   /** Project root for split-planner code-shape context (optional). */
   projectRoot?: string;
   /** Delivery-task records (fail-soft; both optional). */
@@ -303,6 +312,7 @@ export async function runEpicMission(deps: EpicMissionDeps): Promise<DeliveryRes
     splitDepth: deps.splitDepth,
     splitOnAnyFailure: deps.splitOnAnyFailure,
     ...(deps.shouldStop ? { shouldStop: deps.shouldStop } : {}),
+    ...(deps.missionGatesGreen ? { missionGatesGreen: deps.missionGatesGreen } : {}),
     // Resume at the epic boundary: completed epics from an interrupted run
     // ride in as priors + a done set (skipped, never redone); each accepted
     // epic persists the updated progress back.
@@ -538,6 +548,12 @@ export async function runEpicMission(deps: EpicMissionDeps): Promise<DeliveryRes
               note(`  ⚖ epic ${epic.id}: acceptance judge unavailable — objective verdicts stand`);
             } else if (!verdict.passed) {
               acceptanceFailure = (verdict.feedback ?? '').slice(0, 240);
+              // The rejection reason previously reached only the next
+              // attempt's prompt (truncated) and the split planner — never the
+              // operator-facing log, so a wedged epic was undiagnosable
+              // post-hoc (sevo2 r7/r8: every attempt rejected, zero evidence
+              // why in the deliver log).
+              note(`  ⚖ epic ${epic.id}: acceptance rejected — ${acceptanceFailure}`);
             }
           }
           const effective: DeliveryResult = acceptanceFailure !== null

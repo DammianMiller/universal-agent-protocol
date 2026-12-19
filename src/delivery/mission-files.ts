@@ -51,6 +51,44 @@ export function missingMissionFiles(projectRoot: string, mission: string): strin
 }
 
 /**
+ * Mission-NAMED files that EXIST in the tree, as absolute paths — the
+ * counterpart of missingMissionFiles. The mission terminal condition
+ * (deliver.ts missionGatesGreen) staleness-checks the user-validation report
+ * against these files' mtimes: a green report from before further edits does
+ * not describe the current tree (sevo3-r2: a late cycle regressed a complete
+ * game after its validation rung had passed).
+ */
+export function missionNamedFiles(projectRoot: string, mission: string): string[] {
+  const tokens = new Set<string>();
+  for (const m of mission.matchAll(/[\w.@-]+(?:\/[\w.@-]+)+/g)) {
+    const t = m[0].replace(/[.,;:)]+$/, '');
+    if (!t.includes('//') && !t.startsWith('http')) tokens.add(t);
+  }
+  for (const m of mission.matchAll(/\b[\w-]+\.(?:html|css|md|js|mjs|cjs|ts|tsx|json|py|rs|go)\b/g)) {
+    tokens.add(m[0]);
+  }
+  const wanted = new Set([...tokens].map((t) => (t.split('/').pop() ?? t).toLowerCase()));
+  const found: string[] = [];
+  const walk = (dir: string, depth: number): void => {
+    if (depth > 3) return;
+    let entries;
+    try {
+      entries = readdirSync(join(projectRoot, dir), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (e.name.startsWith('.') || e.name === 'node_modules' || e.name === 'dist') continue;
+      const abs = join(projectRoot, dir, e.name);
+      if (e.isDirectory()) walk(dir ? `${dir}/${e.name}` : e.name, depth + 1);
+      else if (wanted.has(e.name.toLowerCase())) found.push(abs);
+    }
+  };
+  walk('', 0);
+  return [...new Set(found)];
+}
+
+/**
  * Append a loud missing-mission-files line to a failed turn's gate feedback,
  * so the executor learns about layout divergence on the turn it happens —
  * not attempts later from a split planner or the acceptance judge. Fail-soft:
