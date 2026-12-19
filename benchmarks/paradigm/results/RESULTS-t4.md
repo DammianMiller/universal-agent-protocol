@@ -175,6 +175,46 @@ green artifact as terminal (r2, and every run's "not delivered" state). Both are
 defect: the loop lacks a terminal condition for a green artifact; it keeps editing until
 the wall kills it. That is the next uplift target, and it is protocol work, not model work.
 
+## sevo4 terminal condition + evidence budget (same wall) — 2026-12-18/19
+
+Two more root causes found and fixed between campaigns (commits e25210b4, 7c613603,
+4a85e25d), each measured on real artifacts:
+
+1. **The acceptance judge's evidence budget starved the deliverable.** The 60k-char
+   evidence walk (20k per-file cap) truncated the bench's ~160k single-file artifact at
+   its imports; the judge MISSed behaviors the frozen probes PASSED on the same tree
+   ("no visible window.__flappyY assignment" — the code assigns via `global.__flappyY`
+   at char 62k, past the excerpt). The loop's acceptance rung, judgeEpic, and the mission
+   terminal check now budget 200k chars; spec-promoted files scale their per-file cap with
+   the budget. Measured: the mission judge went from 9 MISS to **16/16 MET** on the same
+   7/7-probe tree.
+2. **The loop's acceptance rung judged the RAW shared epic spec.** Build-time "Do not add
+   X yet" steering and mission-level evidence-artifact clauses are unsatisfiable at turn
+   scope, so every 100%-of-gates turn still failed acceptance and never delivered. The
+   judge view (epicAcceptanceSpec) now applies at the loop's judge call too.
+3. **Terminal condition**: the epic controller consults a mission-level `missionGatesGreen`
+   (deterministic user-validation-report verdict, staleness-guarded against later edits,
+   then the LLM judge) before re-planning a failed epic and before starting each later
+   epic — a green mission stops the editing instead of regressing the artifact (sevo3-r2).
+
+| run | binary | wall used | mission | probes | verdict |
+|---|---|---|---|---|---|
+| r1 | pre-fix | 330m | not delivered, 35 turns | 6/7 | FAIL P6-game-over |
+| r2 | terminal cond. | 330m | not delivered, 32 turns | 6/7 | FAIL P4-flap |
+| r3 | + loop judge view | ~50m | **DELIVERED in 9 turns** | 6/7 | FAIL P6-game-over |
+| r4 | same | ~3h | **DELIVERED in 9 turns** | **7/7** | **ACCEPT** |
+| r5 | same | 330m | not delivered, 40 turns | **7/7** | **ACCEPT** |
+
+**sevo4 = 2/5 (40%)** with the first DELIVERED missions of the series (r3/r4: green gates
++ acceptance pass → the loop terminates instead of burning the wall). Campaign chain:
+20% → 20% → 60% → 40%. The residual is now a single phenomenon: the internal gate bar and
+the frozen probe suite disagree on ONE probe per roll (P6-game-over twice, P4-flap once) —
+the artifact satisfies every internal gate (execution, interaction, visual, acceptance
+judge, user-validation journeys) yet the external probe's play pattern misses game-over
+within its window, or a post-green edit regresses one behavior. Parity with se-style
+(5/5) requires the internal bar to subsume the probe suite exactly; that is prompt/gate
+calibration on a converged harness, not a harness defect.
+
 ## Caveats
 
 - All SearchEvo claims (arXiv 2612.15230) are context only — never same-ring; the se-style arm
