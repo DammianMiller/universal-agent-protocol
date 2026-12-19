@@ -2,11 +2,13 @@
 #
 # sync-local-agent-configs.sh — point every coding agent at the live local stack.
 #
-#   Server : uap-speedy-base-iq3s-server.service on :8080 (Speedy fork, engine
-#            0.1.53, spec 8, MTP 8, min-p 0.70, ONE shared 131072-cell pool;
-#            live since 2026-11-18)
+#   Server : uap-qengine-server.service on :8080 (QEngine 2.4.0 bpx03, MIT,
+#            Qwen4-35B-A3B A-KF, DFlash2 drafter, FP8 KV, ONE shared
+#            262144-cell pool; live since 2026-12-19 — the fleet default
+#            moved here from the qwen3.8 family arms, which stay
+#            panel-switchable)
 #   Proxy  : uap-anthropic-proxy.service on :4000 (Anthropic Messages API)
-#   Profile: config/model-profiles/qwen38.json  (per-session window 114688)
+#   Profile: config/model-profiles/qwen4.json  (per-session window 131072)
 #   Family : the inkling2 family (Inkling 2 Mini — basalt 0.5.7 on the native
 #            NVFP4-MX8 pack + squid5090 on the original HF checkpoint, one wire
 #            id, family vision dynamic on the basalt arm / none on the squid
@@ -63,7 +65,7 @@ DRY_RUN="${DRY_RUN:-0}"
 # a dead port and stay hermetic (no dependence on this machine's backend).
 PROXY_URL="${PROXY_URL:-http://127.0.0.1:4000}"
 DIRECT_URL="${DIRECT_URL:-http://127.0.0.1:8080}"
-PROFILE_NAME="qwen38"
+PROFILE_NAME="qwen4"
 PROFILE_HEADER="x-uap-model-profile"
 MAX_OUTPUT=32768         # matches the proxy tool-turn cap (proxy env, not profile geometry)
 
@@ -152,6 +154,28 @@ INK_CTX="${INK_GEOMETRY##*$'\n'}"
 [ -n "$INK_MODEL" ] && [[ "$INK_CTX" =~ ^[0-9]+$ ]] \
   || die "$INK_PROFILE_FILE returned an incomplete geometry row: $INK_GEOMETRY"
 INK_OUT="$MAX_OUTPUT"
+
+# The 27B family's OWN session window — read from the family's profile, the
+# same one-contract rule as inkling2. The marker listing sizes itself to the
+# FAMILY it lists, never to the default: 2026-12-19 moved the local default
+# to qwen4/QEngine, and sizing the 27B picker line from the qwen4 window
+# (131072) would advertise a window no qwen3.8 arm serves (114688). The
+# output cap stays the proxy tool-turn clamp (MAX_OUTPUT), matching the
+# inkling2 doctrine.
+Q27_PROFILE_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/config/model-profiles/qwen38.json"
+Q27_CTX="$(python3 - "$Q27_PROFILE_FILE" <<'PY'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1]))["context_window"])
+except Exception as e:
+    sys.stderr.write("qwen38 profile read failed: %s\n" % e)
+    sys.exit(1)
+PY
+)" || die "cannot read the 27B family session window from $Q27_PROFILE_FILE — did a profile change break its shape?"
+[[ "$Q27_CTX" =~ ^[0-9]+$ ]] \
+  || die "$Q27_PROFILE_FILE returned no numeric context_window: $Q27_CTX"
+Q27_OUT="$MAX_OUTPUT"
+
 # The pin and the profile model must agree: the Droid listing pins the wire
 # id the profile routes to, and a mismatch would list a model the placement
 # gate cannot resolve to the family.
@@ -208,17 +232,19 @@ sync_droid_models() { # <file> <create: 0|1>
               "$DROID_GEMMA_BASE_MODEL" "$GEMMA_CTX" "$GEMMA_OUT" \
               "$DROID_LOCAL_INKLING2_PIN" "$DROID_LOCAL_INKLING2_DISPLAY" \
               "$DROID_INKLING2_BASE_MODEL" "$INK_CTX" "$INK_OUT" \
+              "$Q27_CTX" "$Q27_OUT" \
     <<'PY' || { note "WARN: $f could not be synced"; return 0; }
 import json, os, re, shutil, sys, tempfile
 
 path, proxy, direct, alias, base_model, chat_base, ctx_s, ctx_p, out, create, \
     pin27, name27, pin_g, name_g, gemma_base, ctx_g, out_g, \
-    pin_i, name_i, ink_base, ctx_i, out_i = sys.argv[1:23]
+    pin_i, name_i, ink_base, ctx_i, out_i, ctx27, out27 = sys.argv[1:25]
 token = os.environ.get("UAP_SYNC_TOKEN", "not-needed")
 dry = os.environ.get("DRY_RUN", "0") == "1"
 ctx_s, ctx_p, out = int(ctx_s), int(ctx_p), int(out)
 ctx_g, out_g = int(ctx_g), int(out_g)
 ctx_i, out_i = int(ctx_i), int(out_i)
+ctx27, out27 = int(ctx27), int(out27)
 
 # Retired local ids: every arm this box has served since 2026-09. A client
 # still pinned to one is the exact drift this sync exists to converge. They
@@ -357,15 +383,16 @@ for key in keys:
             # Session size is GEOMETRY, not identity: the marker exempts
             # this entry from ALIAS convergence (repointing the model would
             # erase the family from the picker), but the caps it advertises
-            # must track ctx_s/out exactly as the add-if-missing writes
-            # them — a geometry change (2026-11-17: window 114688 -> 180224)
-            # otherwise strands every pre-existing 27B listing at the old
-            # window, which the qwen38-model-knowledge suite catches as
-            # "27B listing is not session-sized".
-            if m.get(CK) != ctx_s:
-                setf(m, CK, ctx_s, label, "ctx", changed)
-            if m.get(OK) != out:
-                setf(m, OK, out, label, "out", changed)
+            # must track the FAMILY's own window (ctx27/out27 — read from
+            # qwen38.json above), never the default profile's: 2026-12-19
+            # moved the default to qwen4 and its 131072 window would
+            # advertise more than any qwen3.8 arm serves (114688), which
+            # the qwen38-model-knowledge suite catches as "27B listing is
+            # not session-sized".
+            if m.get(CK) != ctx27:
+                setf(m, CK, ctx27, label, "ctx", changed)
+            if m.get(OK) != out27:
+                setf(m, OK, out27, label, "out", changed)
             continue
         # Deliberate gemma family listing: same maintain-never-migrate rule
         # as the 27B marker. baseModelId is stamped only when the gemma base
@@ -557,10 +584,14 @@ for key in keys:
                 if mt:
                     nums.append(int(mt.group(1)))
         idx = (max(nums) + 1) if nums else 0
+        # Fresh-install canonical entry: family-appropriate id/display for
+        # the CURRENT default (qwen4/QEngine). A migration keeps existing
+        # ids untouched (the maintain path above) — only a picker with no
+        # alias entry at all lands here.
         entry = {
-            "model": alias, "id": f"custom:Qwen3.8-UAP-local-{idx}", "index": idx,
+            "model": alias, "id": f"custom:Qwen4-UAP-local-{idx}", "index": idx,
             "baseUrl": f"{proxy}/v1", "apiKey": token,
-            "displayName": "Qwen3.8 Flash-Next (UAP local)",
+            "displayName": "Qwen4-35B-A3B (UAP local)",
             "noImageSupport": False, "provider": "generic-chat-completion-api",
             "baseModelId": chat_base,
             "maxOutputTokens": out, "maxContextLimit": ctx_s,
@@ -592,7 +623,9 @@ for key in keys:
             "displayName": name27,
             "noImageSupport": False, "provider": "generic-chat-completion-api",
             "baseModelId": chat_base,
-            "maxOutputTokens": out, "maxContextLimit": ctx_s,
+            # The FAMILY's own geometry (qwen38.json), never the default
+            # profile's — see the maintain-branch comment above.
+            "maxOutputTokens": out27, "maxContextLimit": ctx27,
         }
         models.append(entry27)
         changed.append(f"{entry27['id']} [27B family entry added]")
@@ -893,18 +926,46 @@ if [ "$DRY_RUN" != "1" ]; then
   # `python3 -` reads its own program from there.)
   UAP_SYNC_TOKEN="$PROXY_TOKEN" python3 - "$OC_GLOBAL" "$PROXY_URL" "$DIRECT_URL" \
       "$MODEL_ALIAS" "$PROFILE_NAME" "$PROFILE_HEADER" "$CTX_SESSION" "$CTX_POOL" "$MAX_OUTPUT" \
-      "$DROID_LOCAL_INKLING2_PIN" "inkling2" "$INK_CTX" "$INK_OUT" <<'PY'
+      "$DROID_LOCAL_INKLING2_PIN" "inkling2" "$INK_CTX" "$INK_OUT" "$Q27_CTX" <<'PY'
 import json, os, sys
 token = os.environ["UAP_SYNC_TOKEN"]
 path, proxy, direct, alias, profile, hdr, ctx, pool, out = sys.argv[1:10]
-pin_i, profile_i, ctx_i, out_i = sys.argv[10:14]
+pin_i, profile_i, ctx_i, out_i, ctx_q = sys.argv[10:15]
 ctx, pool, out = int(ctx), int(pool), int(out)
-ctx_i, out_i = int(ctx_i), int(out_i)
+ctx_i, out_i, ctx_q = int(ctx_i), int(out_i), int(ctx_q)
 
 d = json.load(open(path)) if os.path.exists(path) else {}
 d["$schema"] = "https://opencode.ai/config.json"
 
 prov = d.setdefault("provider", {})
+# The DEFAULT family's own provider: the profile header is provider-level and
+# the proxy REWRITES the wire model to the profile's model field, so each
+# family needs its own provider (the same rule that gave inkling2 its own
+# provider). The legacy qwen3.8 family stays listed under qwen-proxy with
+# ITS profile pin — hardcoded "qwen38" below, because that family profile's
+# name is stable, unlike the default pin which follows PROFILE_NAME.
+prov["qwen4-proxy"] = {
+    "npm": "@ai-sdk/anthropic",
+    "name": "Qwen4 guardrail proxy (local)",
+    "options": {
+        "baseURL": f"{proxy}/v1",
+        "apiKey": token,
+        "chunkTimeout": 300000,
+        # The profile header is what applies the per-session context cap.
+        "headers": {"x-uap-proxy-token": token, hdr: profile},
+    },
+    "models": {
+        "Qwen4-35B-A3B": {
+            "name": "Qwen4-35B-A3B (UAP guardrail proxy)",
+            "reasoning": True,     # reasoning_content beside content (smoke-measured)
+            "tool_call": True,
+            # Vision is an engine capability (--vision 1) but is NOT enabled
+            # on this arm's posture — the attachment capability stays honest.
+            "attachment": False,
+            "limit": {"context": ctx, "output": out},
+        },
+    },
+}
 prov["qwen-proxy"] = {
     "npm": "@ai-sdk/anthropic",
     "name": "llama guardrail proxy (local)",
@@ -913,7 +974,9 @@ prov["qwen-proxy"] = {
         "apiKey": token,
         "chunkTimeout": 300000,
         # The profile header is what applies the per-session context cap.
-        "headers": {"x-uap-proxy-token": token, hdr: profile},
+        # Legacy FAMILY pin: hardcoded "qwen38" — this provider no longer
+        # carries the local default (see qwen4-proxy above).
+        "headers": {"x-uap-proxy-token": token, hdr: "qwen38"},
     },
     "models": {
         # The local menu lists BOTH families. The Flash-Next key is the
@@ -929,14 +992,17 @@ prov["qwen-proxy"] = {
             "reasoning": True,     # server runs --reasoning-format auto
             "tool_call": True,
             "attachment": True,    # mmproj loaded: vision + video
-            "limit": {"context": ctx, "output": out},
+            "limit": {"context": ctx_q, "output": out},
         },
         "qwen3.8-27b": {
             "name": "Qwen3.8 27B (UAP guardrail proxy)",
             "reasoning": True,
             "tool_call": True,
             "attachment": True,
-            "limit": {"context": ctx, "output": out},
+            # The FAMILY's own window (qwen38.json), never the default
+            # profile's — the provider's qwen38 header serves the family's
+            # arms, and no qwen3.8 arm serves the qwen4 window.
+            "limit": {"context": ctx_q, "output": out},
         },
     },
 }
@@ -947,7 +1013,7 @@ prov["llama.cpp-direct"] = {
     "options": {"baseURL": f"{direct}/v1", "apiKey": "sk-no-auth"},
     "models": {
         alias: {
-            "name": "Qwen3.8 (direct, no guardrails)",
+            "name": "Qwen4-35B (direct, no guardrails)",
             "limit": {"context": pool, "output": out},
         }
     },
@@ -986,12 +1052,16 @@ prov["inkling2-proxy"] = {
     },
 }
 
-LOCAL_MODEL = "qwen-proxy/Qwen3.8-Flash-Next"
+LOCAL_MODEL = "qwen4-proxy/Qwen4-35B-A3B"
 # Current local listings — deliberate pins that must survive now that the
-# local menu carries two families (the legacy "qwen-proxy/Qwen3.8-27B"
-# default-era pins are NOT in this set on purpose: see the models map above).
-# The inkling2 listing is its own provider's only model, so a pin on it is
-# always a deliberate choice.
+# local menu carries three families. The Flash-Next key is DELIBERATELY NOT
+# in this set: it was the local default until 2026-12-19, so existing pins
+# under that semantic migrate to the qwen4 default exactly once (the same
+# legacy-pin migration the 27B-era pins got when the Flash-Next arm took
+# the default slot); a NEW deliberate Flash-Next pin gets repointed too —
+# re-pin after any sync if that is really the intent. The inkling2 listing
+# is its own provider's only model, so a pin on it is always a deliberate
+# choice.
 VALID_LOCAL = {LOCAL_MODEL, "qwen-proxy/qwen3.8-27b", f"inkling2-proxy/{pin_i}"}
 # Old provider key; anything still referencing it would dangle.
 stale_prefixes = ("llama.cpp/", "qwen-proxy/")
@@ -1098,6 +1168,27 @@ while i < len(lines):
         continue
     kept.append(lines[i])
     i += 1
+# Legacy-era local profiles: a [profiles.<old>] block bound to model_provider
+# uap-local is a previous era's local default (the default moved families:
+# qwen38 -> qwen4 on 2026-12-19). Converge it away too — otherwise the old
+# block survives this pass (its name is not in `ours` anymore), keeps its
+# retired-era model id, and resurrects a dead id through the picker.
+# (Variable names avoid `out` — that name carries MAX_OUTPUT below.)
+kept2, i2 = [], 0
+while i2 < len(kept):
+    s = kept[i2].strip()
+    if s.startswith("[profiles.") and s.endswith("]") and s[len("[profiles."):-1] != profile:
+        j2 = i2 + 1
+        body2 = []
+        while j2 < len(kept) and not (kept[j2].startswith("[") and kept[j2].rstrip().endswith("]")):
+            body2.append(kept[j2])
+            j2 += 1
+        if any('model_provider = "uap-local"' in b for b in body2):
+            i2 = j2
+            continue
+    kept2.append(kept[i2])
+    i2 += 1
+kept = kept2
 text = "".join(kept)
 if text and not text.endswith("\n"):
     text += "\n"
@@ -1251,7 +1342,7 @@ cat <<DONE
    bash scripts/verify-profile-header.sh     # asserts, exits non-zero on fail
 
  With PROXY_CONCURRENCY_LIMIT=$RAILS now live, flip
- config/model-profiles/qwen38.json -> concurrency.max_parallel_requests = $RAILS
+ config/model-profiles/qwen4.json -> concurrency.max_parallel_requests = $RAILS
  (the test pins it to the proxy env, so it will tell you.)
 ────────────────────────────────────────────────────────────────────
 DONE

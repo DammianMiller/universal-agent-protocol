@@ -21,7 +21,7 @@ set -uo pipefail
 
 PROXY="${PROXY:-http://127.0.0.1:4000}"
 DIRECT="${DIRECT:-http://127.0.0.1:8080}"
-PROFILE="${PROFILE:-qwen38}"
+PROFILE="${PROFILE:-qwen4}"
 OC_GLOBAL="$HOME/.config/opencode/opencode.json"
 
 fail=0

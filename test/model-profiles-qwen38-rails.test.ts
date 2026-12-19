@@ -362,8 +362,12 @@ describe('client sync tooling follows the profile, not transcribed ids', () => {
     // migration fixture is — but its EXPECTATIONS must be profile-derived,
     // or the test goes stale on the next backend swap exactly like the
     // rails assertions did (they expected 2 rails into the 1-rail era).
+    // 2026-12-19: the LOCAL DEFAULT moved to the qwen4 profile (the QEngine
+    // arm), so the sandbox now derives from qwen4.json — this coupling
+    // tracks the default, not this family. The bench script above keeps
+    // reading qwen38.json on purpose: it benches the qwen3.8 family arms.
     const sandbox = readText('scripts/test-sync-sandbox.sh');
-    expect(sandbox).toMatch(/model-profiles\/qwen38\.json/);
+    expect(sandbox).toMatch(/model-profiles\/qwen4\.json/);
     expect(sandbox).not.toMatch(/=="qwen38-gsq-rco-27b"/);
     expect(sandbox).not.toMatch(/=="qwen35-a3b-iq4xs"/);
     expect(sandbox).toMatch(/parallel_rails/);
