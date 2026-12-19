@@ -12,22 +12,22 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # The alias the installer must write, read from the profile the same way the
 # installer reads it — reality-derived, never transcribed here.
 ALIAS=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["model"])' \
-  "$HERE/../config/model-profiles/qwen38.json") \
+  "$HERE/../config/model-profiles/qwen4.json") \
   || { echo "sandbox: cannot read the profile alias"; exit 1; }
 [ -n "$ALIAS" ] || { echo "sandbox: profile alias is empty"; exit 1; }
 # Expected rail count likewise: the profile's parallel_rails is the reality the
 # proxy env must converge on (2 in the llama.cpp era, 1 in the strata era).
 RAILS=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["server_optimization"]["parallel_rails"])' \
-  "$HERE/../config/model-profiles/qwen38.json") \
+  "$HERE/../config/model-profiles/qwen4.json") \
   || { echo "sandbox: cannot read the profile rail count"; exit 1; }
 [ -n "$RAILS" ] || { echo "sandbox: profile rail count is empty"; exit 1; }
 # Session cap and pool likewise — transcribed numbers here are what left this
 # suite red on master through the whole 1-rail era.
 CTX=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["context_window"])' \
-  "$HERE/../config/model-profiles/qwen38.json") \
+  "$HERE/../config/model-profiles/qwen4.json") \
   || { echo "sandbox: cannot read the profile session cap"; exit 1; }
 POOL=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["server_optimization"]["kv_capacity"])' \
-  "$HERE/../config/model-profiles/qwen38.json") \
+  "$HERE/../config/model-profiles/qwen4.json") \
   || { echo "sandbox: cannot read the profile pool"; exit 1; }
 [ -n "$CTX" ] && [ -n "$POOL" ] || { echo "sandbox: profile cap/pool empty"; exit 1; }
 
@@ -383,9 +383,26 @@ d=json.load(open(sys.argv[1])); tok, cloud, alias, ctx, pool = sys.argv[2:7]
 ctx, pool = int(ctx), int(pool)
 ctx_i, out_i = int(sys.argv[7]), int(sys.argv[8])
 p=d["provider"]["qwen-proxy"]
-# BOTH local families are listed: the Flash-Next default and the 27B family
-# (keyed by the registry family id, not the old default string — that
-# collision is what lets legacy pins repoint to the default exactly once)
+# The qwen4 family has its OWN provider since 2026-12-19 (the profile header
+# is provider-level and the proxy rewrites the wire model to the profile's
+# model field — one provider per family, same rule as inkling2).
+p4=d["provider"]["qwen4-proxy"]
+assert set(p4["models"]) == {"Qwen4-35B-A3B"}, set(p4["models"])
+q4 = p4["models"]["Qwen4-35B-A3B"]
+assert p4["options"]["baseURL"]=="http://127.0.0.1:4000/v1"
+assert p4["options"]["headers"]["x-uap-model-profile"]=="qwen4", p4["options"]["headers"]
+assert q4["name"]=="Qwen4-35B-A3B (UAP guardrail proxy)", q4.get("name")
+assert q4["limit"]=={"context":ctx,"output":32768}, q4["limit"]
+assert q4["reasoning"] is True and q4["tool_call"] is True, "qwen4 listing lost reasoning/tool_call"
+# attachment is FALSE on this arm: --vision is an engine capability but is
+# not enabled in the qengine arm's posture — the capability stays honest.
+assert q4["attachment"] is False, "qwen4 listing must not advertise attachment"
+assert p4["options"]["apiKey"]==tok, "qwen4 provider not on the scoped token"
+assert cloud not in json.dumps(p4), "CLOUD KEY copied into the qwen4 provider"
+# BOTH qwen3.8 families are still listed under the legacy provider: the
+# Flash-Next key (the old default string — a NEW pin under it is repointed
+# to the qwen4 default exactly once) and the 27B family key
+# (keyed by the registry family id, a deliberate family choice)
 assert set(p["models"]) == {"Qwen3.8-Flash-Next", "qwen3.8-27b"}, set(p["models"])
 fl = p["models"]["Qwen3.8-Flash-Next"]; m27 = p["models"]["qwen3.8-27b"]
 assert p["options"]["baseURL"]=="http://127.0.0.1:4000/v1"
@@ -419,14 +436,14 @@ assert d["provider"]["anthropic"]["options"]["apiKey"]==cloud, "clobbered the cl
 assert cloud not in json.dumps(p), "CLOUD KEY copied into the qwen-proxy provider"
 assert cloud not in json.dumps(d["provider"]["llama.cpp-direct"]), "CLOUD KEY copied into the direct provider"
 assert cloud not in json.dumps(pi), "CLOUD KEY copied into the inkling2 provider"
-# cloud-pinned agent must survive; local one must be repointed to the DEFAULT
-# (the legacy "qwen-proxy/Qwen3.8-27B" pin predates the two-family menu — it
-# meant "the local default", so it follows the default, not the 27B listing)
+# cloud-pinned agent must survive; the Flash-Next pin meant "the local
+# default" and the default moved to qwen4 on 2026-12-19, so it follows the
+# default (the legacy-pin migration, once)
 assert d["agent"]["reviewer"]["model"]=="anthropic/claude-opus-4-5", "clobbered a cloud-pinned agent"
-assert d["agent"]["build"]["model"]=="qwen-proxy/Qwen3.8-Flash-Next", d["agent"]["build"]["model"]
+assert d["agent"]["build"]["model"]=="qwen4-proxy/Qwen4-35B-A3B", d["agent"]["build"]["model"]
 # dangling reference to the removed provider must be repaired
-assert d["small_model"]=="qwen-proxy/Qwen3.8-Flash-Next", d["small_model"]
-assert d.get("model")=="qwen-proxy/Qwen3.8-Flash-Next", d.get("model")
+assert d["small_model"]=="qwen4-proxy/Qwen4-35B-A3B", d["small_model"]
+assert d.get("model")=="qwen4-proxy/Qwen4-35B-A3B", d.get("model")
 assert d.get("theme")=="keep-me", "unrelated settings lost"
 # the direct escape hatch is keyed by the id actually served
 assert d["provider"]["llama.cpp-direct"]["models"][alias]["limit"]["context"]==pool, \
@@ -693,14 +710,18 @@ PY
 # 4. codex — additive, converging, loadable, idempotent
 c="$SANDBOX/.codex/config.toml"
 grep -q '^\[model_providers.uap-local\]'        "$c" && ok "codex: local provider present" || bad "codex: provider missing"
-grep -q '^\[profiles.qwen38\]'                  "$c" && ok "codex: qwen38 profile present"  || bad "codex: profile missing"
+grep -q '^\[profiles.qwen4\]'                   "$c" && ok "codex: qwen4 profile present"  || bad "codex: profile missing"
 grep -q '^wire_api = "responses"$'              "$c" && ok "codex: speaks the Responses API (0.120 requirement)" || bad "codex: wire_api not responses — config will not load"
 grep -q '^base_url = "http://127.0.0.1:8080/v1"$' "$c" && ok "codex: direct strata route (proxy has no /v1/responses)" || bad "codex: not on the direct responses route"
 grep -Fq "model = \"$ALIAS\""                   "$c" && ok "codex: profile model is the served alias" || bad "codex: profile model is not the served alias"
 grep -q "^model_context_window = $CTX$"         "$c" && ok "codex: per-session cap carried client-side ($CTX)" || bad "codex: no client-side context cap"
 grep -q '^model = "some-cloud-model"'           "$c" && ok "codex: existing default untouched" || bad "codex: default model changed!"
 grep -q 'qwen38-gsq-rco-27b'                    "$c" && bad "codex: retired id still present" || ok "codex: retired id gone"
-[ "$(grep -c '^\[profiles.qwen38\]' "$c")" = "1" ] && ok "codex: single profile block (no duplicates)" || bad "codex: duplicated the block"
+# the current qwen4 profile is single, and the legacy qwen38 local profile
+# block (bound to uap-local) is converged away — its retired-era model id
+# must not resurrect through it
+[ "$(grep -c '^\[profiles.qwen4\]' "$c")" = "1" ] && ok "codex: single qwen4 profile block (no duplicates)" || bad "codex: duplicated the block"
+grep -q '^\[profiles.qwen38\]'                  "$c" && bad "codex: legacy uap-local profile block lingered" || ok "codex: legacy uap-local profile converged away"
 
 # 5. claude-local: mode, no embedded secret, header — BOTH wrappers
 w="$SANDBOX/.local/bin/claude-local"
@@ -729,7 +750,7 @@ rc2=$?
 cmp -s "$SANDBOX/.sb-1.json" "$SANDBOX/.factory/config.json"   && ok "droid: config.json byte-identical on re-run"    || bad "droid: config.json drifted on re-run"
 cmp -s "$SANDBOX/.sb-2.json" "$SANDBOX/.factory/settings.json" && ok "droid: settings.json byte-identical on re-run"  || bad "droid: settings.json drifted on re-run"
 cmp -s "$SANDBOX/.sb-3.json" "$PSET"                           && ok "droid: project settings byte-identical on re-run" || bad "droid: project settings drifted on re-run"
-[ "$(grep -c '^\[profiles.qwen38\]' "$c")" = "1" ] && ok "codex: idempotent (no duplicate append)" || bad "codex: duplicated on re-run"
+[ "$(grep -c '^\[profiles.qwen4\]' "$c")" = "1" ] && ok "codex: idempotent (no duplicate append)" || bad "codex: duplicated on re-run"
 [ "$(grep -c '^PROXY_CONCURRENCY_LIMIT=' "$env_f")" = "1" ] && ok "proxy: idempotent" || bad "proxy: duplicated on re-run"
 tok2=$(python3 -c "
 import json;d=json.load(open('$SANDBOX/.config/opencode/opencode.json'))

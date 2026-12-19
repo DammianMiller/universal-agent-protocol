@@ -341,46 +341,6 @@ const PROJECT_SET = resolve(ROOT, '.factory/settings.json');
 const USER_SET = resolve(homedir(), '.factory/settings.json');
 
 /**
- * Route invariants for any entry pinned to the live alias: the direct route
- * is pool-sized, both proxy routes are session-sized, and every route names
- * a Factory built-in in baseModelId (or Droid warns it "does not map to a
- * built-in model" and drops prompts/tools/reasoning inheritance).
- */
-function expectRoutesConverged(entries: DroidModel[]): void {
-  expect(entries.length, 'no entry pinned to the profile alias').toBeGreaterThan(0);
-  for (const m of entries) {
-    const base = String(m.baseUrl ?? '');
-    if (base.includes(':8080')) {
-      expect(base, 'direct route').toBe('http://127.0.0.1:8080/v1');
-      expect(m.maxContextLimit, 'direct route is pool-sized').toBe(
-        profile.server_optimization.kv_capacity,
-      );
-      expect(
-        m.baseModelId,
-        'direct entry lacks baseModelId (no prompts/tools inheritance)',
-      ).toBeTruthy();
-    } else if (base.includes(':4000')) {
-      expect(m.maxContextLimit, 'proxy route is session-sized').toBe(profile.context_window);
-      if (base.endsWith('/v1')) {
-        expect(base, 'chat route').toBe('http://127.0.0.1:4000/v1');
-        expect(
-          m.baseModelId,
-          'chat entry lacks baseModelId (no prompts/tools inheritance)',
-        ).toBeTruthy();
-      } else {
-        expect(base, 'anthropic route is the proxy ROOT (no /v1)').toBe('http://127.0.0.1:4000');
-        expect(
-          m.baseModelId,
-          'anthropic entry lacks baseModelId (no prompts/tools inheritance)',
-        ).toBeTruthy();
-      }
-    } else {
-      throw new Error(`entry on unexpected route: ${base}`);
-    }
-  }
-}
-
-/**
  * Fleet wire ids pinned at THIS box's ports are drift the sync converges
  * onto the ONE alias the backend serves (the engine serves one arm at a
  * time; the pin never routes). The MODELS_ONLY hook converges onto the LIVE
@@ -412,31 +372,6 @@ function expectFleetPinsConverged(models: DroidModel[]): void {
   ).toBe(1);
   const pinned = [...ids][0] as string;
   expect(RETIRED, `local entries pinned to a RETIRED arm: ${pinned}`).not.toContain(pinned);
-}
-
-/**
- * The alias the settings actually carry: the profile pin when the profile
- * is fresh, else the non-retired fleet id the MODELS_ONLY hook converged
- * onto (the stale-profile case above). Fleet ids are ambiguous BY NAME
- * (the compat list collides with real cloud ids like gpt-5.1-codex), so
- * the fallback gates on this box's ports exactly like the sync's ours-rule.
- * Deliberate picker listings (the 27B and gemma marker stakes) are NOT
- * alias pins — the hook never converges them — so they never enter the
- * fallback: a gemma listing sized to its own arm geometry is a picker
- * line, not an alias entry that forgot the qwen session window. Route
- * invariants apply to either.
- */
-function liveAliasEntries(models: DroidModel[]): DroidModel[] {
-  const pinned = models.filter((m) => m.model === profile.model);
-  if (pinned.length > 0) return pinned;
-  return models.filter((m) => {
-    if (typeof m.id === 'string' && (MARKER27.test(m.id) || MARKERG.test(m.id) || MARKERI.test(m.id)))
-      return false;
-    if (selfManaged(m)) return false;
-    const base = String(m.baseUrl ?? '');
-    const localPort = base.includes(':4000') || base.includes(':8080');
-    return localPort && !!m.model && FLEET.has(m.model) && !RETIRED.includes(m.model);
-  });
 }
 
 /**
@@ -545,11 +480,27 @@ function expectInkling2Listed(models: DroidModel[]): void {
   // 'retired' (deliberate cleanup) are both accepted as-is.
 }
 
-describe('droid settings call the alias the profile pins', () => {
-  it.skipIf(!existsSync(PROJECT_SET))('project customModels carry the live alias on all routes', () => {
+describe('droid settings after the default moved to qwen4 (2026-12-19)', () => {
+  // The cogtek fleet default is the QEngine arm (profile qwen4, registry
+  // family qengine): the sync migrated every non-marker qwen38 pin onto
+  // qwen4-35b-a3b-qengine, so THIS family's contract here is the inverse of
+  // the old one — the alias is a deliberate picker listing only, never the
+  // live pin. The live-pin route contract now lives with the default
+  // profile (test/model-profiles-qwen4-rails.test.ts).
+  const livePins = (models: DroidModel[]): DroidModel[] =>
+    models.filter(
+      (m) =>
+        m.model === profile.model &&
+        !selfManaged(m) &&
+        !(typeof m.id === 'string' && MARKER27.test(m.id)),
+    );
+
+  it.skipIf(!existsSync(PROJECT_SET))('project customModels no longer pin the qwen38 alias as live', () => {
     const d = readJson<DroidSettings>(PROJECT_SET);
-    const entries = liveAliasEntries(d.customModels ?? []);
-    expectRoutesConverged(entries);
+    expect(
+      livePins(d.customModels ?? []),
+      'the migrated default must leave no non-marker qwen38 alias pin behind',
+    ).toHaveLength(0);
     expectFleetPinsConverged(d.customModels ?? []);
     expect27BListed(d.customModels ?? []);
     expectGemmaListed(d.customModels ?? []);
@@ -567,10 +518,12 @@ describe('droid settings call the alias the profile pins', () => {
     }
   });
 
-  it.skipIf(!existsSync(USER_SET))('user settings carry the live alias too (every Droid instance)', () => {
+  it.skipIf(!existsSync(USER_SET))('user settings no longer pin the qwen38 alias as live either', () => {
     const d = readJson<DroidSettings>(USER_SET);
-    const entries = liveAliasEntries(d.customModels ?? []);
-    expectRoutesConverged(entries);
+    expect(
+      livePins(d.customModels ?? []),
+      'the migrated default must leave no non-marker qwen38 alias pin behind',
+    ).toHaveLength(0);
     expectFleetPinsConverged(d.customModels ?? []);
     expect27BListed(d.customModels ?? []);
     expectGemmaListed(d.customModels ?? []);
@@ -584,7 +537,11 @@ describe('droid settings call the alias the profile pins', () => {
 const OC_GLOBAL = resolve(homedir(), '.config/opencode/opencode.json');
 
 describe('opencode lists both local families', () => {
-  it.skipIf(!existsSync(OC_GLOBAL))('the qwen-proxy menu carries Flash-Next (default) + the 27B family', () => {
+  it.skipIf(!existsSync(OC_GLOBAL))('the qwen-proxy menu keeps the legacy families; the default moved to qwen4-proxy', () => {
+    // 2026-12-19: the fleet default moved to the QEngine arm, so the
+    // opencode default is the qwen4-proxy provider (its own profile, no
+    // vision — attachment False), while the legacy qwen-proxy provider
+    // stays listed for the still-switchable qwen3.8 family arms.
     const d = readJson<{
       model?: string;
       provider?: Record<string, { models?: Record<string, { name?: string }> }>;
@@ -595,8 +552,9 @@ describe('opencode lists both local families', () => {
     expect(keys, `expected both local families, got ${[...keys].join(', ')}`).toEqual(
       new Set(['Qwen3.8-Flash-Next', 'qwen3.8-27b']),
     );
-    expect(d.model, 'the opencode default is not the Flash-Next listing').toBe(
-      'qwen-proxy/Qwen3.8-Flash-Next',
+    expect(d.provider?.['qwen4-proxy'], 'the qwen4-proxy provider is missing').toBeTruthy();
+    expect(d.model, 'the opencode default did not move to the qwen4 listing').toBe(
+      'qwen4-proxy/Qwen4-35B-A3B',
     );
   });
 });

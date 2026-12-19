@@ -1,0 +1,77 @@
+{
+  "_profile": "qwen4",
+  "_description": "Qwen4-35B-A3B — the qwen4 fleet family's first arm and the LOCAL DEFAULT executor since 2026-12-19 (operator request, per x.com/crazyMLguy s.2133091381505892485; successor in the :8080 default slot to the qwen3.8 family's HyperQwen 27B arm, which itself succeeded the strata/speedy Flash-Next serve layer — those arms stay panel-switchable; see config/model-profiles/qwen38.json for the superseded chain). The model: 35B total / ~3B active per token MoE — 256 routed experts x top-8, 40 layers of Gated DeltaNet + QSA sparse attention, one MTP head, a vision tower, native 262144 ctx (1M with --max-ctx 1M). ONE 24 GB card is a first-class config for this model on QEngine (unlike the 27B's experimental single-card): the whole model in VRAM. Routes through the anthropic-proxy for the tool/finalize guardrails, NOT the inference server directly.",
+  "_engine": "QEngine 2.4.0 (bpx03/QEngine, MIT) on :8080 — unit uap-qengine-server.service, live since 2026-12-19. Built from source at ~/dev/qengine (tag v2.4.0 / b6e103c, cmake sm_86, nvcc 13.4 at ~/cuda-13.4 + host g++-15; GOTCHA: the minimal CUDA 13.4 install lacks cuda_profiler_api.h, so the build needs ~/dev/qengine/cuda13-shim as an -isystem or plain-C++ TUs pull the system's CUDA 12.4 headers and break). MODEL: bpx03/Qwen4-35B-A3B-KF4-DenseINT8-QEngine (A-KF, the recommended checkpoint: 4-bit kf-grid experts + INT8 dense, KL 0.072 / 90.0% top-1 vs BF16; all 88 LFS files sha256-verified against the HF API oids, stamped .qengine-verified). Serve posture: DFlash2 block drafter (RadixArk/Qwen4-35B-A3B-Dflash2 @ 162f0a55, 0.23 GB/card, adaptive 0-7 drafts per step, auto-downloaded to ~/.cache/qengine/dflash2-q35), prompt lookup, FP8 KV, 262144 max-context, 32 dynamic sequence slots (idle slots lend memory to the expert cache), QE_DEVICES=0 (this box has exactly ONE 3090 — pinned so a second card cannot silently change topology). Serves OpenAI + Anthropic APIs with tool calls, structured output, thinking budget, per-request timings; /health is bare {status:ok} and there is NO /slots (non-llama lineage) — the proxy's PROXY_CONTEXT_WINDOW fallback is load-bearing on this arm; a :9393 monitor (qetop, /api/stats, /metrics) rides alongside. HOST-RAM POSTURE: the heaviest-RAM arm on the box (~82 GB: 20.8 GB n-gram table pinned + 48 GB KV-archive budget + 8 GB pinned prefixes + 4.9 GB host-backed experts); the engine's PSI pressure monitor is OFF on this kernel (no /proc/pressure) — do not co-run large host jobs while this arm serves. VRAM 23.85/24 GiB at serve, 0.42 GiB free; resident experts self-manage under desktop pressure.",
+  "model": "qwen4-35b-a3b-qengine",
+  "_model_comment": "The id the engine serves at /v1/models (verified live 2026-12-19); checkpoint B would be qwen4-35b-a3b-qengine-int4 — NOT this arm. The engine does not enforce the id on the direct route (unlike the HyperQwen vLLM arm, which 404s others), but the proxy's profile rewrite puts this exact id on the wire, so clients pin it. Updated same-day as the switch, verified against live /v1/models.",
+  "max_tokens": 65536,
+  "_max_tokens_comment": "50% of the 131072 session cap, the same ratio the qwen38 (57344/114688) and ling32air (65536/131072) profiles carry. Reasoning lands in a separate reasoning_content field, so a tight cap produces an EMPTY completion with finish_reason=length, not a short one — do not lower without re-measuring decode compliance. (The proxy additionally clamps tool turns to PROXY_TOOL_TURN_MAX_TOKENS=32768 regardless.) The engine's own output ladder above 65536 is UNMEASURED on this arm — re-measure before raising.",
+  "temperature": 0.7,
+  "top_p": 0.8,
+  "top_k": 20,
+  "min_p": 0,
+  "repetition_penalty": 1.0,
+  "_sampling_comment": "VENDOR-TRANSCRIBED from the Qwen3.8-class model cards as documented by the engine (docs/api.md): non-thinking mode temperature 0.7 / top_p 0.80 / top_k 20 / min_p 0 / presence penalty 1.5; thinking mode temperature 1.0 / top_p 0.95. The profile ships ONE cross-mode value set (0.7/0.8/20) — the ENGINE itself keeps the per-mode split when a request omits the fields, so these values bite only where the proxy injects them. This family has never been tool-call-tuned on this box: re-tune with `uap tune` before deviating (the qwen38 family's 0.3/0.9/20 tool-tuned set is NOT carried over — different model, never measured here).",
+  "stop_sequences": [],
+  "_stop_sequences_comment": "EMPTY at the 2026-12-19 smoke: the exact-echo and tool-call turns all finished cleanly (finish=stop / tool_calls direct, end_turn on the anthropic wire) with no explicit markers — the engine's served chat template owns EOS. Carrying another family's marker would be transcription, not measurement.",
+  "timeout_ms": 300000,
+  "context_window": 131072,
+  "_context_window_comment": "THIS IS A PER-SESSION CAP, AND IT IS OPT-IN BY PROFILE HEADER (the family doctrine: a client that sends no x-uap-model-profile header gets the whole rail; factory/droid custom models cannot send it, so their listings carry maxContextLimit client-side at this cap). The arm serves ONE 262144-cell FP8-KV rail (the model's native window; the engine reports served 262144 per conversation at load). The cap sits at HALF of it — the inkling2 single-rail morning-posture doctrine: a session at cap leaves >= 2x headroom for the other seats, the expert cache and the prompt workspaces, and this card has the fleet's tightest VRAM margin (0.42 GiB free at serve; resident experts move to host RAM under pressure). Admission defaults 4 (operator decision, durable since 2026-11-18): four hot sessions at 131072 would demand 524288 cells of the 262144 pool — contention degrades to queueing, not pool corruption.",
+  "optimize_for_tool_calls": true,
+  "mode_switch_buffer_tokens": 500,
+  "enable_thinking": true,
+  "_thinking_comment": "Vendor default ON. The engine separates reasoning into a per-response reasoning_content field (measured at the smoke: 157 reasoning tokens beside a 20-token echo), so reasoning spends completion budget without entering content — the empty-completion gotcha is covered by max_tokens above. Thinking OFF is a supported engine capability (feature matrix: thinking off = yes; thinking budget = yes with a documented approximation on this model: a budget of 64 used ~90 reasoning tokens). The proxy's chat-template-kwargs probe (PROXY_CHAT_TEMPLATE_KWARGS=auto) has NOT been re-verified against this engine's off-switch wire form — verify before relying on automated thinking-off for tool turns.",
+  "dynamic_temperature": {
+    "enabled": true,
+    "decay": 0.5,
+    "floor": 0.2,
+    "_comment": "On retry, temp = max(floor, base_temp * decay^attempt). Reduces randomness for structured output."
+  },
+  "tool_call_batching": {
+    "enabled": true,
+    "system_prompt_suffix": "When multiple tools are needed, call ALL of them in a single response. Do not call one tool and wait - emit all tool calls together.",
+    "_comment": "Carried from the fleet default. THIS arm's multi-tool emission behavior is UNMEASURED — the install smoke verified a native single tool call (get_weather/Paris, clean arguments, finish=tool_calls, both wires); no multi-tool turn has run. Re-measure before removing the suffix."
+  },
+  "concurrency": {
+    "max_parallel_requests": 1,
+    "_comment": "ONE rail. The engine's 32 dynamic seats are an ENGINE-side capability (idle slots lend memory to the expert cache); the PROXY side stays at one in-flight request until a measured multi-seat run justifies raising PROXY_CONCURRENCY_LIMIT/UAP_MODEL_SLOTS move-together. A second concurrent client queues at the proxy.",
+    "kv_capacity_shared": true,
+    "_kv_shared_comment": "One rail, one pool: the whole 262144-cell FP8 window is shared, not sliced — a session addresses the full rail."
+  },
+  "server_optimization": {
+    "kv_dtype": "fp8",
+    "_kv_dtype_comment": "FP8 KV is the Qwen4 engine default (FLASH_KV_BITS=8); the 4-bit opt-in (FLASH_KV_BITS=4, 7040 vs 12144 bytes/token) was measured upstream at KLD 0.0742 vs 0.0717 — taken as documentation only, never enabled here. No explicit KV flag in the unit: the engine default stands.",
+    "prefill_chunk": null,
+    "max_context": 262144,
+    "kv_capacity": 262144,
+    "_capacity_comment": "The engine loaded a 262144-token KV pool on the 24 GB card (log: 'context 262144, KV pool 262144, served 262144 per conversation') — the model's full native window with every expert's groups resident or host-backed (7482 of 10496 groups on card, 3014 pinned host). Per-session allowance is context_window above (131072, deliberately half the pool).",
+    "parallel_rails": 1,
+    "speculative_decoding": {
+      "enabled": true,
+      "type": "dflash2",
+      "draft_model": "~/.cache/qengine/dflash2-q35/model.safetensors (RadixArk/Qwen4-35B-A3B-Dflash2 @ 162f0a55, 0.23 GB on card + 0.25 GB codebooks pinned host)",
+      "draft_max": 7,
+      "draft_conf": null,
+      "_comment": "DFlash2 block drafter with ADAPTIVE draft length: 0-7 drafts per step picked from the drafter's own confidence and the measured verify cost (FLASH_DFLASH_ADAPT=1 default; FLASH_DFLASH_B names the block, 8). The engine falls back to the MTP head where the drafter loses (prose, non-English) and can move conversations back — per-request, automatic. Measured at the 2026-12-19 smoke: 84/150 drafts accepted (56%) on a short creative probe at 310.9 tok/s decode. draft_conf is null: the adaptive drafter exposes no confidence floor to pin."
+    },
+    "_comment": "The flags the unit actually runs with: server/run.sh 8080 --model ~/models/Qwen4-35B-A3B-KF4-DenseINT8-QEngine (PYTHON pinned to the repo .venv, QE_DEVICES=0), engine defaults for everything else — the [settings] line in the fleet log is the authoritative flag record. First start tunes the GEMMs (cached in ~/.cache/qengine; the 2026-12-19 first start crash-looped 76 restarts against the download's page cache before landing — see the unit file)."
+  },
+  "measured": {
+    "_arm_comment": "MEASURED LIVE at the 2026-12-19 switch smoke (single short-probe session; NOT a bench suite — the upstream 3090 references for scale: 298 narrative / 487 code tok/s single-stream, 1,281 tok/s at 32 concurrent). Decode 310.9 tok/s on a 256-token creative probe (thinking on, DFlash2 active, 146 tokens / 0.470 s, TTFT 0.034 s); prefill 1020 tok/s on the same 29-token prompt — a LONG-prompt prefill rate is UNMEASURED (upstream 10K/90K: 10,890 / 9,774 tok/s one card); drafts 84/150 accepted (56%). The decode band sits in the upstream narrative band (298-324): the probe was creative prose, so this is consistent, not corroborating — a code-class probe would be the 487-band test and is UNRUN.",
+    "date": "2026-12-19",
+    "gpu": "NVIDIA GeForce RTX 3090, 24576 MiB",
+    "_gpu_comment": "The box's only card; 23.85/24 GiB at serve (weights+state 23.12 GB incl. the KV pool, 0.42 GiB free), host-backed cold experts 4.89 GB, n-gram table 20.8 GB pinned, MemAvailable ~11 GB after load.",
+    "decode_tokens_per_second": 310.9,
+    "_decode_comment": "2026-12-19 smoke: 146 tokens / 0.470 s predicted_per_second on the haiku probe (per-request timings field, llama.cpp-shaped — the engine ships timings in every response). Quote with the prompt depth: 29-token prompt. The upstream single-card band 298 (narrative) to 487 (code) brackets this.",
+    "draft_acceptance": 0.56,
+    "_draft_acceptance_comment": "84/150 drafts accepted on the same probe (draft_n / draft_n_accepted in timings). One probe, creative prose — the weakest DFlash2 class (upstream: drafts help code/math most, prose least). NOT comparable to the qwen38 family's MTP acceptance figures.",
+    "prefill_tokens_per_second": 1020.6,
+    "_prefill_comment": "29-token prompt / 28.4 ms — a SHORT-prompt figure that mostly measures per-request overhead, not prefill throughput. Long-prompt prefill on this arm is UNMEASURED; upstream 3090 references are ~10.9K (10K prompt) / ~9.8K (90K) tok/s. Do not quote 1020 as the arm's prefill rate.",
+    "concurrent_2_rail_throughput": null,
+    "_concurrency_comment": "One rail. The engine's 32-seat batched decode (1,281 tok/s aggregate upstream at 32 conversations) is an engine capability the proxy does not expose yet — see concurrency._comment."
+  },
+  "routing": {
+    "endpoint": "http://127.0.0.1:4000/v1",
+    "_comment": "Route through the anthropic-proxy, NOT the QEngine port directly — the proxy applies the tool/finalize guardrails and, via this profile, the per-session context window clients size their history to. Clients select this profile with the header 'x-uap-model-profile: qwen4' (or a uap_model_profile body param)."
+  }
+}

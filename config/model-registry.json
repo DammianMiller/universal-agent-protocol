@@ -1153,6 +1153,38 @@
           ]
         }
       }
+    },
+  "qengine": {
+    "display": "Qwen4-35B-A3B (QEngine)",
+    "engine": "QEngine 2.4.0",
+    "task_affinity": [
+      "general",
+      "code"
+    ],
+    "affinity": {
+      "device": [
+        "gpu0"
+      ]
+    },
+    "endpoint": "http://127.0.0.1:8080",
+    "advertises": [
+      "qwen4-35b-a3b-qengine"
+    ],
+    "configs": {
+      "Qwen4-35B-A3B-KF4-DenseINT8-QEngine": {
+        "engine": "QEngine 2.4.0 (bpx03/QEngine, MIT, C++/CUDA — built sm_86 from tag v2.4.0 at ~/dev/qengine; minimal-CUDA-13.4 build needs a one-file cuda_profiler_api.h shim passed as -isystem or plain-C++ TUs pull /usr/include CUDA 12.4 headers and die on undeclared 13.x enums)",
+        "unit": "uap-qengine-server",
+        "resident_gpu_mib": 24422,
+        "host_rss_mib": 83968,
+        "context_pool_cells": 262144,
+        "per_session_cap_cells": 131072,
+        "kv_resident_cells": 262144,
+        "kv_kind": "fp8_shared_pool",
+        "measured_at": "2026-12-19T21:45:00.000Z",
+        "measured_on": "gpu0",
+        "note": "LIVE :8080 arm since 2026-12-19 21:33 (the fleet default — model-switch.sh qengine; all prior cases stop it). bpx03/QEngine v2.4.0 (MIT, C++/CUDA, RTX 30/40/50-first-class): the fleet's FIRST multi-model engine family (its own engine, not Strata/llama.cpp/vLLM). Weights: bpx03/Qwen4-35B-A3B-KF4-DenseINT8-QEngine, A-KF dense-INT8 quant (KL 0.072 / 90.0% top-1 fidelity claim), 43.65 GiB across 88 LFS files (20.8 GiB of it the int8 n-gram table) — all 88 sha256-verified against the HF API on download (stamp .qengine-verified; the registry ready_all gate requires it). GEOMETRY: 262144-token shared FP8 KV pool, 131072-token per-session cap (inkling2 half-window doctrine), 32 dynamic scheduler slots, DFlash2 adaptive speculative drafter (draft-max 7; measured 84/150 drafts accepted = 56%). SMOKE 2026-12-19: 6-gate all pass — exact echo (reasoning in a separate reasoning_content field), native tool call (finish=tool_calls, clean args), proxied OpenAI + Anthropic wires both green with clean tool calls; decode 310.9 tok/s (146 tok / 0.470 s, TTFT 0.034 s), prefill 1020 tok/s (29-token probe, NOT a long-prompt figure); upstream 1-card band 298 narrative / 487 code tok/s. FIRST-START INCIDENT: the first boot crash-looped 76 restarts over 11 min (21:22–21:33) — first-start GEMM autotuning peaked 75.9 GiB RSS racing the download's 43.65 GiB page cache (one OOM-kill); the instance that landed at 21:33:47 loaded clean in 33 s from page cache and cached the GEMM table + DFlash2 drafter (0.79 GiB) to ~/.cache/qengine — subsequent restarts are warm and fast. StartLimitIntervalSec/Burst live in [Unit], not [Service] (systemd ignores rate-limit keys in [Service]). POSTURE: VRAM 23.85/24 GiB (0.42 free; 7482/10496 expert groups on card, 3014 host-backed movable) and ~82 GiB host RSS (n-gram 20.8 + archive budget 48 + prefixes 8 + host experts 4.9) — the heaviest-RAM arm on the box; no co-run rule documented (PSI monitor off on this xanmod kernel, no /proc/pressure). Sampling per mode: thinking 1.0/0.95/20, non-thinking 0.7/0.80/20/penalty 1.5 (transcribed into the qwen4 profile). Client-side: UAP profile config/model-profiles/qwen4.json; Droid/opencode sync emits qwen4 entries. Revert: model-switch.sh speedy."
+      }
     }
+  }
 }
 }
