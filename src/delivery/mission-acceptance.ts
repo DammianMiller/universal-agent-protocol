@@ -24,6 +24,7 @@ import {
   type AcceptanceResult,
 } from './acceptance-judge.js';
 import { runExecutionGate } from './execution-gate.js';
+import { epicAcceptanceSpec } from './epic-acceptance-view.js';
 import { recordLadderRun } from '../quality/tier-ladder.js';
 import {
   compareCapability,
@@ -528,7 +529,14 @@ export function buildMissionAcceptanceGate(deps: MissionAcceptanceDeps): Accepta
     let r: AcceptanceResult;
     try {
       r = await judge({
-        spec: resolvedSpec,
+        // Judge view, not the builder's spec (epic-acceptance-view): the
+        // shared spec carries build-time scope steering ("Do not add X yet" —
+        // graded against a tree where later epics legitimately added X) and
+        // mission-level evidence-artifact clauses the judge's source-code
+        // evidence walk can never see. Both rejected every turn of every
+        // green run until the wall died (sevo2/sevo3 measured). The
+        // executable verification still happens via the journey rung here.
+        spec: epicAcceptanceSpec(resolvedSpec),
         projectRoot: root,
         executor: deps.judgeExecutor,
         // Single-file deliverables (the bench's index.html runs 2-4k lines)
