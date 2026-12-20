@@ -100,6 +100,26 @@ class TestToolIdRoundTrip(unittest.TestCase):
         self.assertEqual(calls, ["call_xyz"])
         self.assertEqual(results, ["call_xyz"])
 
+    def test_assistant_text_and_tool_use_merge_into_one_message(self):
+        """A [text, tool_use] assistant turn must stay one OpenAI message.
+
+        The 2026-12-20 wire capture: a [text, tool_use] turn became two
+        assistant messages with the text BETWEEN the tool-call assistant and
+        the tool response; basalt >= 0.10.0 requires the tool message to
+        immediately follow the assistant carrying the matching tool_call.
+        """
+        body = _body("toolu_call_adj1")
+        body["messages"][1]["content"].insert(
+            0, {"type": "text", "text": "Checking the weather now."}
+        )
+        out = proxy.anthropic_to_openai_messages(body)
+        roles = [m["role"] for m in out]
+        self.assertEqual(roles, ["user", "assistant", "tool"], roles)
+        asst = out[1]
+        self.assertEqual(asst["content"], "Checking the weather now.")
+        self.assertEqual([tc["id"] for tc in asst["tool_calls"]], ["call_adj1"])
+        self.assertEqual(out[2]["tool_call_id"], "call_adj1")
+
     def test_distinct_stamped_ids_stay_distinct_after_strip(self):
         """Stripping must not collapse several calls into one id."""
         body = _body("toolu_call_a")

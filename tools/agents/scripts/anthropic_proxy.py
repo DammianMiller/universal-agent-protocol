@@ -8592,6 +8592,15 @@ def anthropic_to_openai_messages(anthropic_body: dict) -> list[dict]:
         elif isinstance(content, list):
             parts = []
             image_parts: list[dict] = []
+            # Assistant tool_use blocks are held here and flushed together
+            # with any text as ONE OpenAI assistant message. Anthropic puts
+            # [text, tool_use] in a single assistant turn; splitting them
+            # into separate assistant messages lands the text BETWEEN the
+            # tool-call assistant and the tool response, and basalt >= 0.10.0
+            # requires the tool message to immediately follow the assistant
+            # carrying the matching tool_call (400 "tool message has no name
+            # and no matching tool_call_id").
+            pending_tcs: list[dict] = []
             for block in content:
                 if isinstance(block, str):
                     parts.append(block)
@@ -8624,22 +8633,26 @@ def anthropic_to_openai_messages(anthropic_body: dict) -> list[dict]:
                     tc_id = block.get("id", "") or f"toolu_{uuid.uuid4().hex[:24]}"
                     if isinstance(tc_id, str) and tc_id.startswith("toolu_"):
                         tc_id = tc_id[len("toolu_"):]
-                    messages.append(
-                        {
-                            "role": "assistant",
-                            "content": None,
-                            "tool_calls": [
-                                {
-                                    "id": tc_id,
-                                    "type": "function",
-                                    "function": {
-                                        "name": block["name"],
-                                        "arguments": json.dumps(block.get("input", {})),
-                                    },
-                                }
-                            ],
-                        }
-                    )
+                    tc_entry = {
+                        "id": tc_id,
+                        "type": "function",
+                        "function": {
+                            "name": block["name"],
+                            "arguments": json.dumps(block.get("input", {})),
+                        },
+                    }
+                    if role == "assistant":
+                        pending_tcs.append(tc_entry)
+                    else:
+                        # Pathological: tool_use outside an assistant turn.
+                        # Keep the historical immediate-append behaviour.
+                        messages.append(
+                            {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [tc_entry],
+                            }
+                        )
                     continue
                 elif block.get("type") == "tool_result":
                     # Strip Anthropic-spec toolu_ prefix so the upstream
@@ -8680,7 +8693,26 @@ def anthropic_to_openai_messages(anthropic_body: dict) -> list[dict]:
                             }
                         )
                     continue
-            if image_parts:
+            if role == "assistant" and pending_tcs:
+                # Canonical OpenAI shape: text rides on the same assistant
+                # message as its tool_calls, so the next tool response is
+                # adjacent to the call that produced it.
+                if image_parts:
+                    typed = []
+                    if parts:
+                        typed.append({"type": "text", "text": "\n".join(parts)})
+                    typed.extend(image_parts)
+                    messages.append({"role": role, "content": typed})
+                    messages.append({"role": role, "content": None, "tool_calls": pending_tcs})
+                else:
+                    messages.append(
+                        {
+                            "role": role,
+                            "content": "\n".join(parts) if parts else None,
+                            "tool_calls": pending_tcs,
+                        }
+                    )
+            elif image_parts:
                 typed: list[dict] = []
                 if parts:
                     typed.append({"type": "text", "text": "\n".join(parts)})
