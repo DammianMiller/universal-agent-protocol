@@ -604,3 +604,73 @@ describe('runEpics — P1 contract carry + lint', () => {
     expect(res.completed).toContain('a');
   });
 });
+
+describe('runEpics — mission terminal condition (missionGatesGreen)', () => {
+  it('accepts an epic that exhausted its attempts when the mission gates are green', async () => {
+    // Sevo2 r7/r8 measured shape: every attempt fails (orchestrated task
+    // wedges) while the accumulated tree already passes the mission's
+    // objective gates — the controller then spent a re-plan split and more
+    // turns re-delivering completed work until the wall died.
+    let attempts = 0;
+    const res = await runEpics({
+      mission: 'm',
+      epics: [{ id: 'a', title: 'A', goal: 'a' }],
+      runEpic: async () => { attempts++; return fail('task wedge'); },
+      // Stateful like reality: red on the empty tree, green once built.
+      missionGatesGreen: async () => attempts > 0,
+    });
+    expect(attempts).toBe(3); // attempts exhausted, THEN the terminal check
+    expect(res.success).toBe(true);
+    expect(res.completed).toContain('a');
+    const outcome = res.outcomes[0];
+    expect(outcome.accepted).toBe(true);
+    expect(outcome.summary).toMatch(/objective mission gates/);
+  });
+
+  it('skips later epics entirely once the mission gates are green', async () => {
+    // Sevo3-r2 measured shape: a late cycle edited a COMPLETE game and
+    // regressed it. Once the mission is objectively done, later epics are
+    // bookkeeping — accept them with zero attempts, never touch the tree.
+    const res = await runEpics({
+      mission: 'm',
+      epics: [
+        { id: 'a', title: 'A', goal: 'a' },
+        { id: 'b', title: 'B', goal: 'b' },
+        { id: 'c', title: 'C', goal: 'c' },
+      ],
+      runEpic: async (_e, ctx) => {
+        if (ctx.priorSummaries.length === 0) return okr('first epic built');
+        throw new Error('later epic must not run once the mission gates are green');
+      },
+      // The first epic builds; from then on the mission gates read green.
+      missionGatesGreen: async () => true,
+    });
+    expect(res.success).toBe(true);
+    expect(res.completed).toEqual(['a', 'b', 'c']);
+    expect(res.outcomes[1].attempts).toBe(0);
+    expect(res.outcomes[2].attempts).toBe(0);
+    expect(res.outcomes[1].summary).toMatch(/objective mission gates green/);
+  });
+
+  it('leaves the loop untouched when the mission gates are red', async () => {
+    const res = await runEpics({
+      mission: 'm',
+      epics: [{ id: 'a', title: 'A', goal: 'a' }],
+      runEpic: async () => fail('not done'),
+      missionGatesGreen: async () => false,
+    });
+    expect(res.success).toBe(false);
+    expect(res.failed).toContain('a');
+  });
+
+  it('a throwing missionGatesGreen is fail-closed (never ends a live loop)', async () => {
+    const res = await runEpics({
+      mission: 'm',
+      epics: [{ id: 'a', title: 'A', goal: 'a' }],
+      runEpic: async () => fail('not done'),
+      missionGatesGreen: async () => { throw new Error('judge garbage'); },
+    });
+    expect(res.success).toBe(false);
+    expect(res.failed).toContain('a');
+  });
+});

@@ -45,7 +45,13 @@ import { measureQueryComplexity } from '../utils/query-complexity.js';
 import { RoutingPresets, resolvePresetModel, resolvePhaseChain } from '../models/types.js';
 import type { TaskComplexity } from '../models/types.js';
 import { classifyComplexity, tierToRouting } from '../models/complexity.js';
-import { resolveAdaptiveTurnBudget } from '../delivery/adaptive-budget.js';
+import {
+  FLAT_DEFAULT_TURNS,
+  resolveAdaptiveTurnBudget,
+  resolveTurnBudgetEnv,
+} from '../delivery/adaptive-budget.js';
+import { epicAcceptanceSpec } from '../delivery/epic-acceptance-view.js';
+import { missionNamedFiles } from '../delivery/mission-files.js';
 import { applyCapabilityTiering, resolveHarnessCapability } from '../delivery/harness-capability.js';
 import { promptSelectionFromConfig } from '../self-tuning/prompt-variants.js';
 import { authorAcceptanceGate } from '../delivery/self-gate.js';
@@ -308,7 +314,7 @@ import {
   resolveUserValidationMode,
   synthesizeUserValidationRung,
 } from '../delivery/user-validation.js';
-import { deriveUserPaths, fallbackWebManifest, loadUserPaths, mergeUserPaths, renderAcceptanceContract, USER_PATHS_FILE } from '../delivery/user-paths.js';
+import { blueprintJourneyDigest, deriveUserPaths, fallbackWebManifest, loadUserPaths, mergeUserPaths, renderAcceptanceContract, USER_PATHS_FILE } from '../delivery/user-paths.js';
 import { detectArtifactType } from '../delivery/execution-gate.js';
 
 /** Raw .uap.json reader usable before the main cfgRawEarly declaration. */
@@ -2422,12 +2428,39 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
       fail(`--max-turns must be an integer between 1 and ${MAX_TURNS_LIMIT}, got '${options.maxTurns}'`);
     }
   }
+  // UAP_DELIVER_MAX_TURNS: operator env override between the CLI flag and the
+  // adaptive tier budget. Measured need (sevo-bench sevo1 r4/r5): a 42 tok/s
+  // dense model fits only ~5 turns in the wall-clock budget and per-roll
+  // variance costs 1-2 of them, so the flat 5-turn default left no recovery
+  // runway. Env (operator) outranks the tier heuristic; an explicit
+  // --max-turns still wins over both.
+  // NOTE: the guard is maxTurnsExplicit, NOT `maxTurns === undefined` —
+  // commander defaults --max-turns to the string '5', so the local is ALWAYS
+  // defined here (measured: the first env cut never fired and the adaptive
+  // tier budget below it is dead code in the CLI for the same reason).
+  if (!options.maxTurnsExplicit && !resumeState) {
+    const envTurns = resolveTurnBudgetEnv(process.env.UAP_DELIVER_MAX_TURNS, MAX_TURNS_LIMIT);
+    if (envTurns !== undefined) {
+      maxTurns = envTurns;
+      console.log(chalk.dim(`  turn budget from UAP_DELIVER_MAX_TURNS: ${envTurns}`));
+    }
+  }
   // Adaptive budget (loss 10 remediation): with no operator --max-turns, the
   // flat 5-turn default is replaced by the effort profile's tier budget when
   // the task classifies high or critical (the measured ceiling: T4 runs
   // plateaued at 67-75% of gates on ~5-turn budgets). Scale-up only; an
   // explicit --max-turns is untouched.
-  if (maxTurns === undefined && !resumeState) {
+  // Same commander-default trap as the env block above: the flat default is
+  // ALWAYS present in options.maxTurns, so the historical
+  // `maxTurns === undefined` guard made this remediation dead code in the CLI
+  // (the T4 plateau it was written against persisted through it). The guard
+  // is now explicitness, and it only replaces the UNTOUCHED flat default —
+  // an env-provided budget (e.g. 8) is not re-scaled by the tier heuristic.
+  if (
+    !options.maxTurnsExplicit &&
+    !resumeState &&
+    (maxTurns === undefined || maxTurns === FLAT_DEFAULT_TURNS)
+  ) {
     const budget = resolveAdaptiveTurnBudget({ tier: classifyComplexity({ instruction }).tier });
     if (budget.maxTurns !== undefined) {
       maxTurns = budget.maxTurns;
@@ -4111,12 +4144,29 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
         const message = error instanceof Error ? error.message : String(error);
         console.log(chalk.yellow(`  blueprint: generation failed — ${message}`));
       };
+      // Journey-fed blueprint steering (sevo2 uplift): the user-validation
+      // miner runs BEFORE this block and its journeys are what the outer
+      // acceptance gate drives through a real client (measured: sevo1 r5 —
+      // the turn-2 best passed every internal gate yet failed outer P4/P7
+      // because the blueprint's scene contract never covered the flap input
+      // or the game-over/restart cycle the probes exercise). Feeding the
+      // journeys into the blueprint prompt makes the scene contract aim at
+      // the same behaviors the outer gate measures. Best-effort: an unread
+      // manifest degrades to today's instruction-only prompt.
+      let blueprintHints: string | undefined;
+      try {
+        const ups = loadUserPaths(projectRoot);
+        blueprintHints = (ups?.ok && ups.manifest ? blueprintJourneyDigest(ups.manifest.paths) : null) ?? undefined;
+      } catch {
+        blueprintHints = undefined;
+      }
       let bp = loadOutcomeBlueprint(projectRoot);
       if (!bp) {
         bp = await generateOutcomeBlueprint({
           instruction,
           projectRoot,
           executor: blueprintRoleExecutor,
+          repoHints: blueprintHints,
           onError: blueprintOnError,
         });
       }
@@ -4125,6 +4175,7 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
           instruction,
           projectRoot,
           executor: blueprintRoleExecutor,
+          repoHints: blueprintHints,
           onError: blueprintOnError,
         });
       }
@@ -4740,9 +4791,24 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
           ? async (spec) => {
               try {
                 const judged = await runAcceptanceGate({
-                  spec,
+                  // Judge view, not the builder's spec: build-time scope
+                  // steering ("Do not add X yet") and mission-level evidence
+                  // artifacts (journey assertions the epic judge's source-code
+                  // evidence walk can never see) are unsatisfiable at epic
+                  // scope and rejected every attempt of every epic while all
+                  // objective gates were green (sevo2 r7/r8) — the wedge that
+                  // burned the whole wall budget on re-plans. The executable
+                  // verification still happens at mission level.
+                  spec: epicAcceptanceSpec(spec),
                   projectRoot,
                   executor: verdictExecutor,
+                  // Single-file artifacts (the bench's index.html) run 2-4k
+                  // lines; the 60k-char default excerpt cut off the test-hook
+                  // and DOM wiring sections, so the judge MISSed behaviors the
+                  // frozen probes PASSED on the same tree (measured live on a
+                  // 7/7 tree). 200k chars ≈ 55k tokens — fits the 131k model
+                  // context beside the prompt.
+                  maxChars: 200_000,
                   runtimeNote:
                     'Objective project gates ALL PASSED for every task and on the combined tree — treat build/test requirements as objectively verified.',
                 });
@@ -4752,6 +4818,70 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
               }
             }
           : null,
+      // Terminal condition for the WHOLE mission (sevo2/sevo3 measured defect:
+      // green-gates-never-delivered — the loop kept editing a complete game
+      // until the wall killed it, and one late cycle regressed the artifact).
+      // The epic controller consults this before a failed epic's re-plan split
+      // and before starting each later epic; a green mission verdict stops the
+      // editing. Fail-CLOSED: only a parseable verdict with extracted criteria
+      // may declare completion — judge garbage must never end a live loop.
+      missionGatesGreen:
+        options.acceptance && !skipJudgeForSimple
+          ? async () => {
+              // 1. DETERMINISTIC signal first: the user-validation rung's own
+              // verdict — real-client journeys over the delivered artifact,
+              // no model in the loop. On this ring the LLM judge MISSed
+              // test-hook code that the journeys had actually PASSED (the
+              // hooks are exposed via Object.assign, not literal
+              // `window.x =`), so a judge-only terminal check never fires.
+              // Staleness guard: the report must postdate every mission-named
+              // file's last edit — a green report from before further edits
+              // does not describe the current tree (sevo3-r2: a late cycle
+              // regressed a complete game after its validation rung passed).
+              try {
+                const reportAbs = join(projectRoot, 'agents', 'data', 'validation', 'latest.json');
+                const reportMtime = statSync(reportAbs).mtimeMs;
+                const report = JSON.parse(readFileSync(reportAbs, 'utf-8')) as { verdict?: string };
+                if (report.verdict === 'pass') {
+                  const named = missionNamedFiles(projectRoot, instruction);
+                  if (named.length > 0) {
+                    const stale = named.some((abs) => {
+                      try {
+                        return statSync(abs).mtimeMs > reportMtime;
+                      } catch {
+                        return true; // a named file vanished — not complete
+                      }
+                    });
+                    if (!stale) return true;
+                  }
+                }
+              } catch {
+                /* no report / unreadable — fall through to the judge */
+              }
+              // 2. Mission-level LLM judge, fail-CLOSED: only a parseable
+              // verdict with extracted criteria may declare completion —
+              // judge garbage must never end a live loop.
+              const missionSpec = [instruction, loopConfig.blueprintContract].filter(Boolean).join('\n\n');
+              try {
+                const judged = await runAcceptanceGate({
+                  spec: missionSpec,
+                  projectRoot,
+                  executor: verdictExecutor,
+                  // Same excerpt-truncation fix as judgeEpic above: the
+                  // mission-level terminal check on a 7/7-probe tree MISSed
+                  // every test-hook criterion with "no visible ... in the
+                  // excerpt" until the evidence covered the whole artifact.
+                  maxChars: 200_000,
+                  runtimeNote:
+                    'Decide whether the MISSION as a whole is complete on this tree — not whether one epic is. ' +
+                    'Every runtime behavior the mission names must be present and wired, not stubbed.',
+                });
+                return judged.passed && !judged.parseError && judged.criteria.length > 0;
+              } catch {
+                return false;
+              }
+            }
+          : undefined,
       openTask: (title) => openDeliveryTask(title, projectRoot, missionTask?.id),
       completeTask: (record, r) => completeDeliveryTask(record, r),
       ledgerInit: (items) =>

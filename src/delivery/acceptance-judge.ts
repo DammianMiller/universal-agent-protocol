@@ -453,7 +453,17 @@ export function gatherEvidence(
   for (const f of chosen) {
     const content = contents.get(f.abs);
     if (content === undefined || used >= maxChars) continue;
-    const perFileCap = f.prio === 2 ? DATA_FILE_CHARS : PER_FILE_CHARS;
+    // Spec-promoted files (prio < 0: literal spec references, basename word
+    // hits, the deliverable itself) scale their cap with the budget — the
+    // flat 20k left a 160k single-file deliverable at its imports while the
+    // judge truthfully reported its test hooks "not visible" (measured on a
+    // 7/7-probe tree, sevo-bench sevo3-r1). Non-promoted siblings keep the
+    // flat cap so a big early file cannot starve the rest in pass 2.
+    const perFileCap = f.prio === 2
+      ? DATA_FILE_CHARS
+      : f.prio < 0
+        ? Math.max(PER_FILE_CHARS, Math.floor(maxChars / 2))
+        : PER_FILE_CHARS;
     const cur = granted.get(f.abs) ?? 0;
     const extra = Math.min(content.length, perFileCap) - cur;
     if (extra <= 0) continue;
