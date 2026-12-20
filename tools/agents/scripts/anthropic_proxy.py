@@ -8612,15 +8612,25 @@ def anthropic_to_openai_messages(anthropic_body: dict) -> list[dict]:
                     # echoed back into history — model shouldn't see them.
                     continue
                 elif block.get("type") == "tool_use":
+                    # Restore the upstream id here too, mirroring the
+                    # tool_result branch below: the response side stamped
+                    # toolu_ onto it (openai_to_anthropic), and a replayed
+                    # assistant tool_use kept the stamped id while the paired
+                    # tool message got stripped — basalt >= 0.10.0 rejects
+                    # that pair with 400 "tool message has no name and no
+                    # matching tool_call_id" (llama-server < 0.10.0 ignored
+                    # the mismatch, which is why this only surfaced on the
+                    # 0.10.0 arms).
+                    tc_id = block.get("id", "") or f"toolu_{uuid.uuid4().hex[:24]}"
+                    if isinstance(tc_id, str) and tc_id.startswith("toolu_"):
+                        tc_id = tc_id[len("toolu_"):]
                     messages.append(
                         {
                             "role": "assistant",
                             "content": None,
                             "tool_calls": [
                                 {
-                                    "id": block.get(
-                                        "id", f"toolu_{uuid.uuid4().hex[:24]}"
-                                    ),
+                                    "id": tc_id,
                                     "type": "function",
                                     "function": {
                                         "name": block["name"],
