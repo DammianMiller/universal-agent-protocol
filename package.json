@@ -126,6 +126,7 @@
     "src/policies/enforcers",
     "tools/agents",
     "scripts/lib",
+    "scripts/omp",
     "scripts/run-anthropic-proxy-continuity.sh",
     "scripts/setup",
     "scripts/version-bump.sh",

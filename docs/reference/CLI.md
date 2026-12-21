@@ -1383,6 +1383,13 @@ uap attention sweep                        # AFK decider: adopt safe defaults, e
 UAP integration commands for oh-my-pi (omp) users. Thin wrappers over the
 installed omp scripts and SQLite memory store.
 
+`hooks install` initializes the project-local bridge data (`.uap/omp/`) and
+generates the omp extension module (`.omp/extensions/uap.ts`, via
+`uap hooks install --target omp`) that omp auto-discovers and binds to its
+event bus —
+omp only executes `.ts`/`.js` hook factories, so the shell scripts are reached
+through that extension rather than installed directly.
+
 | Subcommand | Purpose |
 |------------|---------|
 | `dashboard` | Show the UAP dashboard (tasks, agents, memory, worktrees) |
@@ -1390,8 +1397,8 @@ installed omp scripts and SQLite memory store.
 | `memory query <search>` (`-n, --limit` 5) | Query omp memory for relevant context |
 | `worktree list` | List active worktrees |
 | `worktree create <slug>` | Create a new worktree (delegates to `uap worktree create`) |
-| `hooks install` | Install UAP hooks for oh-my-pi |
-| `hooks status` | Show hook installation status |
+| `hooks install` | Install UAP hooks for oh-my-pi (requires `omp` on PATH; generates `.uap/omp/` bridge data + `.omp/extensions/uap.ts`) |
+| `hooks status` | Show hook installation status (bridge data, extension presence, policy gate script) |
 
 ---
 

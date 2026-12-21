@@ -301,15 +301,21 @@ install() {
         log "Dashboard command linked to oh-my-pi commands directory"
     fi
     
-    # Create symlink for hooks (if oh-my-pi supports them)
-    if [[ -d "$HOME/.omp/agent/hooks" ]]; then
-        mkdir -p "$HOME/.omp/agent/hooks/pre"
-        mkdir -p "$HOME/.omp/agent/hooks/post"
-        ln -sf "$UAP_OMP_DIR/hooks/pre/session-start.sh" "$HOME/.omp/agent/hooks/pre/uap-session-start.sh"
-        ln -sf "$UAP_OMP_DIR/hooks/post/session-end.sh" "$HOME/.omp/agent/hooks/post/uap-session-end.sh"
-        log "Hooks linked to oh-my-pi hooks directory"
+    # omp only executes .ts/.js hook factories — shell scripts under
+    # .omp/hooks are never run, so symlinking our .sh scripts there is inert.
+    # The live seam is the extension module: generate it with the canonical
+    # generator (`uap hooks install omp`), which binds this project's
+    # .uap/omp hook scripts to omp's event bus via .omp/extensions/uap.ts.
+    if command -v uap &> /dev/null; then
+        if uap hooks install --target omp; then
+            log "Extension generated at $PWD/.omp/extensions/uap.ts"
+        else
+            echo_error "uap hooks install --target omp failed — extension not generated"
+        fi
+    else
+        echo_error "uap CLI not found. Run 'uap hooks install --target omp' to generate the omp extension."
     fi
-    
+
     echo ""
     echo "✅ UAP integration for oh-my-pi installed successfully!"
     echo ""
@@ -318,6 +324,7 @@ install() {
     echo "   - $UAP_OMP_DIR/hooks/pre/session-start.sh"
     echo "   - $UAP_OMP_DIR/hooks/post/session-end.sh"
     echo "   - $UAP_OMP_DIR/commands/uap-dashboard.sh"
+    echo "   - $PWD/.omp/extensions/uap.ts (auto-discovered by omp)"
     echo ""
     echo "🚀 Usage:"
     echo "   • Start oh-my-pi with UAP context: omp"
@@ -342,6 +349,20 @@ status() {
         cat "$UAP_OMP_DIR/settings.json" | jq '.uapIntegration'
     else
         echo "❌ Integration not installed. Run: uap-omp install"
+    fi
+
+    # The live seam: omp loads the extension module, not the .sh scripts.
+    if [[ -f "$PWD/.omp/extensions/uap.ts" ]]; then
+        echo "✅ omp extension active: $PWD/.omp/extensions/uap.ts"
+    else
+        echo "⚠️  omp extension missing — run 'uap hooks install --target omp'"
+    fi
+
+    # Sanity-check the hook scripts the extension shells out to.
+    if [[ -x "$UAP_OMP_DIR/hooks/pre/uap-policy-gate.sh" ]]; then
+        echo "✅ policy gate script present: $UAP_OMP_DIR/hooks/pre/uap-policy-gate.sh"
+    else
+        echo "⚠️  policy gate script missing under $UAP_OMP_DIR/hooks/pre/"
     fi
 }
 

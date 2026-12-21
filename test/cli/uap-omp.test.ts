@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import Database from 'better-sqlite3';
@@ -76,6 +76,73 @@ describe('uap-omp worktree list — plain JSON, no shell, no jq', () => {
     const r = run(['worktree', 'list']);
     expect(r.status).toBe(0);
     expect(r.err).toContain('Error listing worktrees');
+  });
+});
+
+describe('uap hooks install omp — the extension seam', () => {
+  // `uap hooks install -t omp` writes into the CURRENT project (cwd), not
+  // $HOME, so these run the CLI against a throwaway project directory.
+  let project: string;
+  beforeEach(() => {
+    project = mkdtempSync(join(tmpdir(), 'uap-omp-project-'));
+  });
+  afterEach(() => {
+    rmSync(project, { recursive: true, force: true });
+  });
+
+  function installOmp(): { status: number | null; out: string; err: string } {
+    const r = spawnSync('node', [cli, 'hooks', 'install', '-t', 'omp'], {
+      encoding: 'utf-8',
+      timeout: 30_000,
+      cwd: project,
+      env: { ...process.env },
+    });
+    return { status: r.status, out: String(r.stdout), err: String(r.stderr) };
+  }
+
+  it('generates the auto-discovered extension module bound to the event bus', () => {
+    const r = installOmp();
+    expect(r.status).toBe(0);
+    const ext = readFileSync(join(project, '.omp', 'extensions', 'uap.ts'), 'utf-8');
+    // The factory is the discovery contract: a default export receiving pi.
+    expect(ext).toContain('export default function uapOmpExtension');
+    // Every UAP gate is bound: policy enforcement, session context,
+    // compaction, post-edit feedback, stop, and detached session end.
+    expect(ext).toContain("pi.on('tool_call'");
+    expect(ext).toContain("pi.on('before_agent_start'");
+    expect(ext).toContain("pi.on('session.compacting'");
+    expect(ext).toContain("pi.on('tool_result'");
+    expect(ext).toContain("pi.on('agent_end'");
+    expect(ext).toContain("pi.on('session_shutdown'");
+    // Payloads target the shared Claude-shaped scripts under .uap/omp/hooks/.
+    expect(ext).toContain('uap-policy-gate.sh');
+    expect(ext).toContain('session-start.sh');
+  });
+
+  it('copies the policy gate script the extension shells out to', () => {
+    const r = installOmp();
+    expect(r.status).toBe(0);
+    expect(existsSync(join(project, '.uap', 'omp', 'hooks', 'pre', 'uap-policy-gate.sh'))).toBe(true);
+    expect(existsSync(join(project, '.uap', 'omp', 'hooks', 'post', 'session-end.sh'))).toBe(true);
+  });
+
+  it('ignores .uap/ but never .omp/ — extension discovery requires the dir tracked', () => {
+    // updateGitignore appends to an EXISTING .gitignore (it does not create
+    // one), so seed the project the way a real checkout looks.
+    writeFileSync(join(project, '.gitignore'), 'node_modules/\n');
+    const r = installOmp();
+    expect(r.status).toBe(0);
+    const gitignore = readFileSync(join(project, '.gitignore'), 'utf-8');
+    expect(gitignore).toContain('.uap/');
+    expect(gitignore).not.toContain('.omp/');
+  });
+
+  it('is idempotent: a re-install overwrites the extension deterministically', () => {
+    installOmp();
+    const first = readFileSync(join(project, '.omp', 'extensions', 'uap.ts'), 'utf-8');
+    const r2 = installOmp();
+    expect(r2.status).toBe(0);
+    expect(readFileSync(join(project, '.omp', 'extensions', 'uap.ts'), 'utf-8')).toBe(first);
   });
 });
 
