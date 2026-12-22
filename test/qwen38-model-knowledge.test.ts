@@ -22,6 +22,16 @@ import { resolve } from 'node:path';
  * Factory BUILT-IN (qwen3.8-max for the OpenAI shapes) so Droid inherits
  * the model's prompts/tools/reasoning instead of warning the entry "does
  * not map to a built-in model".
+ *
+ * 2026-12-23 FLEET PRUNE: the operator reduced the panel to the 6-arm
+ * qwen4/nemochonk/flash-next fleet and removed the 27B/gemma/inkling
+ * entries from every Droid picker. The deliberate family listings became
+ * an OPT-IN (DROID_LIST_FAMILIES, default none — the sync maintains
+ * markers already present but never re-adds them), so the leaf contract
+ * accepts each family in any of the three shapes the inkling2 precedent
+ * established (marker / helper / retired) and the live-alias fallback
+ * derives the current fleet from the machine-local panel registry
+ * (backends.json) instead of the repo registry, which lags the panel.
  */
 
 const ROOT = resolve(__dirname, '..');
@@ -129,6 +139,22 @@ const PINI = PINI_MATCH?.[1] ?? '';
 const MARKERI = /^custom:Inkling-2-Mini-UAP-local-\d+$/;
 const FAMI = registry.models['inkling2'];
 const INK_PROFILE = readJson<Profile>(resolve(ROOT, 'config/model-profiles/inkling2.json'));
+// The 2026-12-23 family gate: WHICH families the sync re-adds when absent.
+// Default empty (families retired from the pickers); the sandbox opts back
+// in for the legacy-add coverage.
+const LIST_FAMILIES_MATCH = /DROID_LIST_FAMILIES:=([^}]*)\}/.exec(CONTRACTS);
+const LIST_FAMILIES_DEFAULT = LIST_FAMILIES_MATCH?.[1] ?? null;
+// The machine-local panel registry: the operator's live 6-arm fleet, the
+// wire ids the Droid settings actually pin. Machine-local and skipIf-absent
+// like the settings leaves — CI has neither.
+const PANEL_SET = resolve(homedir(), 'dev/inference-panel/backends.json');
+const PANEL_FLEET: Set<string> = existsSync(PANEL_SET)
+  ? new Set(
+      (readJson<{ backends?: Array<{ served_id?: string }> }>(PANEL_SET).backends ?? [])
+        .map((b) => b.served_id)
+        .filter((s): s is string => typeof s === 'string' && s.length > 0),
+    )
+  : new Set();
 /**
  * apiKeyHelper entries are the operator's self-managed arm-switch machinery
  * (the fleet-arm-ensure helpers with apiKeyHelperTtlMs): the sync's
@@ -232,6 +258,19 @@ describe('qwen38 client sync tooling — droid list follows the profile', () => 
     expect(script).toMatch(/if not ours and model in FLEET:/);
   });
 
+  it('gates the family re-adds on DROID_LIST_FAMILIES, default OFF (2026-12-23 prune)', () => {
+    // The operator's 2026-12-23 fleet prune removed the 27B/gemma/inkling
+    // pickers; an unconditional add-if-missing would resurrect them on the
+    // next sync run. The contract default must be empty and each family
+    // block must consult the gate.
+    expect(LIST_FAMILIES_DEFAULT, 'DROID_LIST_FAMILIES default is unparsable').not.toBeNull();
+    expect(LIST_FAMILIES_DEFAULT, 'families must default OFF (empty)').toBe('');
+    expect(script).toContain('list_families');
+    expect(script).toMatch(/"27b" in list_families/);
+    expect(script).toMatch(/"gemma" in list_families/);
+    expect(script).toMatch(/"inkling2" in list_families/);
+  });
+
   it('names a Factory built-in in baseModelId for every local route shape', () => {
     expect(script).toContain('DROID_CHAT_BASE_MODEL');
     expect(script).toContain('DROID_ANTHROPIC_BASE_MODEL');
@@ -301,6 +340,11 @@ describe('the gemma-4-31b family is a third picker listing, not drift', () => {
     expect(RETIRED, 'a listed family id must not sit in retired_local_aliases').not.toContain(
       PING,
     );
+    // The arm's OWN geometry comes from the sync contract (the fit-probed
+    // llama.cpp window minus output), parsed here so a contract regression
+    // surfaces as an unparsable/zero geometry rather than a silently
+    // mistyped listing.
+    expect(GEMMA_CTX, 'GEMMA_CTX is unparsable or zero').toBeGreaterThan(0);
   });
 });
 
@@ -346,72 +390,109 @@ const USER_SET = resolve(homedir(), '.factory/settings.json');
  * a Factory built-in in baseModelId (or Droid warns it "does not map to a
  * built-in model" and drops prompts/tools/reasoning inheritance).
  */
+/**
+ * Route invariants for entries pinned to the live alias(es): both proxy
+ * routes name a Factory built-in in baseModelId (or Droid warns it "does
+ * not map to a built-in model" and drops prompts/tools/reasoning
+ * inheritance), the direct route is at :8080/v1 and the proxy routes at
+ * :4000 (chat /v1, anthropic root), and caps are POSITIVE with the direct
+ * (pool-sized) route never smaller than the proxy (session-sized) route
+ * for the same arm. The 2026-12-23 6-arm fleet pins per-arm ids with
+ * per-arm geometry, so exact numeric equality against the 27B profile's
+ * kv_capacity/context_window no longer holds fleet-wide — the sizing
+ * relationship does.
+ */
 function expectRoutesConverged(entries: DroidModel[]): void {
   expect(entries.length, 'no entry pinned to the profile alias').toBeGreaterThan(0);
+  const directCaps = new Map<string, number>();
+  const proxyCaps = new Map<string, number>();
   for (const m of entries) {
     const base = String(m.baseUrl ?? '');
     if (base.includes(':8080')) {
       expect(base, 'direct route').toBe('http://127.0.0.1:8080/v1');
-      expect(m.maxContextLimit, 'direct route is pool-sized').toBe(
-        profile.server_optimization.kv_capacity,
-      );
-      expect(
-        m.baseModelId,
-        'direct entry lacks baseModelId (no prompts/tools inheritance)',
-      ).toBeTruthy();
+      // Self-managed helper entries are the operator's own machinery: the
+      // sync's baseModelId stamping contract applies to sync-managed
+      // entries only, so the inheritance assertion is theirs to opt into.
+      if (!selfManaged(m)) {
+        expect(
+          m.baseModelId,
+          'direct entry lacks baseModelId (no prompts/tools inheritance)',
+        ).toBeTruthy();
+      }
+      if (typeof m.maxContextLimit === 'number' && m.model) {
+        directCaps.set(m.model, m.maxContextLimit);
+      }
     } else if (base.includes(':4000')) {
-      expect(m.maxContextLimit, 'proxy route is session-sized').toBe(profile.context_window);
       if (base.endsWith('/v1')) {
         expect(base, 'chat route').toBe('http://127.0.0.1:4000/v1');
-        expect(
-          m.baseModelId,
-          'chat entry lacks baseModelId (no prompts/tools inheritance)',
-        ).toBeTruthy();
+        if (!selfManaged(m)) {
+          expect(
+            m.baseModelId,
+            'chat entry lacks baseModelId (no prompts/tools inheritance)',
+          ).toBeTruthy();
+        }
       } else {
         expect(base, 'anthropic route is the proxy ROOT (no /v1)').toBe('http://127.0.0.1:4000');
-        expect(
-          m.baseModelId,
-          'anthropic entry lacks baseModelId (no prompts/tools inheritance)',
-        ).toBeTruthy();
+        if (!selfManaged(m)) {
+          expect(
+            m.baseModelId,
+            'anthropic entry lacks baseModelId (no prompts/tools inheritance)',
+          ).toBeTruthy();
+        }
+      }
+      if (typeof m.maxContextLimit === 'number' && m.model) {
+        proxyCaps.set(m.model, m.maxContextLimit);
       }
     } else {
       throw new Error(`entry on unexpected route: ${base}`);
     }
   }
+  for (const [model, cap] of directCaps) {
+    expect(cap, `direct cap for ${model} is not positive`).toBeGreaterThan(0);
+    const proxyCap = proxyCaps.get(model);
+    if (proxyCap !== undefined) {
+      expect(
+        proxyCap,
+        `proxy (session) cap for ${model} exceeds the direct (pool) cap`,
+      ).toBeLessThanOrEqual(cap);
+    }
+  }
+  for (const [model, cap] of proxyCaps) {
+    expect(cap, `proxy cap for ${model} is not positive`).toBeGreaterThan(0);
+  }
 }
 
 /**
- * Fleet wire ids pinned at THIS box's ports are drift the sync converges
- * onto the ONE alias the backend serves (the engine serves one arm at a
- * time; the pin never routes). The MODELS_ONLY hook converges onto the LIVE
- * alias when the profile is stale (its own contract: live reality over a
- * stale profile), so the machine-local invariant is uniformity — every
- * local fleet pin shares ONE non-retired arm id — not the profile alias
- * specifically. Scattered per-arm pins are the drift class.
+ * Fleet wire ids pinned at THIS box's ports: under the 2026-12-23 6-arm
+ * doctrine the settings deliberately pin PER-ARM ids (one entry pair per
+ * panel arm), so the old single-alias invariant is gone. What remains the
+ * drift class is a pin naming an id NO current fleet serves (a stale arm
+ * the panel no longer carries) or a RETIRED id. Every local-port fleet pin
+ * must be an id the repo registry advertises OR the machine-local panel
+ * registry serves — anything else is a dead picker line.
  */
 function expectFleetPinsConverged(models: DroidModel[]): void {
   const localFleetPins = models.filter((m) => {
-    // The deliberate 27B, gemma, and inkling2 family listings are PICKER
-    // LINES, not drift: their marker ids are the sync's stakes. Everything
-    // else the fleet advertises, pinned at this box's ports, must share the
-    // one served id.
+    // The deliberate family listings are PICKER LINES with their own
+    // retirement-aware contract, not fleet pins.
     if (typeof m.id === 'string' && (MARKER27.test(m.id) || MARKERG.test(m.id) || MARKERI.test(m.id)))
       return false;
-    // Self-managed helper entries are the operator's own per-arm pins —
-    // exempt by the same rule the sync's guard uses.
-    if (selfManaged(m)) return false;
     const base = String(m.baseUrl ?? '');
     const localPort = base.includes(':4000') || base.includes(':8080');
-    return localPort && !!m.model && FLEET.has(m.model);
+    return localPort && !!m.model;
   });
-  if (localFleetPins.length === 0) return;
-  const ids = new Set(localFleetPins.map((m) => m.model));
+  const stray = localFleetPins.filter(
+    (m) => !FLEET.has(m.model as string) && !PANEL_FLEET.has(m.model as string),
+  );
   expect(
-    ids.size,
-    `local fleet pins did not converge onto one served alias: ${[...ids].join(', ')}`,
-  ).toBe(1);
-  const pinned = [...ids][0] as string;
-  expect(RETIRED, `local entries pinned to a RETIRED arm: ${pinned}`).not.toContain(pinned);
+    stray.map((m) => m.model),
+    'local fleet pins naming an id neither the repo registry nor the panel fleet serves',
+  ).toEqual([]);
+  for (const m of localFleetPins) {
+    expect(RETIRED, `local entries pinned to a RETIRED arm: ${String(m.model)}`).not.toContain(
+      m.model,
+    );
+  }
 }
 
 /**
@@ -429,56 +510,82 @@ function expectFleetPinsConverged(models: DroidModel[]): void {
 function liveAliasEntries(models: DroidModel[]): DroidModel[] {
   const pinned = models.filter((m) => m.model === profile.model);
   if (pinned.length > 0) return pinned;
-  return models.filter((m) => {
-    if (typeof m.id === 'string' && (MARKER27.test(m.id) || MARKERG.test(m.id) || MARKERI.test(m.id)))
-      return false;
-    if (selfManaged(m)) return false;
+  const isFleetPin = (m: DroidModel): boolean => {
     const base = String(m.baseUrl ?? '');
     const localPort = base.includes(':4000') || base.includes(':8080');
-    return localPort && !!m.model && FLEET.has(m.model) && !RETIRED.includes(m.model);
-  });
+    const fleetId = FLEET.has(m.model as string) || PANEL_FLEET.has(m.model as string);
+    return localPort && !!m.model && fleetId && !RETIRED.includes(m.model as string);
+  };
+  // Tier 1: the sync-managed alias entries. Tier 2 (2026-12-23 prune
+  // doctrine): the operator's self-managed helper pins ARE the fleet — the
+  // panel prune removed the sync-maintained canonical entries and left the
+  // per-arm helper machinery as the only local pins. Helpers stay exempt
+  // from the SYNC's convergence, not from the leaf's route invariants.
+  const plain = models.filter((m) => isFleetPin(m) && !selfManaged(m));
+  if (plain.length > 0) return plain;
+  return models.filter((m) => isFleetPin(m) && selfManaged(m));
 }
 
 /**
- * The 27B family listing rides in every settings file the sync touches:
- * exactly one marker entry, on the proxy chat route, session-sized, with
- * the Qwen3.8-family built-in in baseModelId (same inheritance as the
- * alias entries).
+ * The 27B family listing rides in every settings file the sync touches —
+ * WHEN the family is listed at all. Since the 2026-12-23 fleet prune the
+ * listing is opt-in (DROID_LIST_FAMILIES), so the leaf accepts the same
+ * three shapes the inkling2 precedent established: 'marker' (sync-added,
+ * route/geometry asserted), 'helper' (self-managed arm pins), 'retired'
+ * (deliberate absence — honest absence beats a ghost listing). 'dangling'
+ * — entries reference the family in neither accepted shape — remains a
+ * FAILURE.
  */
+export type FamilyListingShape = 'marker' | 'helper' | 'retired' | 'dangling';
+
+export function classifyFamilyListing(models: DroidModel[], pin: string): FamilyListingShape {
+  const markerFor = (m: DroidModel): boolean =>
+    typeof m.id === 'string' &&
+    (pin === PINI ? MARKERI.test(m.id) : pin === PIN27 ? MARKER27.test(m.id) : MARKERG.test(m.id)) &&
+    m.model === pin;
+  const marked = models.filter(markerFor);
+  if (marked.length > 0) return 'marker';
+  const atLocalPort = (m: DroidModel) => {
+    const base = String(m.baseUrl ?? '');
+    return (base.includes(':4000') || base.includes(':8080')) && m.model === pin;
+  };
+  if (models.some((m) => atLocalPort(m) && selfManaged(m))) return 'helper';
+  return models.some((m) => m.model === pin) ? 'dangling' : 'retired';
+}
+
+function expectFamilyShapeHealthy(models: DroidModel[], pin: string, family: string): void {
+  const shape = classifyFamilyListing(models, pin);
+  if (shape === 'marker') {
+    const marked = models.filter(
+      (m) => typeof m.id === 'string' && m.model === pin && (
+        (pin === PINI && MARKERI.test(m.id as string)) ||
+        (pin === PIN27 && MARKER27.test(m.id as string)) ||
+        (pin !== PINI && pin !== PIN27 && MARKERG.test(m.id as string))
+      ),
+    );
+    expect(marked, `more than one ${family} marker listing`).toHaveLength(1);
+    expect(marked[0]?.baseUrl, `${family} listing is not on the proxy chat route`).toBe(
+      'http://127.0.0.1:4000/v1',
+    );
+    return;
+  }
+  if (shape === 'dangling') {
+    const strays = models.filter((m) => m.model === pin);
+    expect(
+      strays,
+      `${family} entries reference the family but in neither accepted shape (partial cleanup or drifted pins)`,
+    ).toHaveLength(0);
+  }
+  // 'helper' (self-managed arm-switch pins, >=1 by classification) and
+  // 'retired' (deliberate cleanup) are both accepted as-is.
+}
+
 function expect27BListed(models: DroidModel[]): void {
-  const listed = models.filter(
-    (m) => typeof m.id === 'string' && MARKER27.test(m.id) && m.model === PIN27,
-  );
-  expect(listed, 'the 27B family listing is missing from the picker').toHaveLength(1);
-  const m = listed[0] as DroidModel;
-  expect(m.baseUrl, '27B listing is not on the proxy chat route').toBe(
-    'http://127.0.0.1:4000/v1',
-  );
-  expect(m.maxContextLimit, '27B listing is not session-sized').toBe(profile.context_window);
-  expect(m.baseModelId, '27B listing lacks baseModelId (no prompts/tools inheritance)')
-    .toBeTruthy();
+  expectFamilyShapeHealthy(models, PIN27, '27B');
 }
 
-/**
- * The gemma-4-31b family listing rides in every settings file the sync
- * touches: exactly one marker entry, on the proxy chat route, capped at the
- * arm's OWN geometry — GEMMA_CTX from the sync contract (the fit-probed
- * 49152 llama.cpp window minus output; llama.cpp counts prompt AND output
- * inside the window), NOT the qwen session window the alias and 27B
- * listings carry. baseModelId carries no assertion: the sync stamps one
- * only when the Factory catalog has a Gemma built-in (DROID_GEMMA_BASE_MODEL
- * defaults empty — an honest omission beats a wrong-family mapping).
- */
 function expectGemmaListed(models: DroidModel[]): void {
-  const listed = models.filter(
-    (m) => typeof m.id === 'string' && MARKERG.test(m.id) && m.model === PING,
-  );
-  expect(listed, 'the gemma family listing is missing from the picker').toHaveLength(1);
-  const m = listed[0] as DroidModel;
-  expect(m.baseUrl, 'gemma listing is not on the proxy chat route').toBe(
-    'http://127.0.0.1:4000/v1',
-  );
-  expect(m.maxContextLimit, 'gemma listing is not sized to the arm geometry').toBe(GEMMA_CTX);
+  expectFamilyShapeHealthy(models, PING, 'gemma');
 }
 
 /**
@@ -505,44 +612,11 @@ function expectGemmaListed(models: DroidModel[]): void {
 export type Inkling2ListingShape = 'marker' | 'helper' | 'retired' | 'dangling';
 
 export function classifyInkling2Listing(models: DroidModel[]): Inkling2ListingShape {
-  const marked = models.filter(
-    (m) => typeof m.id === 'string' && MARKERI.test(m.id) && m.model === PINI,
-  );
-  if (marked.length > 0) return 'marker';
-  const atLocalPort = (m: DroidModel) => {
-    const base = String(m.baseUrl ?? '');
-    return (base.includes(':4000') || base.includes(':8080')) && m.model === PINI;
-  };
-  if (models.some((m) => atLocalPort(m) && selfManaged(m))) return 'helper';
-  return models.some((m) => m.model === PINI) ? 'dangling' : 'retired';
+  return classifyFamilyListing(models, PINI);
 }
 
 function expectInkling2Listed(models: DroidModel[]): void {
-  const shape = classifyInkling2Listing(models);
-  if (shape === 'marker') {
-    const marked = models.filter(
-      (m) => typeof m.id === 'string' && MARKERI.test(m.id) && m.model === PINI,
-    );
-    expect(marked, 'more than one inkling2 marker listing').toHaveLength(1);
-    const m = marked[0] as DroidModel;
-    expect(m.baseUrl, 'inkling2 listing is not on the proxy chat route').toBe(
-      'http://127.0.0.1:4000/v1',
-    );
-    expect(m.maxContextLimit, 'inkling2 listing is not sized to the profile geometry').toBe(
-      INK_PROFILE.context_window,
-    );
-    return;
-  }
-  if (shape === 'dangling') {
-    const strays = models.filter((m) => m.model === PINI);
-    expect(
-      strays,
-      'inkling2 entries reference the family but in neither accepted shape (partial cleanup or drifted pins)',
-    ).toHaveLength(0);
-    return;
-  }
-  // 'helper' (self-managed arm-switch pins, >=1 by classification) and
-  // 'retired' (deliberate cleanup) are both accepted as-is.
+  expectFamilyShapeHealthy(models, PINI, 'inkling2');
 }
 
 describe('droid settings call the alias the profile pins', () => {

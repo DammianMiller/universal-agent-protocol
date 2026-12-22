@@ -199,6 +199,7 @@ sync_droid_models() { # <file> <create: 0|1>
   # the session hook fires this constantly, and copies of unchanged files
   # are pure $HOME accumulation.
   UAP_SYNC_TOKEN="$PROXY_TOKEN" DRY_RUN="$DRY_RUN" \
+    DROID_LIST_FAMILIES="$DROID_LIST_FAMILIES" \
     UAP_SYNC_BACKUP="$BACKUP_DIR" UAP_SYNC_REPO_ROOT="$REPO_ROOT" \
     python3 - "$f" "$PROXY_URL" "$DIRECT_URL" "$MODEL_ALIAS" \
               "$DROID_ANTHROPIC_BASE_MODEL" "$DROID_CHAT_BASE_MODEL" \
@@ -216,6 +217,12 @@ path, proxy, direct, alias, base_model, chat_base, ctx_s, ctx_p, out, create, \
     pin_i, name_i, ink_base, ctx_i, out_i = sys.argv[1:23]
 token = os.environ.get("UAP_SYNC_TOKEN", "not-needed")
 dry = os.environ.get("DRY_RUN", "0") == "1"
+# Which deliberate family listings the sync re-adds when absent (the
+# DROID_LIST_FAMILIES contract; default none since the 2026-12-23 fleet
+# prune). Marker entries already present are maintained regardless.
+list_families = {
+    s.strip() for s in os.environ.get("DROID_LIST_FAMILIES", "").split(",") if s.strip()
+}
 ctx_s, ctx_p, out = int(ctx_s), int(ctx_p), int(out)
 ctx_g, out_g = int(ctx_g), int(out_g)
 ctx_i, out_i = int(ctx_i), int(out_i)
@@ -576,7 +583,7 @@ for key in keys:
     # Fail-closed on the registry: the pin must be an id the qwen3.8-27b
     # family advertises, else the listing is silently not added (the
     # registry, not this script, owns the family's ids).
-    if (camel and create == "1" and pin27 in ADV27 and not any(
+    if (camel and create == "1" and "27b" in list_families and pin27 in ADV27 and not any(
         isinstance(m, dict) and m.get("model") == pin27 for m in models
     )):
         nums27 = []
@@ -605,7 +612,7 @@ for key in keys:
     # ctx), and baseModelId is written only when a Gemma built-in exists in
     # the Factory catalog (it does not — an honest omission beats a
     # wrong-family mapping). Fail-closed on the registry like the 27B pin.
-    if (camel and create == "1" and pin_g in ADVG and not any(
+    if (camel and create == "1" and "gemma" in list_families and pin_g in ADVG and not any(
         isinstance(m, dict) and m.get("model") == pin_g for m in models
     )):
         nums_g = []
@@ -640,7 +647,7 @@ for key in keys:
     # built-in exists (it does not). Fail-closed on the registry like the
     # 27B/gemma pins. The entry ID is hyphenated even though the wire id
     # carries a space — see the markeri comment above.
-    if (camel and create == "1" and pin_i in ADVI and not any(
+    if (camel and create == "1" and "inkling2" in list_families and pin_i in ADVI and not any(
         isinstance(m, dict) and m.get("model") == pin_i for m in models
     )):
         nums_i = []
