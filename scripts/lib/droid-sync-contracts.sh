@@ -141,6 +141,20 @@ _UAP_DROID_SYNC_CONTRACTS_LOADED=1
 # gemma base. Set it only if the catalog ever gains an Inkling family.
 : "${DROID_INKLING2_BASE_MODEL:=}"
 
+# DROID_LIST_FAMILIES — WHICH of the deliberate family listings (27b, gemma,
+# inkling2) the sync ADDS when missing, comma-separated. Default "" (none):
+# the 2026-12-23 operator fleet prune removed the 27B/gemma/inkling entries
+# from every Droid picker (the panel fleet is now the 6-arm qwen4/nemochonk/
+# flash-next set), and an unconditional add-if-missing would resurrect the
+# pruned listings on the next sync run — the same drift class the migration
+# tuple exists to close. The pins above stay defined so the marker-maintain
+# branches and the retirement-aware leaf contract keep working: entries
+# ALREADY carrying a family marker are still maintained (token/caps/base),
+# they are just not re-added once absent. Set
+# DROID_LIST_FAMILIES=27b,gemma,inkling2 to restore the pre-2026-12-23
+# picker shape (the sandbox suite runs both ways).
+: "${DROID_LIST_FAMILIES:=}"
+
 # DROID_SYNC_LOCK — lock file serialising concurrent Droid config writes
 # (session-start hook + manual installer run + a second Droid window).
 # Without it two writers read-modify-write the same JSON and one set of
@@ -171,6 +185,7 @@ fi
 #   Reads from the caller's scope: MODEL_ALIAS, PROXY_URL, DIRECT_URL,
 #   CTX_SESSION, CTX_POOL, MAX_OUTPUT, DROID_ANTHROPIC_BASE_MODEL,
 #   DROID_CHAT_BASE_MODEL, DROID_LOCAL_27B_PIN, DROID_LOCAL_27B_DISPLAY,
+#   DROID_LIST_FAMILIES,
 #   DROID_LOCAL_GEMMA_PIN, DROID_LOCAL_GEMMA_DISPLAY, DROID_GEMMA_BASE_MODEL,
 #   GEMMA_CTX, GEMMA_OUT, DROID_LOCAL_INKLING2_PIN, DROID_LOCAL_INKLING2_DISPLAY,
 #   DROID_INKLING2_BASE_MODEL, INK_CTX, INK_OUT, PROXY_TOKEN (via

@@ -241,7 +241,11 @@ echo "=========================== RUN ==========================="
 # does NOT isolate it — without this the test restarts the operator's proxy.
 # DIRECT_URL/PROXY_URL defaults are the installer's own; nothing in a full-mode
 # run probes the network before section 6, which SKIP_SERVICE_OPS removes.
-SKIP_SERVICE_OPS=1 HOME="$SANDBOX" bash "$HERE/sync-local-agent-configs.sh" 2>&1 | sed 's/^/  | /'
+# DROID_LIST_FAMILIES: the 2026-12-23 contract gate defaults OFF (the
+# operator's fleet prune retired the family pickers) — this run opts back in
+# so the legacy family-listing assertions below keep their coverage.
+SKIP_SERVICE_OPS=1 HOME="$SANDBOX" DROID_LIST_FAMILIES=27b,gemma,inkling2 \
+  bash "$HERE/sync-local-agent-configs.sh" 2>&1 | sed 's/^/  | /'
 RUN_RC=${PIPESTATUS[0]}
 
 echo
@@ -257,6 +261,11 @@ bash -n "$CONTRACT" && ok "contract: valid bash" || bad "contract: bash -n faile
 for V in MODELS_ONLY REPO_ROOT PROJECT_FACTORY_SET DROID_ANTHROPIC_BASE_MODEL DROID_CHAT_BASE_MODEL DROID_LOCAL_27B_PIN DROID_LOCAL_27B_DISPLAY DROID_LOCAL_GEMMA_PIN DROID_LOCAL_GEMMA_DISPLAY DROID_LOCAL_INKLING2_PIN DROID_LOCAL_INKLING2_DISPLAY DROID_SYNC_LOCK; do
   [ -n "${!V:-}" ] && ok "contract: $V defined" || bad "contract: $V undefined"
 done
+# DROID_LIST_FAMILIES must be DEFINED but default EMPTY (families off since
+# the 2026-12-23 fleet prune) — definedness without content.
+[ "${DROID_LIST_FAMILIES+x}" = x ] && [ -z "$DROID_LIST_FAMILIES" ] \
+  && ok "contract: DROID_LIST_FAMILIES defined, default off" \
+  || bad "contract: DROID_LIST_FAMILIES missing or defaults on ('$DROID_LIST_FAMILIES')"
 # The gemma AND inkling2 base models are DELIBERATELY empty by default (the
 # Factory catalog carries neither a Gemma nor an Inkling built-in), so the
 # non-empty rule above cannot apply to them — assert they are defined (set),
@@ -723,12 +732,27 @@ grep -Fq "CLAUDE_CODE_MAX_CONTEXT_TOKENS=\"\${CLAUDE_CODE_MAX_CONTEXT_TOKENS:-$I
 cp "$SANDBOX/.factory/config.json"   "$SANDBOX/.sb-1.json"
 cp "$SANDBOX/.factory/settings.json" "$SANDBOX/.sb-2.json"
 cp "$PSET"                           "$SANDBOX/.sb-3.json"
-SKIP_SERVICE_OPS=1 HOME="$SANDBOX" bash "$HERE/sync-local-agent-configs.sh" >/dev/null 2>&1
+SKIP_SERVICE_OPS=1 HOME="$SANDBOX" DROID_LIST_FAMILIES=27b,gemma,inkling2 \
+  bash "$HERE/sync-local-agent-configs.sh" >/dev/null 2>&1
 rc2=$?
 [ "$rc2" = "0" ] && ok "second run also exits 0" || bad "second run exited $rc2"
 cmp -s "$SANDBOX/.sb-1.json" "$SANDBOX/.factory/config.json"   && ok "droid: config.json byte-identical on re-run"    || bad "droid: config.json drifted on re-run"
 cmp -s "$SANDBOX/.sb-2.json" "$SANDBOX/.factory/settings.json" && ok "droid: settings.json byte-identical on re-run"  || bad "droid: settings.json drifted on re-run"
 cmp -s "$SANDBOX/.sb-3.json" "$PSET"                           && ok "droid: project settings byte-identical on re-run" || bad "droid: project settings drifted on re-run"
+
+# 6b. families-off no-resurrection: with DROID_LIST_FAMILIES unset (the new
+# default), a re-run over settings that already CARRY the family marker
+# entries must leave them byte-identical — the markers are maintained, never
+# converged away, and no family entry is re-added anywhere. This is the
+# regression guard for the prune-doctrine gate: the next sync after the
+# operator's 2026-12-23 prune must not resurrect the retired pickers.
+cp "$SANDBOX/.factory/settings.json" "$SANDBOX/.sb-4.json"
+SKIP_SERVICE_OPS=1 HOME="$SANDBOX" bash "$HERE/sync-local-agent-configs.sh" >/dev/null 2>&1
+rc2b=$?
+[ "$rc2b" = "0" ] && ok "families-off re-run exits 0" || bad "families-off re-run exited $rc2b"
+cmp -s "$SANDBOX/.sb-4.json" "$SANDBOX/.factory/settings.json" \
+  && ok "families-off: settings byte-identical (markers maintained, nothing re-added)" \
+  || bad "families-off: settings drifted (resurrection or convergence of family markers)"
 [ "$(grep -c '^\[profiles.qwen38\]' "$c")" = "1" ] && ok "codex: idempotent (no duplicate append)" || bad "codex: duplicated on re-run"
 [ "$(grep -c '^PROXY_CONCURRENCY_LIMIT=' "$env_f")" = "1" ] && ok "proxy: idempotent" || bad "proxy: duplicated on re-run"
 tok2=$(python3 -c "
@@ -786,33 +810,23 @@ assert len(stale) == 1, "switchable-era pin vanished (id must stay the operator'
 assert stale[0].get("maxContextLimit") == ctx, \
     f"stale 180224-era ctx survived: {stale[0].get('maxContextLimit')}"
 assert stale[0].get("maxOutputTokens") == 32768, "stale output cap survived"
-# the two-family listing holds in MODELS_ONLY too (the hook's exact mode)
+# FAMILIES OFF in MODELS_ONLY (the hook's exact env, the contract default):
+# the family pickers are retired — no 27B/gemma/inkling2 entry may be added
+# here. The gate-ON adds are covered by the main run above.
 u27 = [m for m in u if m.get("model") == pin27]
-assert len(u27) == 1, f"user settings missing the 27B listing: {len(u27)}"
-assert u27[0].get("baseModelId") == chat_base, "27B listing missing baseModelId"
-assert u27[0]["maxContextLimit"] == ctx, "27B listing not session-sized"
-# ...and the third family with it: the gemma listing, the hook's exact mode
+assert len(u27) == 0, f"families-off run re-added the 27B listing ({len(u27)})"
 ug = [m for m in u if m.get("model") == pin_g]
-assert len(ug) == 1, f"user settings missing the gemma listing: {len(ug)}"
-assert ug[0]["noImageSupport"] is True, "gemma listing claims vision"
-assert ug[0]["maxContextLimit"] == ctx_g, "gemma listing not sized to the arm's window"
-assert "baseModelId" not in ug[0], "gemma listing gained a baseModelId"
-# ...and the fourth family: the inkling2 listing, the hook's exact mode
+assert len(ug) == 0, f"families-off run re-added the gemma listing ({len(ug)})"
 ui = [m for m in u if m.get("model") == pin_i]
-assert len(ui) == 1, f"user settings missing the inkling2 listing: {len(ui)}"
-assert ui[0]["noImageSupport"] is False, "inkling2 listing lost vision (family is dynamic)"
-assert ui[0]["maxContextLimit"] == ctx_i, "inkling2 listing not sized to the family profile"
-assert ui[0]["maxOutputTokens"] == out_i, "inkling2 listing output cap wrong"
-assert "baseModelId" not in ui[0], "inkling2 listing gained a baseModelId"
+assert len(ui) == 0, f"families-off run re-added the inkling2 listing ({len(ui)})"
 p = json.load(open(sys.argv[2]))["customModels"]
 assert any(m.get("model") == alias for m in p), "project settings did not gain the canonical entry"
 p27 = [m for m in p if m.get("model") == pin27]
-assert len(p) == 4 and len(p27) == 1, \
-    f"project settings expected canonical + 27B + gemma + inkling2, got {len(p)} entries ({len(p27)} x 27B)"
 pg = [m for m in p if m.get("model") == pin_g]
-assert len(pg) == 1 and pg[0]["noImageSupport"] is True, "project settings missing the gemma listing"
 pi = [m for m in p if m.get("model") == pin_i]
-assert len(pi) == 1 and pi[0]["noImageSupport"] is False, "project settings missing the inkling2 listing"
+assert len(p) == 1 and len(p27) == 0 and len(pg) == 0 and len(pi) == 0, \
+    f"families-off project settings must gain ONLY the canonical entry, got {len(p)} " \
+    f"(27B={len(p27)} gemma={len(pg)} inkling2={len(pi)})"
 PY
 [ ! -e "$S3/.config/uap/anthropic-proxy.env" ] && ok "MODELS_ONLY: no proxy env created" || bad "MODELS_ONLY: created the proxy env"
 [ ! -e "$S3/.codex/config.toml" ]              && ok "MODELS_ONLY: no codex config created" || bad "MODELS_ONLY: wrote codex config"
