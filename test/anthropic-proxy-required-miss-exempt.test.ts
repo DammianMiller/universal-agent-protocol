@@ -250,6 +250,7 @@ print("OK")
     // The last same-family site (architect follow-up): a finished model's
     // final answer must not count as a no-write stall turn.
     const scenario = `
+${sliceFunction(source, '_assistant_cross_turn_replay_run')}
 ${sliceFunction(source, '_record_last_assistant_tool_calls')}
 # --- minimal monitor + helpers for the sliced function ---
 def _extract_text(x):
@@ -257,6 +258,8 @@ def _extract_text(x):
 
 def _seed_tool_history_from_request(monitor, messages):
     pass
+
+PROXY_CROSS_TURN_REPLAY_MIN_CHARS = 400
 
 class Monitor:
     def __init__(self):
