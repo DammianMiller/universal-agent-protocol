@@ -714,4 +714,31 @@ describe('inkling2 listing shapes (retirement-aware contract)', () => {
   it('flags dangling partial references that are neither marker nor helper', () => {
     expect(classifyInkling2Listing([unrelatedEntry(), strayEntry()])).toBe('dangling');
   });
+
+  it('classifies the 27B family through the same retirement-aware shapes', () => {
+    const marker27 = (): DroidModel => ({
+      id: 'custom:Qwen3.8-27B-UAP-local-2',
+      model: PIN27,
+      baseUrl: 'http://127.0.0.1:4000/v1',
+      maxContextLimit: profile.context_window,
+    });
+    expect(classifyFamilyListing([marker27()], PIN27)).toBe('marker');
+    expect(classifyFamilyListing([], PIN27)).toBe('retired');
+    expect(
+      classifyFamilyListing(
+        [{ id: 'custom:stray-27b', model: PIN27, baseUrl: 'http://example.invalid:9/v1' }],
+        PIN27,
+      ),
+    ).toBe('dangling');
+  });
+
+  it('classifies the gemma family through the same retirement-aware shapes', () => {
+    expect(classifyFamilyListing([], PING)).toBe('retired');
+    expect(
+      classifyFamilyListing(
+        [{ id: 'custom:gemma-4-31b-UAP-local-1', model: PING, baseUrl: 'http://127.0.0.1:4000/v1' }],
+        PING,
+      ),
+    ).toBe('marker');
+  });
 });
