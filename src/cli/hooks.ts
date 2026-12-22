@@ -2097,8 +2097,11 @@ const HOOK_FILES: HookFileInfo[] = [
   { name: 'session-end.sh', event: 'SessionEnd', desc: 'Agent deregistration + backup retention' },
 ];
 
-function showScriptStatus(hooksDir: string): void {
-  for (const hook of HOOK_FILES) {
+function showScriptStatus(
+  hooksDir: string,
+  files: { name: string; event: string; desc: string }[] = HOOK_FILES,
+): void {
+  for (const hook of files) {
     const path = join(hooksDir, hook.name);
     const exists = existsSync(path);
     const status = exists ? chalk.green('installed') : chalk.red('missing');
@@ -2248,12 +2251,24 @@ async function showOmpStatus(cwd: string): Promise<void> {
   const hooksPost = join(uapOmpDir, 'hooks', 'post');
   const settingsPath = join(uapOmpDir, 'settings.json');
 
-  showScriptStatus(hooksPre);
-  const postHook = join(hooksPost, 'session-end.sh');
-  const postExists = existsSync(postHook);
-  const postStatus = postExists ? chalk.green('installed') : chalk.red('missing');
-  console.log(`  ${postStatus}  session-end.sh (post-session)`);
-
+  // Split the canonical list by side: pointing showScriptStatus at the pre/
+  // dir with the full list printed every post hook as "missing" even though
+  // each side's installer/staged files are complete.
+  const preNames = [
+    'session-start.sh',
+    'pre-compact.sh',
+    'pre-tool-use-edit-write.sh',
+    'pre-tool-use-bash.sh',
+  ];
+  const postNames = ['post-tool-use-edit-write.sh', 'post-compact.sh', 'stop.sh', 'session-end.sh'];
+  showScriptStatus(
+    hooksPre,
+    HOOK_FILES.filter((h) => preNames.includes(h.name)),
+  );
+  showScriptStatus(
+    hooksPost,
+    HOOK_FILES.filter((h) => postNames.includes(h.name)),
+  );
   const settingsExists = existsSync(settingsPath);
   const settingsStatus = settingsExists ? chalk.green('configured') : chalk.red('missing');
   console.log(`  ${settingsStatus}  settings.json`);
