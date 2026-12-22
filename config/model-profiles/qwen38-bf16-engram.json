@@ -1,0 +1,41 @@
+{
+  "_profile": "qwen38-bf16-engram",
+  "_description": "Qwen3.8 BF16-Engram basalt arm (uap-basalt-fn-bf16ple-server on miller-tech-prime: qwen3.8-flash-next-bf16-engram-basalt, NVFP4-DQ8 weights + lossless BF16 engram table 95.37 GiB RMSE-0 in RAM, int8 KV, full 262144-token rail, elastic KV ceiling ~1.43M cells). Split off from the broad qwen38 catch (2026-12-22): the default map routed this arm to qwen38 (cogtek 3090 posture, context_window 114688), so every request re-pinned the monitor to a third of the real rail and margin-clamped max_tokens against a stale window (observed live: MAX_TOKENS capped 57344 -> 56019 ctx=114688 on an arm serving 262144).",
+  "_why_not_qwen38": "The qwen38 profile stays the default for every other qwen3.8 id — cogtek's 3090 fleet (strata/speedy GSQ-RCO, unsloth GGUF, abliterated arms) runs 131072-cell pools where a 245760 cap would over-cap sessions past the real rail (the profile cap overwrites detection at session start — it is authoritative, not clamped). NVFP4 packs are Blackwell-only, so no cogtek alias can match this profile's keys.",
+  "_matches": [
+    "qwen3.8-flash-next-bf16-engram-basalt (Qwen3.8-FN Basalt BF16-Engram, the 5090 quality-comparison arm)"
+  ],
+  "max_tokens": 84000,
+  "_max_tokens_comment": "Matches the wired client cap (customModels maxOutputTokens 84000, backends.json client_caps 262144/84000). The margin clamp still bounds output against live input; the stale-window clamp is gone.",
+  "temperature": 0.3,
+  "top_p": 0.9,
+  "top_k": 20,
+  "min_p": 0.05,
+  "repetition_penalty": 1.0,
+  "_sampling_comment": "Carried from qwen38 unchanged: UAP's tool-call-tuned values, not the vendor chat defaults. Re-tune with `uap tune` before changing them.",
+  "stop_sequences": [
+    "<|im_end|>"
+  ],
+  "timeout_ms": 300000,
+  "context_window": 262144,
+  "_context_window_comment": "Full rail: the engine serves max_context 262144 (int8 KV, elastic ceiling ~1.43M cells) and the client customModels entry advertises maxContextLimit 262144 — no one-rail-under posture needed on this arm.",
+  "optimize_for_tool_calls": true,
+  "mode_switch_buffer_tokens": 500,
+  "enable_thinking": true,
+  "_thinking_comment": "Top-level; the proxy probes the backend and adapts (PROXY_CHAT_TEMPLATE_KWARGS=auto|on|off), correct across the basalt and infernix NVFP4 arms.",
+  "dynamic_temperature": {
+    "enabled": true,
+    "decay": 0.5,
+    "floor": 0.2,
+    "_comment": "On retry, temp = max(floor, base_temp * decay^attempt). Carried from qwen38."
+  },
+  "tool_call_batching": {
+    "enabled": true,
+    "system_prompt_suffix": "When multiple tools are needed, call ALL of them in a single response. Do not call one tool and wait - emit all tool calls together.",
+    "_comment": "Carried from qwen38: reduces round-trips by encouraging multi-tool emission in one turn."
+  },
+  "routing": {
+    "endpoint": "http://127.0.0.1:4000/v1",
+    "_comment": "Route through the anthropic-proxy, NOT the :8080 arm directly — the proxy applies the tool/finalize guardrails and, via this profile, the per-session context window clients size their history to. No `model` field on purpose: this profile spans several NVFP4 arms (dq8, dense8, quasar 27B) and the proxy maps every requested id onto whichever arm serves :8080 — a single rewrite would lie about three of them."
+  }
+}

@@ -474,6 +474,23 @@ PROXY_STUCK_BREAK = os.environ.get("PROXY_STUCK_BREAK", "on").lower() not in {
 # tool_choice) is ignored by a weak local model: observed 2026-08-23, the same
 # bash call repeated 13+ turns with fires=33 and not one prose reply. 0 = never.
 PROXY_STUCK_BREAK_HARD_FIRES = int(os.environ.get("PROXY_STUCK_BREAK_HARD_FIRES", "3"))
+# CROSS-TURN VERBATIM REPLAY: the model re-emits the SAME (superficially
+# coherent) assistant text on consecutive continuation turns -- no per-response
+# repetition, so the repeat breaker is blind to it, and no tool call, so the
+# call/loop detectors are blind too. Observed live 2026-12-22 (fp:7a2dfe71): a
+# 2422-char self-diagnosis replayed verbatim for 3 continued turns while only
+# the within-response streaks kept rising. Detected STATELESSLY from the
+# request transcript: the run length of trailing consecutive TEXT-ONLY
+# assistant turns whose normalized text matches the final turn's (prefix
+# relation, so budget-truncated variants still match). 0 disables.
+PROXY_CROSS_TURN_REPLAY_RUN = int(os.environ.get("PROXY_CROSS_TURN_REPLAY_RUN", "3"))
+# Minimum normalized length of a replayed turn: short polite interjections
+# ("Done.", "Let me check.") legitimately repeat; a multi-paragraph response
+# reproduced across turns is a loop. Set on EVERY compared turn, so a trivial
+# short reply can never prefix-match a long one into the run.
+PROXY_CROSS_TURN_REPLAY_MIN_CHARS = int(
+    os.environ.get("PROXY_CROSS_TURN_REPLAY_MIN_CHARS", "400")
+)
 # Self-reported-stuck phrases (lowercased match). Deliberately narrow.
 _STUCK_PHRASE_RE = re.compile(
     r"stuck in a loop|been stuck|break out of (?:this|the) loop|going in circles|"
@@ -4531,6 +4548,8 @@ class SessionMonitor:
     )
     loop_warnings_emitted: int = 0  # How many loop warnings sent to the model
     no_progress_streak: int = 0  # Forced tool turns without new tool_result
+    flood_capped_turns: int = 0  # consecutive flood-capped responses (flood loop breaker)
+    repeat_trip_streak: int = 0  # consecutive degenerate-repetition responses (repeat loop breaker)
     consecutive_no_write_turns: int = 0  # turns exploring with no write tool (B1)
     consecutive_empty_tool_turns: int = 0  # fully-empty responses (empty-tool loop breaker)
     recon_hard_fires: int = 0  # Fix E: monotonic count of recon hard-tier firings
@@ -4543,6 +4562,7 @@ class SessionMonitor:
     error_loop_blocks: int = 0  # telemetry: error-loop hard stops (400s) served
     empty_maxtokens_recoveries: int = 0  # telemetry: thinking-runaway recoveries
     rate_limited_api_streak: int = 0  # consecutive tool calls hitting a rate-limited API host
+    cross_turn_replay_run: int = 0  # trailing text-only assistant turns replaying the same text
     stuck_break_fires: int = 0  # monotonic count of forced stuck-breaks
     deferral_streak: int = 0  # consecutive no-tool turns deferring the work (Fix A)
     deferral_break_fires: int = 0  # monotonic count of forced deferral-breaks (Fix A)
@@ -4941,6 +4961,26 @@ class SessionMonitor:
                 # The wait is bounded by the job, not by the agent.
                 if not self.wait_poll_exempt():
                     return True, f"{_REPEAT_CALL_REASON} x{count}"
+        # Degenerate text repetition: each trip was aborted by the REPEAT
+        # GUARD, the client auto-continued, and the model repeated again.
+        # Outcome-blind on purpose: no_progress_streak and the tool-loop
+        # detectors both stay blind to a pure text loop (no tools involved).
+        if (
+            PROXY_REPEAT_BREAK_THRESHOLD > 0
+            and self.repeat_trip_streak >= PROXY_REPEAT_BREAK_THRESHOLD
+        ):
+            return True, f"degenerate-repeat x{self.repeat_trip_streak}"
+        # Cross-turn verbatim replay: the trailing TEXT-ONLY assistant turns in
+        # the request transcript reproduce the same (superficially coherent)
+        # text turn after turn. Each response is internally non-repetitive, so
+        # the repeat breaker never trips; no tool is involved, so the call
+        # detectors never trip. Recomputed statelessly each request by
+        # _record_last_assistant_tool_calls (see _assistant_cross_turn_replay_run).
+        if (
+            PROXY_CROSS_TURN_REPLAY_RUN > 0
+            and self.cross_turn_replay_run >= PROXY_CROSS_TURN_REPLAY_RUN
+        ):
+            return True, f"cross-turn replay x{self.cross_turn_replay_run}"
         return False, ""
 
     def note_deferral_signal(self, text: str, had_tool_call: bool) -> None:
@@ -5313,6 +5353,22 @@ class SessionMonitor:
         cycle_looping, cycle_repeat = self.detect_tool_cycle(
             window=max(PROXY_LOOP_WINDOW, PROXY_TOOL_STATE_CYCLE_WINDOW)
         )
+
+        # Pattern 1c (flood loop breaker): consecutive flood-capped responses.
+        # The tool_results from each capped batch reset no_progress_streak
+        # every turn, so Patterns 1/2 never see a flood->execute->reflood
+        # cycle; flood_capped_turns is the only accumulator that survives it.
+        if (
+            PROXY_FLOOD_RELEASE_TURNS > 0
+            and self.flood_capped_turns >= PROXY_FLOOD_RELEASE_TURNS
+        ):
+            logger.warning(
+                "FLOOD LOOP BREAKER: %d consecutive flood-capped responses -- "
+                "releasing tool_choice to 'auto' so the model can answer in prose.",
+                self.flood_capped_turns,
+            )
+            self.loop_warnings_emitted += 1
+            return True
 
         # Pattern 1: Detected tool call loop
         if (
@@ -10335,6 +10391,30 @@ def _maybe_inject_stuck_break(openai_body: dict, monitor: "SessionMonitor") -> N
             "question in one sentence and stop. Answer in plain text now if "
             "the work is done."
         )
+    elif reason.startswith("degenerate-repeat"):
+        directive = (
+            "\n\nSTOP — your last responses were cut short because you kept "
+            "re-emitting the same text instead of progressing. Do NOT restate "
+            "what you already wrote. Write something NEW: take the next "
+            "concrete step of the task, or if the work is done, give your "
+            "final answer in plain text now."
+        )
+    elif reason.startswith("cross-turn replay"):
+        # The response was NOT cut short and was NOT degenerate inside itself:
+        # it is a verbatim (or truncated-variant) rerun of the previous turn's
+        # text. Name that precisely -- "you already wrote this" -- and forbid
+        # both the replay and a fresh restatement of the same analysis.
+        directive = (
+            "\n\nSTOP — you have now produced the SAME response text "
+            + reason.rsplit("x", 1)[-1]
+            + " turns in a row, word for word. Repeating an analysis does not "
+            "advance the task; every replay is discarded work. Do NOT re-emit "
+            "your previous message, and do NOT restate its points in new "
+            "words either. Either take the NEXT concrete action of the task "
+            "now (with a tool call if one is needed), or — if the work is "
+            "genuinely blocked — state the single blocking question in one "
+            "sentence and stop."
+        )
     else:
         directive = (
             "\n\nSTOP — you are repeating a failing action (" + reason + "). Do NOT "
@@ -12502,6 +12582,64 @@ def _detect_and_strip_synthetic_continuation(
     return True
 
 
+def _assistant_cross_turn_replay_run(messages: list) -> int:
+    """Count the trailing consecutive TEXT-ONLY assistant turns that reproduce
+    the same text (cross-turn verbatim replay, STUCK-BREAK signal).
+
+    Reads the REQUEST transcript, so it is stateless and identical for the
+    stream and non-stream paths: a client retry re-sends the same transcript
+    and re-reads the same run (it cannot inflate the count). Walk backwards
+    from the last message; every assistant turn counted must (a) carry text
+    and NO tool_use, and (b) prefix-relate to the LONGEST trailing text (the
+    prefix relation keeps budget-truncated variants in the run, the same
+    shape the flood prefix-collapse handles). Any assistant turn with a tool
+    call, or with empty text, ends the run.
+
+    Returns 0 when the trailing turn is a tool turn (callers also reset the
+    monitor field there) or when the longest collected text stays below the
+    length floor (a chain of short interjections is not this pathology, and
+    a trivial short text must never prefix-match a long one into the run).
+    """
+    norms: list[str] = []
+    for msg in reversed(messages):
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        content = msg.get("content")
+        text_parts: list[str] = []
+        has_tool_use = False
+        if isinstance(content, str):
+            text_parts.append(content)
+        elif isinstance(content, list):
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "tool_use":
+                    has_tool_use = True
+                elif block.get("type") == "text":
+                    text_parts.append(str(block.get("text", "")))
+        if has_tool_use:
+            break
+        norm = "".join("".join(text_parts).split()).casefold()[:6000]
+        if not norm:
+            break
+        norms.append(norm)
+    if not norms:
+        return 0
+    # Reference = the LONGEST trailing text: full-length replays and their
+    # budget-truncated variants (a live shape) both prefix-relate to it,
+    # whichever turn the truncation landed on.
+    ref = max(norms, key=len)
+    if len(ref) < PROXY_CROSS_TURN_REPLAY_MIN_CHARS:
+        return 0
+    run = 0
+    for norm in norms:
+        if norm.startswith(ref) or ref.startswith(norm):
+            run += 1
+        else:
+            break
+    return run
+
+
 def _record_last_assistant_tool_calls(
     anthropic_body: dict, monitor: SessionMonitor
 ) -> str:
@@ -12648,6 +12786,9 @@ def _record_last_assistant_tool_calls(
             tool_targets=tool_targets,
             fingerprint=fingerprint,
         )
+        # A tool turn breaks a cross-turn verbatim replay run by construction:
+        # the replay shape is text-only turns, so an intervening call ends it.
+        monitor.cross_turn_replay_run = 0
         # DOUBLING-DOWN: pair this turn's call fingerprint with its result.
         monitor.note_doubling_signal(
             fingerprint, _latest_tr, msg_count=len(messages), result_error=_latest_err
@@ -12663,6 +12804,10 @@ def _record_last_assistant_tool_calls(
     # miss. Same gate as the end-turn and required-miss exemptions.
     if assistant_had_text and not _final_answer_content_exempt(assistant_prose):
         monitor.note_no_tool_turn()
+    # CROSS-TURN REPLAY signal: recomputed statelessly from the transcript
+    # every request (see _assistant_cross_turn_replay_run). A no-tool prose
+    # turn chain that repeats the same text feeds STUCK-BREAK.
+    monitor.cross_turn_replay_run = _assistant_cross_turn_replay_run(messages)
     monitor.note_doubling_signal(
         "", _latest_tr, msg_count=len(messages), result_error=_latest_err
     )
@@ -16679,11 +16824,163 @@ def _log_non_stream_resp(content: list, finish: str, usage: dict) -> None:
     )
 
 
+# LOCAL PATCH 2026-12-22: degenerate tool-call flood cap. A length-truncated
+# turn that degenerates into repeating the tool-call prelude can emit hundreds
+# of near-identical calls (observed live 2026-12-22: 300+ 'Script' calls,
+# finish=length, right after a forced tool_choice=required retry — each a
+# truncated-then-"repaired" fragment the garbled-args sanitizer correctly
+# passed because repair succeeded). No legitimate turn needs more parallel
+# calls than the client offers tools; dedupe exact duplicates and cap the
+# rest here, BEFORE the Anthropic conversion, so the client sees a bounded
+# batch and the session context never absorbs the flood.
+PROXY_MAX_TOOL_CALLS = int(os.environ.get("PROXY_MAX_TOOL_CALLS", "12"))
+# LOCAL PATCH 2026-12-22b: flood-loop escalation. A flood-capped turn's kept
+# calls get executed by the client, and the tool_results that come back reset
+# no_progress_streak every turn -- so every LOOP BREAKER pattern (all keyed on
+# no_progress_streak or forced-count) is blind to a flood->execute->reflood
+# cycle (observed live 2026-12-22: 257/242/439 near-duplicate calls per
+# response, exact-dup dedupe caught none because args differed in key
+# order/whitespace). Count CONSECUTIVE flood-capped responses instead; after
+# this many, should_release_tool_choice() releases tool_choice to 'auto' so
+# the model can answer in prose, and the garbled tool-turn budget bounds the
+# next reflood's burn. 0 disables.
+PROXY_FLOOD_RELEASE_TURNS = int(os.environ.get("PROXY_FLOOD_RELEASE_TURNS", "2"))
+# LOCAL PATCH 2026-12-22c: text-repetition loop breaker. The REPEAT GUARD
+# aborts each degenerate turn (finish=max_tokens), the client auto-continues,
+# and the model deterministically re-emits the same text (observed live
+# 2026-12-22: one 126-char unit restated 8+ times per retry). Count CONSECUTIVE
+# repeat trips (streaming repeat guard + both post-hoc detector sites); after
+# this many, should_force_stuck_break() fires the STUCK-BREAK machinery
+# (release tool_choice + STOP directive; hard tier strips tools) so a retry
+# cannot be identical. 0 disables.
+PROXY_REPEAT_BREAK_THRESHOLD = int(os.environ.get("PROXY_REPEAT_BREAK_THRESHOLD", "2"))
+
+
+def _tool_call_dedupe_key(tc) -> tuple:
+    """Canonical (name, args) key for flood dedupe.
+
+    Near-duplicate flood calls differ only in JSON key order, whitespace, or
+    numeric spelling; canonicalizing the parsed arguments collapses them where
+    the exact-string key of the first flood cap caught none (dropped_dupes=0
+    on live 257/242/439-call floods). Unparseable args fall back to their
+    whitespace-stripped raw text so truncation variants still dedupe. The
+    canonical form is bounded to its first 160 chars (LOCAL PATCH 2026-12-22d):
+    flood families also include PROGRESSIVELY-augmented and truncated variants
+    of one call (observed live on maya-nemochonk: 12 CDN checks sharing a long
+    identical prefix, each adding a probe or cut mid-JSON by the token limit);
+    prefix-bounded keys collapse those while genuinely different calls keep
+    distinct prefixes. Only flood responses (len > PROXY_MAX_TOOL_CALLS) reach
+    this function, so legit parallel batches are untouched.
+    """
+    if not isinstance(tc, dict):
+        return ("", "")
+    fn = tc.get("function", {}) if isinstance(tc.get("function"), dict) else {}
+    name = fn.get("name") or ""
+    raw = fn.get("arguments")
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            return (name, "raw:" + "".join(raw.split())[:160])
+    elif isinstance(raw, dict):
+        parsed = raw
+    else:
+        return (name, "")
+    try:
+        canon = json.dumps(parsed, sort_keys=True, separators=(",", ":"), default=str)
+    except Exception:
+        return (name, "raw:" + str(parsed)[:160])
+    return (name, canon[:160])
+
+
+def _cap_degenerate_tool_calls(
+    openai_resp: dict, monitor: "SessionMonitor | None" = None
+) -> bool:
+    """Cap and dedupe tool_calls in an OpenAI response. Returns True if trimmed."""
+    choice = (openai_resp.get("choices") or [{}])[0]
+    message = choice.get("message", {})
+    tool_calls = message.get("tool_calls")
+    if not isinstance(tool_calls, list) or len(tool_calls) <= PROXY_MAX_TOOL_CALLS:
+        if monitor is not None:
+            monitor.flood_capped_turns = 0
+            if not tool_calls:
+                # LOCAL PATCH 2026-12-22e: a pure-text response with no
+                # degeneration is evidence the model recovered from its flood,
+                # so clear the garbled budget here. The sanitizer's reset path
+                # only runs for responses WITH tool calls, so after a flood
+                # garbled_prev latched True across clean text turns and the
+                # 4096 budget truncated legitimate long analysis turns
+                # (observed live 20:15-20:17: coherent 16k-char turns cut at
+                # ~3991 tokens, three "continue" churns in a row). Text
+                # degeneration is still caught afterwards by the repeat
+                # guard / post-hoc detector, which re-set the flag.
+                monitor.last_response_garbled = False
+        return False
+    seen: set = set()
+    unique = []
+    for tc in tool_calls:
+        key = _tool_call_dedupe_key(tc)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(tc)
+    # Second pass (LOCAL PATCH 2026-12-22d): drop strict-prefix duplicates --
+    # truncated/shorter variants of a call another call fully contains. The
+    # canonical-prefix key cannot catch these: a shorter variant's JSON close
+    # adds unique tail chars inside the bound window. Flood-only by
+    # construction (this function only runs past the call cap); keeping the
+    # longer variant so the client executes the most complete form.
+    # Comparison text strips JSON structural punctuation: a truncated-but-
+    # valid variant ends with the value's closing quote + brace, which would
+    # otherwise break the prefix relation against the fuller variant at the
+    # cut point. Punctuation-free texts preserve prefix relations exactly.
+    _flood_strip = {ord(c): None for c in '{}[]":,'}
+
+    def _flood_prefix_text(tc) -> str:
+        t = _tool_call_dedupe_key(tc)[1]
+        if t.startswith("raw:"):
+            t = t[4:]
+        return t.translate(_flood_strip)
+
+    final: list = []
+    final_texts: list = []
+    for tc in unique:
+        t = _flood_prefix_text(tc)
+        hit = None
+        for k, otext in enumerate(final_texts):
+            if t.startswith(otext) or otext.startswith(t):
+                hit = k
+                break
+        if hit is None:
+            final.append(tc)
+            final_texts.append(t)
+        elif len(t) > len(final_texts[hit]):
+            final[hit] = tc
+            final_texts[hit] = t
+    kept = final[:PROXY_MAX_TOOL_CALLS]
+    dropped_dupes = len(tool_calls) - len(unique)
+    dropped_cap = len(unique) - len(kept)
+    message["tool_calls"] = kept
+    logger.warning(
+        "TOOL CALL FLOOD CAP: kept=%d dropped_dupes=%d capped=%d limit=%d finish=%s",
+        len(kept), dropped_dupes, dropped_cap, PROXY_MAX_TOOL_CALLS,
+        choice.get("finish_reason"),
+    )
+    if monitor is not None:
+        monitor.flood_capped_turns += 1
+        # A flood is true degenerate generation (the same class the garbled
+        # flag targets): the next tool turn gets the small garbled budget so
+        # the reflood attempt cannot burn another 30K engine tokens.
+        monitor.last_response_garbled = True
+    return True
+
+
 def openai_to_anthropic_response(
     openai_resp: dict,
     model: str,
     expose_thinking: bool = True,
     suppress_text_tool_extraction: bool = False,
+    monitor: "SessionMonitor | None" = None,
 ) -> dict:
     """Convert an OpenAI Chat Completions response to Anthropic Messages format.
 
@@ -16700,6 +16997,8 @@ def openai_to_anthropic_response(
     _maybe_extract_text_tool_calls(openai_resp, suppress=suppress_text_tool_extraction)
     # Second: strip garbled/degenerate tool call arguments
     _sanitize_garbled_tool_calls(openai_resp)
+    # Third: cap degenerate floods (see _cap_degenerate_tool_calls above)
+    _cap_degenerate_tool_calls(openai_resp, monitor)
 
     choice = openai_resp.get("choices", [{}])[0]
     message = choice.get("message", {})
@@ -17451,6 +17750,12 @@ async def stream_anthropic_response(
     # the same contract `_detect_and_truncate_degenerate_repetition` uses.
     if _rg_tripped:
         finish_reason = "max_tokens"
+        monitor.repeat_trip_streak += 1
+        # A repeat trip is true degenerate generation: the next tool turn
+        # also gets the small garbled budget.
+        monitor.last_response_garbled = True
+    else:
+        monitor.repeat_trip_streak = 0
 
     # Close any open tool call blocks (skip if XML recovery already emitted them)
     xml_recovered = tool_calls_by_index.pop("_xml_recovered", False)
@@ -18732,6 +19037,11 @@ async def messages(request: Request):
 
             openai_resp, was_degenerate = _detect_and_truncate_degenerate_repetition(openai_resp)
             if was_degenerate:
+                monitor.repeat_trip_streak += 1
+                monitor.last_response_garbled = True
+            else:
+                monitor.repeat_trip_streak = 0
+            if was_degenerate:
                 # Retry with constrained parameters to avoid degenerate output.
                 # With tools: force tool_choice=required for a useful tool call.
                 # Without tools (finalize): retry with capped max_tokens for clean text.
@@ -18778,6 +19088,7 @@ async def messages(request: Request):
                 expose_thinking=isinstance(body.get("thinking"), dict)
                     and (body["thinking"].get("type") or "").lower() == "enabled",
                 suppress_text_tool_extraction=monitor.suppress_text_tool_extraction,
+                monitor=monitor,
             )
             _maybe_normalize_toolcall_paths(anthropic_resp, body)
             # AutoMode advisory risk scan (uplift 1.3): classify every outbound
@@ -19350,6 +19661,11 @@ async def messages(request: Request):
             monitor.required_tool_miss_streak = 0
 
         openai_resp, was_degenerate = _detect_and_truncate_degenerate_repetition(openai_resp)
+        if was_degenerate:
+            monitor.repeat_trip_streak += 1
+            monitor.last_response_garbled = True
+        else:
+            monitor.repeat_trip_streak = 0
         # Degenerate retry for non-guarded stream path
         if was_degenerate and openai_body.get("tools"):
             logger.warning("DEGENERATE RETRY (stream): retrying with tool_choice=required max_tokens=8192")
@@ -19433,6 +19749,7 @@ async def messages(request: Request):
             expose_thinking=isinstance(body.get("thinking"), dict)
                 and (body["thinking"].get("type") or "").lower() == "enabled",
             suppress_text_tool_extraction=monitor.suppress_text_tool_extraction,
+            monitor=monitor,
         )
         _maybe_normalize_toolcall_paths(anthropic_resp, body)
         # AutoMode advisory risk scan (uplift 1.3): classify every outbound
