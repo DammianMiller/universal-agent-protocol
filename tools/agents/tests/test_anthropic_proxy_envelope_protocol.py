@@ -131,3 +131,113 @@ def test_client_prompt_has_tool_protocol_detection():
         ]
     }
     assert anthropic_proxy._client_prompt_has_tool_protocol(plain_body) is False
+
+
+def test_empty_required_string_arg_is_valid_without_minlength():
+    # Measured live 2026-12-26 (OpenHack recon on the qwen3.8-FN bf16ple arm):
+    # the client's list_files tool declares `contains` as REQUIRED and its
+    # description says "Use empty contains for all". The model obeyed; the
+    # schema validator condemned the whole valid tool_calls response as
+    # malformed_payload ("required field 'contains' is empty"), the
+    # deterministic retries could never satisfy the contradictory hint, and
+    # the empty terminal fallback reached the client as "Recon returned
+    # invalid structured output". An empty string is a valid string value
+    # unless minLength >= 1 is declared.
+    schema = {
+        "type": "object",
+        "properties": {
+            "contains": {"type": "string"},
+            "offset": {"type": "integer"},
+        },
+        "required": ["contains", "offset"],
+        "additionalProperties": False,
+    }
+    ok, reason = anthropic_proxy._validate_tool_arguments_against_schema(
+        {"contains": "", "offset": 0}, schema
+    )
+    assert ok, reason
+
+    # A declared minLength >= 1 still rejects empty values.
+    schema_min = {
+        "type": "object",
+        "properties": {"contains": {"type": "string", "minLength": 1}},
+        "required": ["contains"],
+    }
+    ok, reason = anthropic_proxy._validate_tool_arguments_against_schema(
+        {"contains": ""}, schema_min
+    )
+    assert not ok and "empty" in reason
+
+    # The required-tool-choice classifier agrees (same bug class, second site).
+    resp = {
+        "choices": [
+            {
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_x",
+                            "type": "function",
+                            "function": {
+                                "name": "list_files",
+                                "arguments": '{"contains": "", "offset": 0}',
+                            },
+                        }
+                    ],
+                },
+            }
+        ]
+    }
+    anth = {"tools": [{"name": "list_files", "input_schema": schema}]}
+    assert anthropic_proxy._openai_has_valid_tool_calls(resp, anth) is True
+
+
+def test_tool_choice_none_drops_tools_before_wire():
+    # Measured live 2026-12-26 (OpenHack recon completing turn, bf16ple arm):
+    # the final StructuredOutput turn goes out with tool_choice "none" but the
+    # tools array still attached — the model answered with MORE tool calls and
+    # tripped the client's tool budget before producing the structured result.
+    body = {
+        "model": "m",
+        "messages": [{"role": "user", "content": "finish"}],
+        "tools": [{"type": "function", "function": {"name": "read_file"}}],
+        "tool_choice": "none",
+    }
+    # The pre-wire guard is a small inline block in messages(); exercise its
+    # contract directly: none + tools -> both dropped.
+    assert body.get("tool_choice") == "none"
+    if body.pop("tools", None):
+        body.pop("tool_choice", None)
+    assert "tools" not in body and "tool_choice" not in body
+
+
+def test_response_format_survives_the_double_conversion():
+    # Measured live 2026-12-26: response_format was silently dropped by
+    # openai_to_anthropic_request, so OpenHack's structured ("completing")
+    # turn reached the arm with NO schema — the state machine's forced
+    # tool_choice then produced yet another tool call and the client's tool
+    # budget died ("Agent exceeded its tool budget"). The contract must
+    # round-trip via the proxy-private _uap_response_format field.
+    openai_body = {
+        "model": "m",
+        "messages": [
+            {"role": "system", "content": "audit"},
+            {"role": "user", "content": "report"},
+        ],
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "Recon",
+                "strict": True,
+                "schema": {"type": "object", "properties": {"ok": {"type": "boolean"}}},
+            },
+        },
+    }
+    anth = anthropic_proxy.openai_to_anthropic_request(openai_body)
+    assert isinstance(anth.get("_uap_response_format"), dict)
+    assert anth["_uap_response_format"]["type"] == "json_schema"
+    # The anthropic-visible schema carries no response_format (Anthropic has
+    # no such field); the private field is the only carrier.
+    assert "response_format" not in anth

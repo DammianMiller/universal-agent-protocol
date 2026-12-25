@@ -9428,6 +9428,20 @@ def openai_to_anthropic_request(openai_body: dict) -> dict:
             "name": tool_choice.get("function", {}).get("name", ""),
         }
 
+    # 2026-12-26: carry the client's structured-output contract through the
+    # double conversion. response_format was silently dropped here, so the
+    # upstream never saw the client's JSON schema: structured turns (measured:
+    # OpenHack's recon "completing" turn) went out with NO schema and the
+    # state machine's forced tool_choice — the model answered with yet another
+    # tool call and the client's tool budget died before any structured
+    # result. Basalt maps response_format onto its JSON grammar (measured
+    # 2026-12-06/26); llama.cpp refuses grammar+tools with a 400 that the
+    # existing incompatibility remedy already handles. The underscore field is
+    # proxy-private; build_openai_request re-attaches it before the wire.
+    _client_rf = openai_body.get("response_format")
+    if isinstance(_client_rf, dict):
+        anthropic_body["_uap_response_format"] = _client_rf
+
     ctk = openai_body.get("chat_template_kwargs")
     if (
         openai_body.get("enable_thinking") is True
@@ -11620,6 +11634,15 @@ def build_openai_request(
         "stream": anthropic_body.get("stream", False),
     }
 
+    # 2026-12-26: re-attach the client's structured-output contract carried by
+    # openai_to_anthropic_request (see the _uap_response_format note there).
+    # Without this the schema never reached the wire and every structured
+    # turn degraded to an unconstrained generation the state machine then
+    # forced into another tool call.
+    _client_rf = anthropic_body.get("_uap_response_format")
+    if isinstance(_client_rf, dict):
+        openai_body["response_format"] = _client_rf
+
     has_tools = _has_tool_definitions(anthropic_body)
 
     # Translate Anthropic `thinking` parameter to upstream `enable_thinking`.
@@ -12147,7 +12170,27 @@ def build_openai_request(
                     )
 
         # Check if holistic audit, forced-tool dampener, or loop breaker should override tool_choice
-        if holistic_audit_active:
+        # 2026-12-26: a client turn whose trailing instruction demands a bare
+        # JSON answer cannot use a forced tool call. Measured live (OpenHack
+        # scan, bf16ple arm): OpenHack appends "Reply with only a JSON object,
+        # no prose and no code fences, that matches this JSON schema:" on its
+        # structured turns, but the state machine forced 'required' anyway —
+        # the model obeyed the FORCE over the client's contract, answered the
+        # completing turn with ANOTHER tool call, and tripped the client's
+        # tool budget ("Agent exceeded its tool budget") before the structured
+        # result was ever produced. Honor the client's contract: auto, tools
+        # stay available, no forcing, no state-machine override.
+        _so_turn = "Reply with only a JSON object" in (
+            _last_user_text(anthropic_body) or ""
+        )
+        if _so_turn:
+            openai_body["tool_choice"] = "auto"
+            monitor.consecutive_forced_count = 0
+            logger.info(
+                "TOOL CHOICE auto: client turn demands a bare JSON answer "
+                "(structured-output turn); state-machine forcing skipped"
+            )
+        elif holistic_audit_active:
             openai_body["tool_choice"] = "auto"
             monitor.consecutive_forced_count = 0
             monitor.no_progress_streak = 0
@@ -13266,7 +13309,28 @@ def _validate_tool_arguments_against_schema(
             if value is None:
                 return False, f"required field '{field}' is null"
             if isinstance(value, str) and not value.strip():
-                return False, f"required field '{field}' is empty"
+                # 2026-12-26: an empty string is a VALID string value unless
+                # the schema declares minLength >= 1. Measured live (OpenHack
+                # scan on the qwen3.8-FN bf16ple arm): the client's list_files
+                # tool declares `contains` as REQUIRED and its description
+                # says "Use empty contains for all" — the model obeyed, this
+                # check condemned the entire valid tool_calls response as
+                # malformed_payload, the deterministic retries could never
+                # satisfy the contradictory "must be non-empty" hint, and the
+                # empty terminal fallback surfaced to the client as "Recon
+                # returned invalid structured output".
+                prop_schema = (input_schema.get("properties") or {}).get(field)
+                min_length = (
+                    prop_schema.get("minLength")
+                    if isinstance(prop_schema, dict)
+                    else None
+                )
+                if (
+                    isinstance(min_length, (int, float))
+                    and min_length >= 1
+                    and len(value.strip()) < int(min_length)
+                ):
+                    return False, f"required field '{field}' is empty"
             if isinstance(value, str) and _string_contains_tool_markup(value):
                 return (
                     False,
@@ -14963,6 +15027,25 @@ def _validate_tool_call_arguments(
             continue
 
         value = parsed.get(field)
+        if value is None:
+            empty.append(field)
+            continue
+        if isinstance(value, str) and not value.strip():
+            # 2026-12-26: same bug class as the schema-validator fix — an
+            # empty string is a valid string value unless minLength >= 1 is
+            # declared (OpenHack's list_files requires `contains` and says
+            # "Use empty contains for all").
+            schema = (
+                properties.get(field, {}) if isinstance(properties.get(field), dict) else {}
+            )
+            min_length = schema.get("minLength")
+            if (
+                isinstance(min_length, (int, float))
+                and min_length >= 1
+                and len(value.strip()) < int(min_length)
+            ):
+                empty.append(field)
+            continue
         if _required_value_is_empty(value):
             empty.append(field)
             continue
@@ -18956,6 +19039,19 @@ async def messages(request: Request):
     # downstream retry body copies this one, and the Option-3 backstop stays
     # armed for arms that ignore the field.
     _apply_thinking_budget(openai_body)
+
+    # 2026-12-26: tool_choice "none" means the client will not accept tool
+    # calls this turn (measured live: OpenHack's final StructuredOutput turn).
+    # Forwarding the tools array anyway invites exactly that call — the model
+    # answered the completing turn with more tool calls, tripping the client's
+    # tool budget ("Agent exceeded its tool budget") before it ever produced
+    # the structured result. Drop the tools + choice on none-turns so the
+    # model answers in text/JSON as the client's prompt demands.
+    if openai_body.get("tool_choice") == "none" and openai_body.pop("tools", None):
+        openai_body.pop("tool_choice", None)
+        logger.info(
+            "TOOL CHOICE NONE: dropped tools upstream (client will not accept calls this turn)"
+        )
 
     # Last step before the wire: names llama.cpp's grammar builder can parse.
     _sanitize_tool_names_for_upstream(openai_body)

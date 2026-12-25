@@ -732,7 +732,13 @@ class TestMalformedToolGuardrail(unittest.TestCase):
 
         self.assertTrue(proxy._is_malformed_tool_response(openai_resp, anthropic_body))
 
-    def test_tool_call_empty_required_string_is_malformed(self):
+    def test_tool_call_empty_required_string_is_valid_without_minlength(self):
+        # 2026-12-26 contract change: an empty string is a valid string value
+        # unless the schema declares minLength >= 1. Measured live: OpenHack's
+        # list_files REQUIRES `contains` and its description says "Use empty
+        # contains for all" — condemning the response as malformed destroyed
+        # every recon kickoff (4 identical retries -> empty fallback ->
+        # "invalid structured output"). A declared minLength still rejects.
         openai_resp = {
             "choices": [
                 {
@@ -759,6 +765,46 @@ class TestMalformedToolGuardrail(unittest.TestCase):
                     "input_schema": {
                         "type": "object",
                         "properties": {"command": {"type": "string"}},
+                        "required": ["command"],
+                    },
+                }
+            ],
+            "messages": [{"role": "user", "content": "run command"}],
+        }
+
+        self.assertFalse(
+            proxy._is_malformed_tool_response(openai_resp, anthropic_body)
+        )
+
+    def test_tool_call_empty_required_string_with_minlength_is_malformed(self):
+        openai_resp = {
+            "choices": [
+                {
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "function": {
+                                    "name": "run_cmd",
+                                    "arguments": '{"command": ""}',
+                                },
+                            }
+                        ],
+                    },
+                }
+            ]
+        }
+        anthropic_body = {
+            "tools": [
+                {
+                    "name": "run_cmd",
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {
+                            "command": {"type": "string", "minLength": 1}
+                        },
                         "required": ["command"],
                     },
                 }
