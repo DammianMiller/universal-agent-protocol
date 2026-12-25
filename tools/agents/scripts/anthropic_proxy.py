@@ -8961,6 +8961,38 @@ def _maybe_route_analysis_without_tools(anthropic_body: dict) -> tuple[dict, int
     return updated, removed
 
 
+# Markers that identify a client whose prompt teaches the model its own
+# tool-response protocol (a text envelope like {"response":{"kind":"tools",
+# "toolCalls":[...]}}). Compared lowercased with whitespace collapsed, so
+# template spacing and prose around the instruction do not matter.
+_CLIENT_TOOL_PROTOCOL_MARKERS = (
+    '{"response":{"kind"',
+    '"toolcalls"',
+)
+
+
+def _client_prompt_has_tool_protocol(openai_body: dict) -> bool:
+    """True when any client message teaches a text-envelope tool protocol.
+
+    Such clients own the tool-call contract; the proxy's agentic supplement
+    would contradict it (and did: OpenHack recon kickoffs froze the basalt
+    arms into empty/prose answers)."""
+    for message in openai_body.get("messages") or []:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            content = " ".join(
+                part.get("text", "") for part in content if isinstance(part, dict)
+            )
+        if not isinstance(content, str) or not content:
+            continue
+        normalized = content.lower().replace(" ", "")
+        if any(marker in normalized for marker in _CLIENT_TOOL_PROTOCOL_MARKERS):
+            return True
+    return False
+
+
 _AGENTIC_SYSTEM_SUPPLEMENT_LEGACY = (
     "\n\n<agentic-protocol>\n"
     "You are operating in an agentic coding loop with tool access. Follow these rules:\n"
@@ -11652,27 +11684,41 @@ def build_openai_request(
     # attached only to the trailing user message below.
     if has_tools:
         model_name = anthropic_body.get("model", "").lower()
-        supplement = (
-            _AGENTIC_SYSTEM_SUPPLEMENT_MINIMAL
-            if "qwen" in model_name and PROXY_AGENTIC_SUPPLEMENT_MODE != "legacy"
-            else _AGENTIC_SYSTEM_SUPPLEMENT
-        )
-        if (
-            openai_body["messages"]
-            and openai_body["messages"][0].get("role") == "system"
-        ):
-            openai_body["messages"][0]["content"] += supplement
-        else:
-            # No system message from the client; inject one.
-            openai_body["messages"].insert(
-                0,
-                {
-                    "role": "system",
-                    "content": supplement.strip(),
-                },
+        # 2026-12-25: Clients that bring their OWN tool-response protocol
+        # (measured: OpenHack instructs the model to reply with a
+        # {"response":{"kind":"tools","toolCalls":[...]}} envelope in content)
+        # must not ALSO receive the agentic supplement — the supplement's
+        # "never output protocol fragments in assistant text" directly
+        # contradicts the client's protocol and froze/hedged the basalt arms
+        # into empty or prose answers (recon kickoff: 94 thinking tokens, no
+        # tool call, 4 guardrail retries, empty fallback).
+        if _client_prompt_has_tool_protocol(openai_body):
+            logger.info(
+                "AGENTIC SUPPLEMENT: skipped — client prompt carries its own "
+                "tool-response protocol (text-envelope client)"
             )
-        if profile_prompt_suffix:
-            openai_body["messages"][0]["content"] += f"\n\n{profile_prompt_suffix}"
+        else:
+            supplement = (
+                _AGENTIC_SYSTEM_SUPPLEMENT_MINIMAL
+                if "qwen" in model_name and PROXY_AGENTIC_SUPPLEMENT_MODE != "legacy"
+                else _AGENTIC_SYSTEM_SUPPLEMENT
+            )
+            if (
+                openai_body["messages"]
+                and openai_body["messages"][0].get("role") == "system"
+            ):
+                openai_body["messages"][0]["content"] += supplement
+            else:
+                # No system message from the client; inject one.
+                openai_body["messages"].insert(
+                    0,
+                    {
+                        "role": "system",
+                        "content": supplement.strip(),
+                    },
+                )
+            if profile_prompt_suffix:
+                openai_body["messages"][0]["content"] += f"\n\n{profile_prompt_suffix}"
 
     if "max_tokens" in anthropic_body:
         requested_raw = max(1, int(anthropic_body["max_tokens"]))
@@ -15122,8 +15168,103 @@ def _strip_orphan_tool_xml(text: str) -> str:
     return "".join(out)
 
 
+# 2026-12-25: Text-envelope tool protocol clients (measured live: OpenHack
+# v2.1.1 chat-completions provider against the basalt qwen3.8-FN / museglimmer
+# arms). The client instructs the model to answer tool rounds with a JSON
+# envelope in CONTENT — {"response":{"kind":"tools","toolCalls":[{"name":...,
+# "args":{...}}]}} — and parses that text itself. Two proxy behaviors destroyed
+# those turns: the agentic system supplement ("Never output protocol fragments
+# ... in assistant text") contradicts the client's own protocol, and the
+# malformed-payload detector flagged envelope-bearing text as a pseudo tool
+# payload, retried 4x with contradictory hints, then returned an empty
+# terminal fallback the client saw as "invalid structured output". Clients
+# that also send OpenAI `tools` accept native tool_calls back (llama.cpp arms
+# answered natively and worked), so the envelope is CONVERTED to native
+# tool_calls instead of being punished.
+_OPENHACK_ENVELOPE_START_RE = re.compile(r"\{\s*[\"']response[\"']\s*:")
+_ENVELOPE_VALID_KINDS = ("tools",)
+
+
+def _extract_envelope_tool_calls(text: str):
+    """Extract a client text-envelope tool request from assistant content.
+
+    Returns (tool_calls, remaining_text) when the text carries a parseable
+    {"response":{"kind":"tools","toolCalls":[...]}} object, else (None, text).
+    Follows the existing text->tool_call extractor's conventions (toolu_ ids,
+    compact JSON arguments).
+    """
+    if not text:
+        return None, text
+    match = _OPENHACK_ENVELOPE_START_RE.search(text)
+    if not match:
+        return None, text
+    try:
+        obj, end = json.JSONDecoder().raw_decode(text[match.start() :])
+    except ValueError:
+        return None, text
+    if not isinstance(obj, dict):
+        return None, text
+    response = obj.get("response")
+    if not isinstance(response, dict) or response.get("kind") not in _ENVELOPE_VALID_KINDS:
+        return None, text
+    calls = response.get("toolCalls")
+    if not isinstance(calls, list) or not calls:
+        return None, text
+    tool_calls = []
+    for call in calls:
+        if not isinstance(call, dict) or not isinstance(call.get("name"), str):
+            return None, text
+        args = call.get("args")
+        if args is None:
+            args = {}
+        elif not isinstance(args, dict):
+            args = {"value": args}
+        tool_calls.append(
+            {
+                "id": f"toolu_{uuid.uuid4().hex[:24]}",
+                "type": "function",
+                "function": {
+                    "name": call["name"],
+                    "arguments": json.dumps(args, separators=(",", ":")),
+                },
+            }
+        )
+    remaining = (text[: match.start()] + text[match.start() + end :]).strip()
+    return tool_calls, remaining
+
+
+def _apply_envelope_tool_calls(
+    openai_resp: dict, tool_calls: list, remaining_text: str
+) -> dict:
+    """Rewrite an upstream response to carry native tool_calls extracted from
+    a client text-envelope (same response shape the repair helpers build)."""
+    choice, message = _extract_openai_choice(openai_resp)
+    updated_message = dict(message)
+    updated_message["tool_calls"] = tool_calls
+    updated_message["content"] = remaining_text or ""
+    updated_choice = dict(choice)
+    updated_choice["message"] = updated_message
+    if (updated_choice.get("finish_reason") or "").lower() in ("stop", "end_turn"):
+        updated_choice["finish_reason"] = "tool_calls"
+    choices = list(openai_resp.get("choices") or [])
+    if not choices:
+        return openai_resp
+    choices[0] = updated_choice
+    converted = dict(openai_resp)
+    converted["choices"] = choices
+    return converted
+
+
 def _looks_malformed_tool_payload(text: str) -> bool:
     if not text:
+        return False
+
+    # 2026-12-25: A client response envelope ({"response":{"kind":...}}) in
+    # assistant text is the text-envelope tool protocol working as designed,
+    # not a malformed native tool payload. (The envelope->native conversion
+    # happens at the guardrail entry; this keeps any other classification
+    # site from punishing the same text.)
+    if _OPENHACK_ENVELOPE_START_RE.search(text):
         return False
 
     # 2026-05-12: Strip balanced <think>...</think> blocks before applying
@@ -15770,6 +15911,23 @@ async def _apply_malformed_tool_guardrail(
 
     working_resp = openai_resp
     repair_count = 0
+    # 2026-12-25: Convert a client text-envelope tool request BEFORE the
+    # malformed-payload classification sees it. OpenHack (and any client that
+    # teaches the {"response":{"kind":"tools","toolCalls":[...]}} protocol)
+    # gets native tool_calls here — the same shape llama.cpp arms answer with,
+    # which those clients already parse — instead of the envelope text being
+    # flagged, retried 4x, and replaced by the empty terminal fallback.
+    envelope_calls, envelope_rest = _extract_envelope_tool_calls(
+        _openai_message_text(working_resp)
+    )
+    if envelope_calls:
+        working_resp = _apply_envelope_tool_calls(
+            working_resp, envelope_calls, envelope_rest
+        )
+        logger.info(
+            "TOOL ENVELOPE: converted %d text-protocol tool call(s) to native tool_calls",
+            len(envelope_calls),
+        )
     if PROXY_TOOL_ARGS_PREFLIGHT and _openai_has_tool_calls(openai_resp):
         working_resp, markup_repairs = _repair_tool_call_markup(openai_resp)
         # Type coercion runs BEFORE required-arg filling: a double-encoded value
