@@ -4700,6 +4700,40 @@ class TestCompletionContractGuardrails(unittest.TestCase):
         }
         self.assertTrue(proxy._should_retry_for_completion_contract(openai_resp, body, monitor))
 
+    def test_completion_contract_respects_client_json_contract(self):
+        # Measured live 2026-12-26 (OpenHack overnight scan, bf16ple arm): on a
+        # turn the client contracted as a bare JSON answer (response_format),
+        # the model's stop + JSON text IS the deliverable. The completion
+        # contract still treated it as a premature final and retried with
+        # forced tool_choice — every validator turn burned a 400 against
+        # basalt (recovered only because the forced JSON+tools grammar 400'd
+        # and the original verdict was kept). Contracted turns must not retry.
+        body = {
+            "messages": [
+                {"role": "user", "content": "validate finding X"},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "read_file", "input": {"path": "/tmp/x"}}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "evidence"}]},
+            ],
+            "tools": [{"name": "read_file", "input_schema": {"type": "object"}}],
+            "_uap_response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "Verdict", "strict": True, "schema": {"type": "object"}},
+            },
+        }
+        monitor = proxy.SessionMonitor(context_window=0)
+        monitor.update_completion_state(
+            {k: v for k, v in body.items() if k != "_uap_response_format"},
+            has_tool_results=True,
+        )
+        openai_resp = {
+            "choices": [{"finish_reason": "stop", "message": {"content": "{\"verdict\": \"validated\"}", "tool_calls": []}}]
+        }
+        self.assertFalse(proxy._should_retry_for_completion_contract(openai_resp, body, monitor))
+
+        # The same turn WITHOUT the client JSON contract still retries.
+        plain_body = {k: v for k, v in body.items() if k != "_uap_response_format"}
+        self.assertTrue(proxy._should_retry_for_completion_contract(openai_resp, plain_body, monitor))
+
     def test_completion_retry_body_forces_required_tool_choice(self):
         monitor = proxy.SessionMonitor(context_window=0)
         monitor.completion_blockers = ["awaiting_post_tool_followup"]
