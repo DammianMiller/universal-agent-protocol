@@ -15511,6 +15511,17 @@ def _should_retry_for_completion_contract(
     if _openai_has_tool_calls(openai_resp):
         return False
 
+    # 2026-12-26 (measured live, OpenHack overnight scan, bf16ple arm): a turn
+    # the client contracted as a bare JSON answer (response_format on the
+    # request) legitimately ends with stop + text — that text IS the
+    # deliverable, not a premature completion. Retrying it with forced
+    # tool_choice wasted a 400 roundtrip against basalt on every validator
+    # turn (the outcome survived only because the retry 400'd and the original
+    # verdict was kept). The marker rides the anthropic body via the
+    # _uap_response_format passthrough.
+    if isinstance(anthropic_body.get("_uap_response_format"), dict):
+        return False
+
     return bool(_openai_message_text(openai_resp).strip())
 
 
