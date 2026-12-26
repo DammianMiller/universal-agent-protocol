@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import type Database from 'better-sqlite3';
 import { CoordinationDatabase, getDefaultCoordinationDbPath } from './database.js';
+import { declareIncident } from './incident-store.js';
 import { DeployBatcher } from './deploy-batcher.js';
 import type {
   AgentRegistryEntry,
@@ -702,6 +703,24 @@ export class CoordinationService {
       priority,
       new Date().toISOString()
     );
+
+    // A flag is a peer-escalated mistake with real consequences: open an ops
+    // incident so the Post Incident Review policy engages automatically, not
+    // only when someone remembers to declare one. Best-effort — a board post
+    // must never fail because the incident store is unavailable. Posts that
+    // are themselves incident announcements (`[incident <id>] ...`, from
+    // `uap incident declare`) must not double-open.
+    if (
+      kind === 'flag' &&
+      process.env.UAP_PIR_OFF !== '1' &&
+      !text.startsWith('[incident ')
+    ) {
+      try {
+        declareIncident(text.slice(0, 200), `board-flag by ${fromAgent}`);
+      } catch {
+        /* incident store unavailable — the flag post itself still succeeds */
+      }
+    }
     return Number(info.lastInsertRowid);
   }
 
@@ -758,6 +777,27 @@ export class CoordinationService {
       .reverse()
       .map((p) => `  ${icon[p.kind]} [${p.kind}] ${p.fromAgent ? p.fromAgent.slice(0, 12) + ': ' : ''}${p.text}`);
     return lines.join('\n');
+  }
+
+  /**
+   * Compact digest of open handoff posts, for surfaces agents check by default
+   * (task list, agent status). Peers post handoffs to the collaboration board,
+   * and agents that only ever run `task list` never see them — this is the
+   * bridge. Returns '' when there are no recent handoffs.
+   */
+  handoffDigest(limit = 10, sinceMinutes = 60 * 24 * 7): string {
+    const posts = this.readBoard({ kind: 'handoff', limit, sinceMinutes });
+    if (posts.length === 0) return '';
+    return posts
+      .slice()
+      .reverse()
+      .map((p) => {
+        const firstLine = p.text.split('\n')[0] ?? '';
+        const who = p.fromAgent ? `${p.fromAgent.slice(0, 16)}: ` : '';
+        const text = firstLine.length > 140 ? `${firstLine.slice(0, 137)}...` : firstLine;
+        return `  🤝 [#${p.id}] ${who}${text}`;
+      })
+      .join('\n');
   }
 
   // ==================== Findings ledger ====================

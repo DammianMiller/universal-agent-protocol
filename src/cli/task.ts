@@ -4,6 +4,7 @@ import { TaskService } from '../tasks/service.js';
 import { TaskCoordinator } from '../tasks/coordination.js';
 import { CoordinationService } from '../coordination/service.js';
 import { compactSessionSummary } from './dashboard-session.js';
+import { boardHandoffSection } from './coord.js';
 import type {
   TaskType,
   TaskStatus,
@@ -70,6 +71,7 @@ interface TaskOptions {
   search?: string;
   showBlocked?: boolean;
   showReady?: boolean;
+  noBoard?: boolean;
 
   // Dependency options
   from?: string;
@@ -262,6 +264,9 @@ async function listTasks(service: TaskService, options: TaskOptions): Promise<vo
       }
     }
   }
+
+  const handoffs = boardHandoffSection(options);
+  if (handoffs) console.log(handoffs);
   console.log('');
 }
 

@@ -6,6 +6,27 @@ import type { WorkOverlap, BoardKind, FindingStatus, StagedStatus } from '../typ
 import { loadOwnershipMap, lanesForPaths, OWNERSHIP_FILE } from '../coordination/ownership.js';
 import { statusBadge, divider, keyValue, horizontalBarChart, bulletList } from './visualize.js';
 
+/**
+ * Render the open board handoffs as a dim section for surfaces agents check by
+ * default (`task list`, `agent status`). Returns '' when there are no recent
+ * handoffs or the coordination DB does not exist (fresh projects) — callers
+ * print the section only when non-empty. Suppress with --no-board.
+ */
+export function boardHandoffSection(
+  options: { noBoard?: boolean } = {},
+  service: CoordinationService = new CoordinationService()
+): string {
+  if (options.noBoard) return '';
+  try {
+    const digest = service.handoffDigest();
+    if (!digest) return '';
+    return `${chalk.bold('\n  Board handoffs (from the collaboration board — uap coord board)')}\n${chalk.dim(digest)}\n`;
+  } catch {
+    // No coordination DB (fresh project / UAP not initialised): silently skip.
+    return '';
+  }
+}
+
 type CoordAction =
   | 'status' | 'flush' | 'cleanup' | 'check' | 'resolve'
   | 'post' | 'board' | 'dead-end' | 'finding' | 'flag'

@@ -236,6 +236,27 @@ output+="│ ${GIT_LINE}$(printf ' %.0s' $(seq 1 $((W - 1 - ${#GIT_LINE}))))│"
 output+="╰$(printf '─%.0s' $(seq 1 $W))╯"$'\n'
 output+=""$'\n'
 
+# ── Board handoffs ──────────────────────────────────────────
+# Peers post cross-agent handoffs to the collaboration board (agent_messages).
+# Agents that only look at the task board never see them — that is how a
+# handoff sat unnoticed for hours. Surface recent handoffs here, every session,
+# on every project. Direct messages are included via the same uap call.
+if command -v uap >/dev/null 2>&1; then
+  BOARD_HANDOFFS=$(uap coord board --kind handoff --limit 5 --since 4320 2>/dev/null \
+    | sed -n '/Collaboration board/,$p' | tail -n +2 || true)
+  if [ -n "$BOARD_HANDOFFS" ]; then
+    output+="[BOARD HANDOFFS — collaboration board, act or acknowledge]"$'\n'
+    output+="${BOARD_HANDOFFS}"$'\n'
+    output+=""$'\n'
+  fi
+  AGENT_MSGS=$(uap agent receive --id "${AGENT_ID}" 2>/dev/null || true)
+  if [ -n "$AGENT_MSGS" ] && ! echo "$AGENT_MSGS" | grep -q "No pending messages"; then
+    output+="[DIRECT MESSAGES for ${AGENT_ID}]"$'\n'
+    output+="${AGENT_MSGS}"$'\n'
+    output+=""$'\n'
+  fi
+fi
+
 # ── Compact compliance reminder (not a system-reminder block) ──
 output+="<system-reminder>"$'\n'
 output+="## UAP Compliance (Compact)"$'\n'

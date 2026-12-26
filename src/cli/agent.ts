@@ -4,6 +4,7 @@ import { CoordinationService } from '../coordination/service.js';
 import { AutoAgentCoordinator } from '../coordination/auto-agent.js';
 import type { MessageChannel, MessagePayload, WorkIntentType } from '../types/coordination.js';
 import { statusBadge, divider, keyValue, bulletList } from './visualize.js';
+import { boardHandoffSection } from './coord.js';
 
 type AgentAction =
   | 'register'
@@ -23,6 +24,7 @@ interface AgentOptions {
   name?: string;
   capabilities?: string;
   worktree?: string;
+  noBoard?: boolean;
   resource?: string;
   intent?: string;
   description?: string;
@@ -229,6 +231,8 @@ async function showAgentStatus(service: CoordinationService, options: AgentOptio
       console.log(line);
   }
   console.log('');
+  const handoffs = boardHandoffSection(options);
+  if (handoffs) console.log(handoffs);
 }
 
 async function announceWork(service: CoordinationService, options: AgentOptions): Promise<void> {
