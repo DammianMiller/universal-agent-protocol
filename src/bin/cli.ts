@@ -27,6 +27,7 @@ const lazy = {
   syndicateInstall: () => import('../cli/syndicate-install.js').then((m) => m.installCommand),
   connect: () => import('../cli/connect.js').then((m) => m.connectCommand),
   task: () => import('../cli/task.js').then((m) => m.taskCommand),
+  incident: () => import('../cli/incident.js').then((m) => m.incidentCommand),
   model: () => import('../cli/model.js').then((m) => m.registerModelCommands),
   mcpRouter: () => import('../cli/mcp-router.js').then((m) => m.mcpRouterCommand),
   dashboard: () => import('../cli/dashboard.js').then((m) => m.dashboardCommand),
@@ -1868,6 +1869,7 @@ program
     new Command('status')
       .description('Show agent status')
       .option('-i, --id <id>', 'Agent ID (optional, shows all if omitted)')
+      .option('--no-board', 'Do not append collaboration-board handoffs to the output')
       .action(async (options) => {
         (await lazy.agent())('status', options);
       })
@@ -2118,6 +2120,46 @@ program
 
 // Task Management
 program
+  .command('incident')
+  .description('Ops incident lifecycle: declare, scaffold reviews, close (Post Incident Review policy)')
+  .addCommand(
+    new Command('declare')
+      .description('Declare an incident (opens the Post Incident Review gate)')
+      .argument('[title...]', 'What went wrong')
+      .option('-t, --text <text>', 'What went wrong')
+      .option('--grace <minutes>', 'Grace window before ship actions block (default 120)')
+      .action(async (title, options) => {
+        (await lazy.incident())('declare', { ...options, _positional: title });
+      })
+  )
+  .addCommand(
+    new Command('review')
+      .description('Scaffold the post-incident review (root cause / preventive policy / validation)')
+      .option('-i, --id <id>', 'Incident ID (required)')
+      .action(async (options) => {
+        (await lazy.incident())('review', options);
+      })
+  )
+  .addCommand(
+    new Command('close')
+      .description('Close an incident (refuses without a complete review unless --force)')
+      .option('-i, --id <id>', 'Incident ID (required)')
+      .option('--force', 'Close without a complete review (defeats the policy)')
+      .action(async (options) => {
+        (await lazy.incident())('close', options);
+      })
+  )
+  .addCommand(
+    new Command('list')
+      .description('List open and closed incidents')
+      .option('--json', 'Output as JSON')
+      .action(async (options) => {
+        (await lazy.incident())('list', options);
+      })
+  );
+
+// Task Management
+program
   .command('task')
   .description('Task management (superior alternative to Beads)')
   .addCommand(
@@ -2147,6 +2189,7 @@ program
       .option('--search <search>', 'Search in title/description')
       .option('--show-blocked', 'Show only blocked tasks')
       .option('--show-ready', 'Show only ready tasks')
+      .option('--no-board', 'Do not append collaboration-board handoffs to the list')
       .option('-v, --verbose', 'Show more details')
       .option('--json', 'Output as JSON')
       .action(async (options) => {
