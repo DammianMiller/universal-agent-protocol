@@ -217,6 +217,38 @@ class HookCopiesDoNotDrift(unittest.TestCase):
             "new worktrees would be seeded with a gate that fails open",
         )
 
+
+class TrackedHookCopySetsDoNotDrift(unittest.TestCase):
+    """Every multi-copy hook needs the same byte-identity guarantee as the gate.
+
+    The 2026-12-27 incident this catches: the pentest hardening (replay
+    default OFF) landed in templates/hooks/deliver_autoroute.py while the
+    .claude/.factory copies kept the old default — HookCopiesDoNotDrift only
+    policed uap-policy-gate.sh, so master shipped two different defaults and
+    CI (which seeds test projects from templates/) failed while local
+    behavior differed. Symlinked copies and documented variants (plugin,
+    forgecode) are excluded; their targets/logic differ on purpose.
+    """
+
+    EQUAL_SETS = {
+        "session-start.sh": (".factory", "templates"),
+        "coordinate-file.sh": (".claude", ".factory", "templates"),
+        "deliver_autoroute.py": (".claude", ".factory", "templates"),
+    }
+
+    def test_equal_sets_are_byte_identical(self):
+        for name, dirs in self.EQUAL_SETS.items():
+            with self.subTest(hook=name):
+                paths = [REPO / d / "hooks" / name for d in dirs]
+                missing = [str(p.relative_to(REPO)) for p in paths if not p.is_file()]
+                self.assertEqual(missing, [], f"expected copies missing: {missing}")
+                primary = paths[0].read_text()
+                for p in paths[1:]:
+                    self.assertEqual(
+                        p.read_text(), primary,
+                        f"{p.relative_to(REPO)} has drifted from {paths[0].relative_to(REPO)}",
+                    )
+
 class FailClosedIsAuditable(unittest.TestCase):
     """The most serious verdict the gate can reach was the one leaving no trace.
 

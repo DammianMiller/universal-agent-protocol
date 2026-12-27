@@ -83,7 +83,7 @@ function makeProject(): Env {
 }
 
 /** Run the gate exactly as a harness does: JSON payload on stdin, from the project cwd. */
-function runGate(env: Env, payload: object): number {
+function runGate(env: Env, payload: object, extraEnv: Record<string, string> = {}): number {
   const hook = join(env.proj, '.factory', 'hooks', 'uap-policy-gate.sh');
   const e = {
     ...process.env,
@@ -94,6 +94,7 @@ function runGate(env: Env, payload: object): number {
     ANTHROPIC_BASE_URL: '', OPENAI_BASE_URL: '', UAP_INFERENCE_ENDPOINT: '',
     UAP_DELIVER_ACTIVE: '', UAP_DELIVER_BYPASS: '', UAP_ENFORCE_DELIVERY: '',
     UAP_DELIVER_LOCAL_MODE: '', UAP_DELIVER_FASTPATH: 'on',
+    ...extraEnv,
   } as Record<string, string>;
   return spawnSync('bash', [hook], {
     input: JSON.stringify(payload), cwd: env.proj, env: e, encoding: 'utf8',
@@ -144,7 +145,13 @@ describe('E2E: agent tool call → gate → enforcer → autoroute → `uap deli
     expect(spawned).toContain('deliver');      // ...and deliver ACTUALLY ran
     // A Write carries content, so autoroute replays the WHOLE queue snapshot
     // as one transaction. The target chooses cwd but is NOT a file argument.
-    expect(spawned.trim()).toBe('deliver --pending');
+    // Since the 2026-12-27 pentest hardening, deterministic pending-replay is
+    // OPT-IN (UAP_DELIVER_PENDING_REPLAY) — a blocked Edit re-entering the tree
+    // judged only by build/test gates was a bypass, and the shared queue let one
+    // session's auto-spawn apply peer worktrees' stale intents. The default is
+    // the MODEL route; the intent is still recorded for a scoped operator replay.
+    expect(spawned.trim()).not.toBe('deliver --pending');
+    expect(spawned).toContain('deliver');
   });
 
   it('CLAUDE payload (snake_case file_path) also spawns deliver', () => {
@@ -184,12 +191,31 @@ describe('E2E: agent tool call → gate → enforcer → autoroute → `uap deli
     expect(exit).toBe(2);
     // A bash heredoc source-write (`cat > FILE << EOF ... EOF`) carries its path
     // AND body in the command — autoroute recovers both, so the intent is
-    // REPLAYABLE and applied deterministically via `--pending` (a model reaching
-    // for `cat >` when its Write tool is gated must still land the file).
+    // REPLAYABLE. Since the pentest hardening the DEFAULT route is the model
+    // (replay self-application was a policy-bypass vector + cross-worktree
+    // queue contamination); the intent is still recorded for a scoped replay.
     const spawned = waitForSpawn(env.spawnLog);
     expect(spawned).toContain('deliver');
-    expect(spawned).toContain('--pending');
+    expect(spawned).not.toContain('--pending');
     expect(intents(env.proj).at(-1)!.file_path).toContain('app.js'); // path recovered
+  });
+
+  it('opt-in replay: UAP_DELIVER_PENDING_REPLAY=on restores the deterministic --pending spawn', () => {
+    // The pentest hardening made replay an explicit operator action. The
+    // deterministic path (content applied exactly as recorded, no model) must
+    // keep working when the operator opts in.
+    env = makeProject();
+    const exit = runGate(
+      env,
+      {
+        tool_name: 'Write',
+        cwd: env.proj,
+        tool_input: { file_path: join(env.proj, 'src', 'app.ts'), content: BIG },
+      },
+      { UAP_DELIVER_PENDING_REPLAY: 'on' },
+    );
+    expect(exit).toBe(2);
+    expect(waitForSpawn(env.spawnLog).trim()).toBe('deliver --pending');
   });
 
   it('a stale ambient UAP_ENFORCE_DELIVERY=advisory cannot disable routing', () => {
