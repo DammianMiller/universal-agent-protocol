@@ -1,4 +1,5 @@
 # Security Findings → Policy Map (platform pentest 2026-12-27)
+> **🧭 Where this fits in your management job:** SECURITY & RISK, the incident-to-policy conversion at fleet scale. **What it delivers:** 1,213 pentest findings reduced to 7 root-cause classes, each mapped to the gate that prevents the class, the manager's answer to "what did we change because of the test".
 
 The OpenHack penetration scan of `platform` produced 1,213 findings
 (39 CRITICAL / 369 HIGH / 336 MEDIUM / 925 LOW across 1,669 raw reports).

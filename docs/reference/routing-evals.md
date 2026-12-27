@@ -1,4 +1,5 @@
 # Routing Evals
+> **🧭 Where this fits in your management job:** DELEGATION & STAFFING, quality-assuring the router itself. A staffing system nobody evaluates mis-staffs silently. **What it delivers:** CI-enforced rank-1 routing evals over the pattern/droid/skill registries, planted traps and negative cases, 90% threshold.
 
 CI-enforced measurement of how well UAP's routable surfaces stay separable as
 the registry grows: the pattern library (`.factory/patterns/index.json`), the

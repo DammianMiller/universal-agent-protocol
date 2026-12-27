@@ -1,4 +1,5 @@
 # Visual Captures (Review Binding)
+> **🧭 Where this fits in your management job:** QUALITY, evidence integrity for UI work. A screenshot anyone can swap is not evidence. **What it delivers:** before/after capture binding for UI diffs (`uap review captures`), enforced as ship gate 7.
 
 Uplift 0.3 of the [System-1 uplift plan](../plans/system1-uplift-2026-09-18.md):
 any diff touching UI files requires before/after captures bound to the

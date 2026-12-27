@@ -1,4 +1,5 @@
 # pay2u Policy Pack
+> **🧭 Where this fits in your management job:** STANDARDS, staffed for one product. A policy pack is the manager's handbook compiled for a specific team. **What it delivers:** the pay2u-tailored bundle of gates, showing what a per-project standard set looks like once it is executable rather than prose.
 
 A selectable, example policy pack ported from the pay2u project
 (`~/dev/miller-tech/pay2u/policies/`, originally extracted from its `AGENTS.md`

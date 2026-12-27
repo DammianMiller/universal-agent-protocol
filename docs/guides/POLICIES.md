@@ -1,6 +1,6 @@
 # Policies
 
-> Applies to UAP v2.51.0
+> Applies to UAP v2.105.2
 
 > **🏭 Where this fits:** CROSS-CUTTING, the executable rules bolted to every station of the [delivery pipeline](./DELIVERY_PIPELINE.md). In a normal agentic workflow the "rules" live in a prose prompt the model is free to ignore; that's how work escapes isolation, skips tests, or ships without review. **What it delivers:** each rule is a Python enforcer that actually inspects an operation and can *block* it before it runs, worktree isolation, test deltas, expert review, schema diffs, artifact hygiene, and more, so the guardrails hold instead of merely being suggested.
 
@@ -14,6 +14,10 @@ The engine lives in
 [`src/policies/policy-gate.ts`](../../src/policies/policy-gate.ts); enforcers
 live in [`src/policies/enforcers/`](../../src/policies/enforcers/); the CLI is
 in [`src/cli/policy.ts`](../../src/cli/policy.ts).
+
+For the policy-by-policy detail of the two highest-stakes phases, Build and
+Quality / definition-of-done, each gate's purpose, mechanism, and outcome:
+[Build & Quality Phase Policies, In Detail](../reference/POLICY_BUILD_QUALITY_GATES.md).
 
 ## The policy-gate model
 

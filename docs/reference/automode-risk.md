@@ -1,4 +1,5 @@
 # AutoMode Pre-Execution Risk Classification
+> **🧭 Where this fits in your management job:** SECURITY & RISK, the pre-execution triage desk. A manager grades risk before the worker touches anything. **What it delivers:** tool-call risk classification ahead of the deterministic enforcer floor, advisory above that floor, so risky operations are visible before they run.
 
 Uplift 1.3. Every outbound `tool_use` block is risk-classified **before the
 client dispatches it**, ahead of, and never instead of, the deterministic

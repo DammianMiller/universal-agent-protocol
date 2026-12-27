@@ -5,7 +5,7 @@ and `automation.md`. It maps each rule to the test that asserts it, the test fil
 level (unit / integration / manual). Where a rule has no verifying test, that is called
 out explicitly.
 
-Test inventory: **548 vitest (`test/**/*.test.ts`)** + **89 Python modules (`tools/agents/tests/test_*.py`; 88 in the enforcer suite)**. Both suites run on every PR via
+Test inventory: **669 vitest (`test/**/*.test.ts`)** + **106 Python modules (`tools/agents/tests/test_*.py`; 105 in the enforcer suite, 1,755 tests)**. Both suites run on every PR via
 `.github/workflows/deploy-verify.yml`: `Build & Test` (`npm run test:ci`) and
 `Policy Enforcers (Python)` (`npm run test:enforcers`). The Python suite is
 invoked as an explicit module list, not discovery: `python -m unittest`

@@ -1,4 +1,5 @@
 # The UAP Delivery Pipeline
+> **🧭 Where this fits in your management job:** this is the factory floor your management runs on. The [Engineering Management Map](../reference/ENGINEERING_MANAGEMENT_MAP.md) is the manager's view of the same machinery, responsibility by responsibility; this tour is the stations themselves, seen from the line.
 
 **A station-by-station tour of where agentic coding actually breaks, and what UAP puts in place to catch it.**
 

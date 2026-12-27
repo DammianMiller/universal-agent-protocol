@@ -1,4 +1,5 @@
 # Evidence-Bound Ship (gate evidence)
+> **🧭 Where this fits in your management job:** SHIPPING HYGIENE, traceable releases. What ships must be what was tested. **What it delivers:** ship actions blocked unless `.uap/evidence/<head-sha>.json` proves the gates passed for exactly the commit being shipped, closing the stale-evidence and forged-evidence classes.
 
 > Policy: `evidence-bound-ship` · Enforcer: `src/policies/enforcers/evidence_bound_ship.py`
 > · Writer: `src/delivery/gate-evidence.ts` · Escape hatch: `UAP_EVIDENCE_GATE_OFF=1`

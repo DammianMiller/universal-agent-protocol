@@ -1,4 +1,5 @@
 # The Inference Proxy
+> **🧭 Where this fits in your management job:** CAPACITY & COST, the power supply. Every worker draws from this inference stack. **What it delivers:** the `uap proxy` lifecycle, reliability guardrails, and serving recipes that keep the shared backend healthy under fan-out, so one noisy mission cannot brown out the floor.
 
 UAP ships a local **inference proxy**, an Anthropic-Messages-compatible gateway
 that sits in front of a local llama.cpp/Qwen backend, translates between the

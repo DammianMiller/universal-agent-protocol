@@ -1,6 +1,6 @@
 # UAP Documentation
 
-The complete documentation for the **Universal Agent Protocol** (`@miller-tech/uap`), the engineering management discipline layer for teams of coding agents: 454 TypeScript modules across 35 subsystems, 548 vitest suites (~6,450 tests) plus a ~1,490-test Python enforcer and proxy suite, 76 top-level CLI commands plus subcommands, 34 executable policy enforcers, 9 supported agent harnesses.
+The complete documentation for the **Universal Agent Protocol** (`@miller-tech/uap`), the engineering management discipline layer for teams of coding agents: 513 TypeScript modules across 35 subsystems, 669 vitest suites plus a 1,755-test Python enforcer and proxy suite, 72 top-level CLI commands plus subcommands, 34 executable policy enforcers, 9 supported agent harnesses.
 
 > **Reviewing the system?** The reverse-engineered, code-verified reference set lives in
 > [`system/`](system/architecture.md): architecture, flows, permissions
@@ -58,7 +58,7 @@ Full map: **[The UAP Delivery Pipeline](guides/DELIVERY_PIPELINE.md)**.
 | [MCP Router](guides/MCP_ROUTER.md) | Token-optimizing tool proxy + FTS5 output compression |
 | [Worktree Workflow](guides/WORKTREE_WORKFLOW.md) | Branch-per-feature isolation, auto-PR, enforcement |
 | [Sandbox](guides/SANDBOX.md) | Kernel-level (bubblewrap) write isolation: the boundary that survives `--dangerously-skip-permissions` |
-| [Policies](guides/POLICIES.md) | Executable policy gates that block non-compliant tool calls |
+| [Policies](guides/POLICIES.md) | Executable policy gates that block non-compliant tool calls, with the build- and quality-phase gates documented policy by policy (purpose, mechanism, outcome) |
 | [**PR Review**](guides/PR_REVIEW.md) | The review line end to end: pre-pass, parallel reviewer council, verdict artifact, ship gates, what the operator keeps ⭐ |
 | [Composition with OPA & PR review tools](guides/COMPOSITION.md) | Meeting multi-tenant needs with the surrounding tools: OPA at the tool plane, CodeRabbit/Greptile at the PR, where each stops and UAP picks up |
 | [**Policy Selection & Recommendations**](guides/POLICY_SELECTION.md) | Which policies to enable for your workflow: a recommended core + tailored sets by scenario; `uap policy recommend` ⭐ |
@@ -96,6 +96,7 @@ Full map: **[The UAP Delivery Pipeline](guides/DELIVERY_PIPELINE.md)**.
 | [API](reference/API.md) | Programmatic API surface |
 | [Features](reference/FEATURES.md) | Full feature catalog, mapped to the pipeline stages |
 | [Engineering Management Map](reference/ENGINEERING_MANAGEMENT_MAP.md) | Every management responsibility → SWE principle → UAP mechanism, including all 34 enforcers |
+| [Build & Quality Phase Policies](reference/POLICY_BUILD_QUALITY_GATES.md) | The build- and quality-phase gates policy by policy: purpose, mechanism, and outcome, including the six pentest-derived security gates |
 | [Patterns](reference/PATTERNS.md) | The 23 Terminal-Bench patterns |
 | [Routing Evals](reference/routing-evals.md) | CI-enforced rank-1 routing evals over the pattern/droid/skill registries: planted traps, negative cases, 90% threshold |
 | [Platforms](reference/PLATFORMS.md) | The 9 supported harnesses + support matrix |

@@ -9,7 +9,7 @@
 [![Tests](https://img.shields.io/badge/tests-500%2B_suites-brightgreen)](#testing)
 [![License](https://img.shields.io/badge/license-MIT-black)](LICENSE)
 
-454 TypeScript modules across 35 subsystems · 548 vitest suites (~6,450 tests) plus a 1,490-test Python enforcer and proxy suite · 9 agent harnesses
+513 TypeScript modules across 35 subsystems · 669 vitest suites plus a 1,755-test Python enforcer and proxy suite · 9 agent harnesses
 
 [Quickstart](#quickstart) · [Why UAP?](#why-uap) · [Overview](docs/OVERVIEW.md) · [The delivery pipeline](docs/guides/DELIVERY_PIPELINE.md) · [The management map](docs/reference/ENGINEERING_MANAGEMENT_MAP.md) · [`uap deliver`](#the-deliver-harness) · [Docs](docs/INDEX.md)
 
@@ -142,7 +142,7 @@ UAP installs hooks into your agent harness, then mediates every tool call throug
  4 tiers  34 gates  compression  + verify   + deploy batch
 ```
 
-- 76 top-level CLI commands plus subcommands, across 35 source subsystems and 454 TypeScript modules.
+- 72 top-level CLI commands plus subcommands, across 35 source subsystems and 513 TypeScript modules.
 - Deep dive: [docs/architecture/OVERVIEW.md](docs/architecture/OVERVIEW.md) · protocol spec: [docs/architecture/PROTOCOL.md](docs/architecture/PROTOCOL.md).
 
 ---
@@ -217,8 +217,8 @@ Start at the [documentation index](docs/INDEX.md).
 ```bash
 npm install
 npm run build           # TypeScript compile
-npm test                # vitest: 548 suites (~6,450 tests)
-npm run test:enforcers  # Python enforcer + proxy suite (89 modules, ~1,490 tests)
+npm test                # vitest: 669 suites
+npm run test:enforcers  # Python enforcer + proxy suite (106 modules, 1,755 tests)
 npm run bench           # benchmark suite
 ```
 

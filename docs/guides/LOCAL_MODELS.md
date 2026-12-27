@@ -1,6 +1,6 @@
 # Running UAP Against Local Models
 
-> UAP v2.51.0
+> UAP v2.105.2
 
 > **🏭 Where this fits:** BUILD, this is the station where a cheap local model
 > flails: plausible-but-wrong code, empty output, or a loop that never lands a

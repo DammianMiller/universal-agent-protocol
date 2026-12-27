@@ -1,4 +1,5 @@
 # Inference Health (`uap inference health`)
+> **🧭 Where this fits in your management job:** CAPACITY & COST, the workforce-health station. Your workers share one inference backend, and a tired model looks identical to a lazy one. **What it delivers:** `uap inference health` measures throughput decay, starved checkpoints, and KV-quality floors, so "the model is still doing useful work" is a checked fact, not an assumption.
 
 `uap doctor` answers *"is the service up and inside its declared budget?"*
 This answers a different question: **is it still doing useful work?**

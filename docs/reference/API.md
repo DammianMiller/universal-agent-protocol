@@ -1,6 +1,6 @@
 # UAP Programmatic API Reference
 
-> Public API of the `@miller-tech/uap` package. Version v2.51.0.
+> Public API of the `@miller-tech/uap` package. Version v2.105.2.
 
 > **🏭 Where this fits:** Cross-cutting, the machine parts behind the line.
 > **What it delivers:** when the `uap` CLI isn't the right shape for your job,

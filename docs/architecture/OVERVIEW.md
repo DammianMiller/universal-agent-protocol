@@ -1,6 +1,6 @@
 # UAP Architecture Overview
 
-454 TypeScript modules across 35 `src/` subsystems · 548 vitest suites (~6,450 tests, + a ~1,490-test Python enforcer/proxy suite)
+513 TypeScript modules across 35 `src/` subsystems · 669 vitest suites (+ a 1,755-test Python enforcer/proxy suite)
 
 > **Why it looks like this:** every station exists because a specific failure
 > class shows up there in real agentic delivery, the architecture is the

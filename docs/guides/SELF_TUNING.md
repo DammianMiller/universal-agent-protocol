@@ -1,4 +1,5 @@
 # LLM Self-Tuning
+> **🧭 Where this fits in your management job:** PERFORMANCE MANAGEMENT & COACHING. A manager raises weaker workers toward stronger ones with process, not just hiring. **What it delivers:** `uap tune` tunes UAP's flag surface against a multi-dimensional quality score (LLM-guided, GP fallback, rollback-safe) to lift a small model toward a large one, with real-time per-session adaptation.
 
 Raise a small model (e.g. qwen3.6) toward Opus-level output by tuning UAP's own
 flag surface with a closed, benchmark-validated loop. Where **Self-Harness**

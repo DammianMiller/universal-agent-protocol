@@ -1,4 +1,5 @@
 # Semantic Supervisor (`uap supervise`)
+> **🧭 Where this fits in your management job:** INCIDENT & EXCEPTION MANAGEMENT, the supervisor who watches the drifting worker. **What it delivers:** `uap supervise`, a watchdog over deliver missions across nine assessment dimensions with a deterministic safety-first policy and cooperative STOP only, so a mission is watched, not abandoned.
 
 A watchdog loop for `uap deliver` missions. It observes a run, assesses nine
 dimensions, and applies a deterministic, reviewed policy. Models may only

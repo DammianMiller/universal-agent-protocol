@@ -2,7 +2,7 @@
 
 **What UAP is (intent):** a discipline layer that sits *underneath* an AI coding agent's harness (Claude Code, Factory, Cursor, OpenCode, oh-my-pi) and mediates its work through memory injection, policy enforcement, verification gates, and tool-output compression: "a station at every point where the line usually breaks."
 
-**What UAP is (implementation):** a TypeScript/Node CLI (`uap`, `src/bin/cli.ts`, 76 top-level commands plus subcommands) with a Python FastAPI model proxy, wired into harnesses via shell hooks, four SQLite databases, an optional Docker Qdrant vector store, and a bubblewrap kernel sandbox.
+**What UAP is (implementation):** a TypeScript/Node CLI (`uap`, `src/bin/cli.ts`, 72 top-level commands plus subcommands) with a Python FastAPI model proxy, wired into harnesses via shell hooks, four SQLite databases, an optional Docker Qdrant vector store, and a bubblewrap kernel sandbox.
 
 ## Stack
 

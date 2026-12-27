@@ -1,4 +1,5 @@
 # Composing UAP with OPA and PR review tools
+> **🧭 Where this fits in your management job:** STANDARDS & REVIEW, the tooling boundary. No single layer covers every need. **What it delivers:** where OPA at the tool plane and PR-review bots stop, and what only UAP's executable gates pick up, so you staff the review stack deliberately instead of by accident.
 
 UAP is a single-operator tool. It has no user auth, no teams, no hosted tier.
 When more than one person (or more than one trust boundary) touches the same
