@@ -57,9 +57,21 @@ RULE_BLOCK_RE = re.compile(
 
 
 def _parse_adr_rules(adr_dir: Path) -> list[dict[str, Any]]:
-    """Extract all uap-rules blocks from ADR files."""
-    if not adr_dir.is_dir() or yaml is None:
+    """Extract all uap-rules blocks from ADR files.
+
+    Fail-closed (pentest CWE-1188 finding): a missing PyYAML previously made
+    the guard see ZERO rules and approve everything — the exact opposite of
+    its purpose. Without the parser the guard now blocks with an operator
+    seam (pip install pyyaml) instead of silently passing.
+    """
+    if not adr_dir.is_dir():
         return []
+    if yaml is None:
+        emit(False, (
+            "adr_guard: PyYAML is not installed, so ADR uap-rules cannot be "
+            "parsed — failing CLOSED rather than approving without review. "
+            "Operator seam: pip install pyyaml (or UAP_ADR_GUARD_OFF=1 in the "
+            "session launch environment)."))
     rules: list[dict[str, Any]] = []
     for f in sorted(adr_dir.glob("*.md")):
         try:

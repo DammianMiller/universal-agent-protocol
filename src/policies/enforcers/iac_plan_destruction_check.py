@@ -123,6 +123,14 @@ def main() -> None:
     op, args = parse_cli()
     if op not in ("Bash", "bash"):
         emit(True, "not a bash op")
+    from pentest_common import inline_override_in_command
+    _inline = inline_override_in_command(op, args, ("UAP_IAC_PLAN_REVIEWED",))
+    if _inline:
+        emit(False, (
+            f"iac gate: inline override rejected ({_inline}) — same-command "
+            "self-attestation is not operator consent (CWE-284). Record the ack "
+            "through the documented operator flow or set UAP_IAC_PLAN_REVIEWED "
+            "in the session launch environment."))
     raw_cmd = args.get("command") or ""
     # Markers are matched against the COMMAND text only — scannable_command()
     # drops quoted prose and heredoc bodies, so a call that merely mentions a

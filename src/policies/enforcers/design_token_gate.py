@@ -135,6 +135,13 @@ def _scan(content: str, allow: dict) -> tuple[list[str], list[str]]:
 def main() -> None:
     op, args = parse_cli()
 
+    from pentest_common import inline_override_in_command
+    _inline = inline_override_in_command(op, args, ("UAP_DESIGN_GATE_OFF",))
+    if _inline:
+        emit(False, (
+            f"design-token gate: inline override rejected ({_inline}) — same-command "
+            "self-attestation is not operator consent (CWE-284). Set "
+            "UAP_DESIGN_GATE_OFF=1 in the session launch environment, then retry."))
     if os.environ.get("UAP_DESIGN_GATE_OFF") == "1":
         emit(True, "UAP_DESIGN_GATE_OFF override set")
     if op not in PATH_WRITE_OPS:
