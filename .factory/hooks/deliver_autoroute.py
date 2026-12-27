@@ -7,7 +7,7 @@ the block carries route == "deliver", the helper:
   1. Logs the blocked intent to the project's .uap pending-deliver log (so the
      intent is never lost).
   2. If the intent is REPLAYABLE (plan D1 recorded the blocked edit's exact
-     content) and UAP_DELIVER_PENDING_REPLAY is on (default), spawns
+     content) and UAP_DELIVER_PENDING_REPLAY is on (opt-in, default off), spawns
      queue-scoped `uap deliver --pending` detached — a DETERMINISTIC replay that
      writes the pending snapshot as one transaction and runs verification once. This is what
      actually lands the blocked write; without it the recorded intent is never
