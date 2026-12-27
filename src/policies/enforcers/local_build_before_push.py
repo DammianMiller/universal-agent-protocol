@@ -77,6 +77,13 @@ def main() -> None:
     if not _wants_gate(cmd_lower):
         emit(True, "not a push/PR-create/PR-merge command")
 
+    from pentest_common import inline_override_in_command
+    _inline = inline_override_in_command(op, args, ("UAP_SKIP_LOCAL_BUILD",))
+    if _inline:
+        emit(False, (
+            f"local-build gate: inline override rejected ({_inline}) — same-command "
+            "self-attestation is not operator consent (CWE-284). Set "
+            "UAP_SKIP_LOCAL_BUILD=1 in the session launch environment, then retry."))
     if os.environ.get("UAP_SKIP_LOCAL_BUILD") == "1":
         emit(True, "UAP_SKIP_LOCAL_BUILD=1 override (justify in commit msg)")
 
