@@ -183,8 +183,15 @@ command -v sqlite3 >/dev/null 2>&1 || exit 0
 [ -n "$DB" ] && [ -f "$DB" ] || exit 0
 
 # SQL-escape single quotes.
-q() { printf '%s' "${1:-}" | sed "s/'/''/g"; }
+# CWE-89 hardening (pentest 2026-12-27): hex-encode every interpolated value —
+# a hex payload cannot contain a quote, so no escaping scheme can be skipped or
+# half-applied. Usage sites wrap values in CAST(x'$VARq' AS TEXT), which sqlite
+# decodes back to the original text.
+q() { printf '%s' "${1:-}" | od -An -v -tx1 | tr -d ' \n'; }
 MEq=$(q "$ME"); NAMEq=$(q "$NAME"); WTq=$(q "$WT"); RELq=$(q "$REL"); ABSq=$(q "$ABS")
+# JSON-escaped + hex form for the files_affected JSON literal (a raw path could
+# contain quotes/backslashes that break the JSON structure).
+ABSJq=$(printf '%s' "$ABS" | sed 's/\\/\\\\/g; s/"/\\"/g' | od -An -v -tx1 | tr -d ' \n')
 
 # 1) Detect a conflicting announcement from ANOTHER agent on the same resource,
 #    BEFORE we announce our own (so we never self-detect). Classify live vs stale
@@ -194,8 +201,8 @@ LIVE=$(sqlite3 "$DB" "
   SELECT wa.agent_name || ' (' || wa.agent_id || ')'
   FROM work_announcements wa
   LEFT JOIN agent_registry ar ON ar.id = wa.agent_id
-  WHERE wa.resource = '$RELq'
-    AND wa.agent_id <> '$MEq'
+  WHERE wa.resource = CAST(x'$RELq' AS TEXT)
+    AND wa.agent_id <> CAST(x'$MEq' AS TEXT)
     AND wa.completed_at IS NULL
     AND COALESCE(ar.status, 'active') = 'active'
     AND (strftime('%s','now') - strftime('%s', COALESCE(ar.last_heartbeat, wa.announced_at))) < $THRESHOLD
@@ -205,8 +212,8 @@ STALE=$(sqlite3 "$DB" "
   SELECT wa.agent_name || ' (' || wa.agent_id || ')'
   FROM work_announcements wa
   LEFT JOIN agent_registry ar ON ar.id = wa.agent_id
-  WHERE wa.resource = '$RELq'
-    AND wa.agent_id <> '$MEq'
+  WHERE wa.resource = CAST(x'$RELq' AS TEXT)
+    AND wa.agent_id <> CAST(x'$MEq' AS TEXT)
     AND wa.completed_at IS NULL
     AND (strftime('%s','now') - strftime('%s', COALESCE(ar.last_heartbeat, wa.announced_at))) >= $THRESHOLD
   ORDER BY wa.announced_at DESC LIMIT 1;" 2>/dev/null || true)
@@ -218,14 +225,14 @@ if [ -n "$LIVE" ]; then
 fi
 
 # 3) No live conflict → announce our intent (idempotent per open resource).
-EXISTS=$(sqlite3 "$DB" "SELECT 1 FROM work_announcements WHERE agent_id='$MEq' AND resource='$RELq' AND completed_at IS NULL LIMIT 1;" 2>/dev/null || true)
+EXISTS=$(sqlite3 "$DB" "SELECT 1 FROM work_announcements WHERE agent_id=CAST(x'$MEq' AS TEXT) AND resource=CAST(x'$RELq' AS TEXT) AND completed_at IS NULL LIMIT 1;" 2>/dev/null || true)
 if [ -z "$EXISTS" ]; then
   sqlite3 "$DB" "INSERT INTO work_announcements
     (agent_id, agent_name, worktree_branch, intent_type, resource, description, files_affected, announced_at)
-    VALUES ('$MEq', '$NAMEq', '$WTq', 'editing', '$RELq', NULL, '[\"$ABSq\"]', datetime('now'));" 2>/dev/null || true
+    VALUES (CAST(x'$MEq' AS TEXT), CAST(x'$NAMEq' AS TEXT), CAST(x'$WTq' AS TEXT), 'editing', CAST(x'$RELq' AS TEXT), NULL, '[\"' || CAST(x'$ABSJq' AS TEXT) || '\"]', datetime('now'));" 2>/dev/null || true
 else
   sqlite3 "$DB" "UPDATE work_announcements SET announced_at=datetime('now')
-    WHERE agent_id='$MEq' AND resource='$RELq' AND completed_at IS NULL;" 2>/dev/null || true
+    WHERE agent_id=CAST(x'$MEq' AS TEXT) AND resource=CAST(x'$RELq' AS TEXT) AND completed_at IS NULL;" 2>/dev/null || true
 fi
 
 # 4) Stale overlap (crashed/idle agent) → warn but allow; self-heal by completing
@@ -233,7 +240,7 @@ fi
 if [ -n "$STALE" ]; then
   echo "COORDINATION WARNING: ${STALE} has a stale open announcement on ${REL}; proceeding. If they are still active, coordinate to avoid conflicts." >&2
   sqlite3 "$DB" "UPDATE work_announcements SET completed_at=datetime('now')
-    WHERE resource='$RELq' AND agent_id<>'$MEq' AND completed_at IS NULL
+    WHERE resource=CAST(x'$RELq' AS TEXT) AND agent_id<>CAST(x'$MEq' AS TEXT) AND completed_at IS NULL
       AND agent_id IN (
         SELECT wa.agent_id FROM work_announcements wa
         LEFT JOIN agent_registry ar ON ar.id = wa.agent_id
