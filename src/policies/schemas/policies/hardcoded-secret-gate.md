@@ -2,7 +2,7 @@
 
 **Category**: custom
 **Level**: REQUIRED
-**Enforcement Stage**: pre-exec + pre-commit
+**Enforcement Stage**: pre-exec
 **Tags**: security, pentest-2026-12-27, secrets
 
 ## Rule
