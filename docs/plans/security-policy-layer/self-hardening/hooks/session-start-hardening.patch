@@ -1,0 +1,15 @@
+--- a/templates/hooks/session-start.sh
++++ b/templates/hooks/session-start.sh
+@@ -124,6 +124,12 @@
+ 
+ # Register this agent
+ AGENT_ID="claude-${SESSION_ID:-$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')}"
++# CWE-89 hardening (pentest 2026-12-27): SESSION_ID is harness-controlled and
++# was interpolated into agent_registry SQL unvalidated. Restrict to a safe
++# charset; anything else becomes an anonymous id (same for heartbeat/trap SQL).
++case "$AGENT_ID" in
++  ''|*[!A-Za-z0-9_-]*) AGENT_ID="claude-anon-$(date +%s%N | tr -d ' \n')" ;;
++esac
+ AGENT_NAME="claude-code"
+ 
+ if [ -f "$COORD_DB" ]; then
