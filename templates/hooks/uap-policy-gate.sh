@@ -437,13 +437,19 @@ record_execution() {
   # $1=allowed(0|1) $2=policyId $3=reason
   [[ "${UAP_POLICY_LOG_EXEC:-1}" == "0" ]] && return 0
   local allowed="$1" pid="${2:-gate}" reason="$3"
-  local esc_args esc_reason
-  esc_args="$(printf '%s' "$ARGS" | sed "s/'/''/g")"
-  esc_reason="$(printf '%s' "$reason" | sed "s/'/''/g" | cut -c1-500)"
+  # CWE-89 hardening (pentest 2026-12-27): the sed quote-doubling escaped only
+  # one hazard and depended on every future editor keeping it. Hex-encode every
+  # interpolated value instead — a hex payload cannot contain a quote, so no
+  # escaping scheme can be skipped or half-applied. CAST(x'…' AS TEXT) decodes.
+  local hex_args hex_reason hex_pid hex_tool
+  hex_args="$(printf '%s' "$ARGS" | od -An -v -tx1 | tr -d ' \n')"
+  hex_reason="$(printf '%s' "$reason" | cut -c1-500 | od -An -v -tx1 | tr -d ' \n')"
+  hex_pid="$(printf '%s' "$pid" | od -An -v -tx1 | tr -d ' \n')"
+  hex_tool="$(printf '%s' "$TOOL" | od -An -v -tx1 | tr -d ' \n')"
   sqlite3 -cmd ".timeout 5000" "$DB" "INSERT INTO policy_executions
     (policyId, toolName, operation, args, result, allowed, reason, executedAt)
-    VALUES ('$pid', '${TOOL//\'/\'\'}', '${TOOL//\'/\'\'}', '$esc_args',
-            '{}', $allowed, '$esc_reason', strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+    VALUES (CAST(x'$hex_pid' AS TEXT), CAST(x'$hex_tool' AS TEXT), CAST(x'$hex_tool' AS TEXT), CAST(x'$hex_args' AS TEXT),
+            '{}', $allowed, CAST(x'$hex_reason' AS TEXT), strftime('%Y-%m-%dT%H:%M:%fZ','now'));
     DELETE FROM policy_executions WHERE id < (SELECT MAX(id)-2000 FROM policy_executions)
       AND (SELECT COUNT(*) FROM policy_executions) > 2000;" 2>/dev/null || true
 }
@@ -600,7 +606,12 @@ while IFS='|' read -r pid pname tool; do
   if [[ -n "$TIMEOUT_BIN" ]]; then
     out="$("$TIMEOUT_BIN" "${ENFORCER_TIMEOUT}s" python3 "$enforcer" --operation "$TOOL" --args "$ARGS" 2>/dev/null || true)"
   else
-    out="$(python3 "$enforcer" --operation "$TOOL" --args "$ARGS" 2>/dev/null || true)"
+    # CWE-1188 hardening (pentest 2026-12-27): with neither timeout nor
+    # gtimeout on PATH an enforcer previously ran UNBOUNDED — a hung one
+    # stalled the hook until the harness killed it (an unbounded stall, not a
+    # fail-closed). Treat as errored instead: empty output parses as
+    # allowed=2 and the must_fail_closed net decides per enforcer.
+    out=""
   fi
   allowed="$(printf '%s' "$out" | python3 -c 'import json,sys;
 try: d=json.loads(sys.stdin.read()); print("1" if d.get("allowed",True) else "0")

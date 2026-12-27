@@ -419,11 +419,19 @@ def _spawn_deliver(root: Path, hint: str, *, with_critic: bool = False) -> None:
 
 
 def _replay_enabled() -> bool:
-    # Deterministic pending-intent replay is safe — it writes the recorded
-    # content to disk and runs the gate ladder once, with no model and no blind
-    # background fan-out (the exact hazard that keeps model autoroute OFF by
-    # default). ON by default; UAP_DELIVER_PENDING_REPLAY=0/off/false to disable.
-    v = os.environ.get("UAP_DELIVER_PENDING_REPLAY", "on").lower()
+    # Deterministic pending-intent replay writes the recorded content to disk
+    # WITHOUT re-running the policy gate that blocked the write in the first
+    # place — the pentest (2026-12-27) flagged exactly this as a bypass: a
+    # blocked Edit re-enters the tree via replay, judged only by build/test
+    # gates, not by the policy layer. Replay also replays the SHARED queue, so
+    # one session's auto-spawn applies other sessions'/worktrees' intents
+    # (observed live: a spawn for one file queued 20 stale intents from peer
+    # worktrees, the 12-25 replay applied 5 and rolled back on their gates).
+    # DEFAULT OFF (pentest hardening): replay becomes an explicit operator
+    # action — UAP_DELIVER_PENDING_REPLAY=1/on opt-in, or a deliberate
+    # `uap deliver --pending <file>` with a scoped file argument. Blocked
+    # edits still record intents; they just do not self-apply.
+    v = os.environ.get("UAP_DELIVER_PENDING_REPLAY", "off").lower()
     return v in {"1", "on", "true", "yes"}
 
 
