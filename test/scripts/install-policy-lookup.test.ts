@@ -117,6 +117,9 @@ describe('the repository the installer runs against', () => {
       // it into this check would make the check about tidiness instead of about
       // enforcers that can never attach.
       .filter((f) => !/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(f))
+      // Shared helper modules (pentest_common and any future *_common/_shared
+      // helpers) carry no gate of their own, so they never need a policy md.
+      .filter((f) => !/^(?:.*_)?(?:common|shared)\.py$/.test(f))
       .filter((f) => !existsSync(join(POLICY_DIR, `${f.replace(/\.py$/, '').replace(/_/g, '-')}.md`)));
     expect(orphans).toEqual([]);
   });
