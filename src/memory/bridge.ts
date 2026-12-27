@@ -98,8 +98,22 @@ export function nativeMemoryTargets(cwd: string): NativeMemoryTarget[] {
  */
 export function recentMemoryLines(cwd: string, limit = 8): string[] {
   type Row = { content: string; type: string; importance: number };
+  // Pentest 2026-12-27 (CWE-74): memories are agent-storeable and this mirror
+  // lands in every agent's system prompt (CLAUDE.md/AGENTS.md). Strip
+  // control-marker lookalikes (<system-reminder>-style tags, comment wrappers)
+  // and the bridge's own markers, so a stored memory cannot forge harness
+  // context or nest bridge blocks. Tags are REMOVED, not escaped: the mirror is
+  // a data preview, and deleting the wrapper defeats the injection.
+  const sanitizeMirror = (s: string): string =>
+    String(s)
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<\/?[A-Za-z][^>]{0,80}>/g, ' ')
+      .replaceAll('UAP-MEMORY-BRIDGE:START', ' ')
+      .replaceAll('UAP-MEMORY-BRIDGE:END', ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
   const fmt = (r: Row): string =>
-    `  - (${r.type}, i${r.importance}) ${String(r.content).replace(/\s+/g, ' ').slice(0, 140)}`;
+    `  - (${r.type}, i${r.importance}) ${sanitizeMirror(r.content).slice(0, 140)}`;
   try {
     const db = new Database(join(cwd, 'agents', 'data', 'memory', 'short_term.db'), { readonly: true });
     // Insight types first, lifecycle-log `action` rows excluded; importance/recency within.

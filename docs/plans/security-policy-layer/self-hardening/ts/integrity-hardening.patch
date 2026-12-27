@@ -1,0 +1,98 @@
+--- a/src/integrity/enforcer-manifest.ts
++++ b/src/integrity/enforcer-manifest.ts
+@@ -34,7 +34,7 @@
+   readdirSync,
+   writeFileSync,
+ } from 'node:fs';
+-import { dirname, join } from 'node:path';
++import { dirname, isAbsolute, join, relative } from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ 
+ const __dirname = dirname(fileURLToPath(import.meta.url));
+@@ -121,9 +121,40 @@
+   const lines = files.map((f) => `${sha256(readFileSync(join(toolDir, f)))}  ${f}`);
+   writeFileSync(join(toolDir, MANIFEST_NAME), lines.join('\n') + (lines.length ? '\n' : ''));
+   if (sourceDir) writeFileSync(join(toolDir, SOURCE_NAME), sourceDir + '\n');
++  // Pentest 2026-12-27 hardening: the manifest lived INSIDE the agent-writable
++  // .policy-tools dir, so tamper + re-hash was self-consistent. Keep a shadow
++  // copy in the installed package root (not agent-writable in normal installs)
++  // and verifyIntegrity cross-checks it.
++  try {
++    const pkgRoot = join(__dirname, '..', '..');
++    const shadowDir = join(pkgRoot, '.integrity-shadow');
++    mkdirSync(shadowDir, { recursive: true });
++    writeFileSync(shadowPath(toolDir), lines.join('\n') + (lines.length ? '\n' : ''));
++  } catch {
++    // best-effort: a read-only package root cannot host the shadow copy
++  }
+   return files;
+ }
+ 
++function shadowPath(toolDir: string): string {
++  const pkgRoot = join(__dirname, '..', '..');
++  return join(pkgRoot, '.integrity-shadow', `${sha256(toolDir).slice(0, 16)}.sha256`);
++}
++
++function readShadowManifest(toolDir: string): Map<string, string> | null {
++  try {
++    const raw = readFileSync(shadowPath(toolDir), 'utf-8');
++    const map = new Map<string, string>();
++    for (const line of raw.split('\n')) {
++      const m = line.match(/^([0-9a-f]{64})\s+(.+)$/);
++      if (m) map.set(m[2], m[1]);
++    }
++    return map.size ? map : null;
++  } catch {
++    return null;
++  }
++}
++
+ export function readManifest(toolDir: string): Map<string, string> | null {
+   const p = join(toolDir, MANIFEST_NAME);
+   if (!existsSync(p)) return null;
+@@ -167,12 +198,24 @@
+   return stale;
+ }
+ 
+-/** The source dir a manifest recorded, falling back to the installed package. */
++/** The source dir a manifest recorded, falling back to the installed package.
++ *
++ * Pentest 2026-12-27 hardening: the recorded path lives in agent-writable
++ * .policy-tools, so an agent could point repair at its own tampered source.
++ * A recorded dir INSIDE the project tree is ignored (the resolver finds the
++ * same dir for legitimate in-repo development, and the installed package
++ * otherwise); only out-of-tree recorded dirs are trusted.
++ */
+ function sourceDirFor(toolDir: string, cwd: string = process.cwd()): string | null {
+   const recorded = existsSync(join(toolDir, SOURCE_NAME))
+     ? readFileSync(join(toolDir, SOURCE_NAME), 'utf-8').trim()
+     : null;
+-  return recorded && existsSync(recorded) ? recorded : resolveEnforcerSourceDir(cwd);
++  if (recorded && existsSync(recorded)) {
++    const rel = relative(cwd, recorded);
++    const inTree = !!rel && !rel.startsWith('..') && !isAbsolute(rel);
++    if (!inTree) return recorded;
++  }
++  return resolveEnforcerSourceDir(cwd);
+ }
+ 
+ export function verifyIntegrity(toolDir: string, cwd: string = process.cwd()): IntegrityReport {
+@@ -191,6 +234,18 @@
+     if (sha256(readFileSync(p)) !== hash) changed.push(file);
+   }
+   const unknown = pyFiles(toolDir).filter((f) => !manifest.has(f));
++  // Pentest 2026-12-27 hardening: cross-check against the shadow manifest kept
++  // in the installed package root. A file the local manifest blesses but the
++  // shadow disagrees with (or has never seen) is tamper, not drift — the local
++  // manifest is agent-writable and cannot vouch for itself.
++  const shadow = readShadowManifest(toolDir);
++  if (shadow) {
++    for (const [file, hash] of manifest) {
++      const shadowHash = shadow.get(file);
++      if (shadowHash && shadowHash !== hash && !changed.includes(file)) changed.push(file);
++      if (!shadowHash && !changed.includes(file) && !missing.includes(file)) changed.push(file);
++    }
++  }
+   // Only files that are otherwise intact can be stale; a tampered or missing
+   // copy already has a louder verdict and the same remedy.
+   const intact = new Map([...manifest].filter(([f]) => !changed.includes(f) && !missing.includes(f)));
