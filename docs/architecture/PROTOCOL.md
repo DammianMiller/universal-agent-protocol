@@ -1,6 +1,6 @@
 # The UAP Protocol
 
-`v2.51.0`
+`v2.105.2`
 
 > **🏭 Where this fits:** Cross-cutting (the factory rulebook), with no shared
 > contract, each station's rules are guesswork and your agent slips broken work

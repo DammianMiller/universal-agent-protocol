@@ -1,4 +1,5 @@
 # UAP vs Other Agent Harnesses and Tooling
+> **🧭 Where this fits in your management job:** knowing the market your discipline layer competes in. A manager evaluates alternatives honestly. **What it delivers:** a feature-level comparison against harnesses and spec-driven tooling, with vendor numbers flagged as vendor-reported and unverifiable claims marked or omitted.
 
 > Applies to current UAP source. Recompiled 2026-12-08 after the loss-remediation
 > round (PR #1018): every loss in section 6 was re-verified against the

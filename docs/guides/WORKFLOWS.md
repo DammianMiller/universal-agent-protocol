@@ -1,4 +1,5 @@
 # Workflows, static step DAGs over the blackboard orchestrator
+> **🧭 Where this fits in your management job:** DELEGATION & SCALING, the process-definition station. A multi-role relay should be a configuration, not an improvisation. **What it delivers:** static `workflow.yaml` step DAGs (agent/command/gate/loop) with fail-closed validation, so a plan→ideate→solve→review→verify relay runs repeatably and resumably.
 
 A workflow is **data, not a plan**: one `workflow.yaml` plus role-prompt files
 that describe a step graph, agent roles, deterministic commands, approval

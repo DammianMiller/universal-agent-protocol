@@ -1,4 +1,5 @@
 # The UAP plugin registry contract (groundwork)
+> **🧭 Where this fits in your management job:** SCALING, the hiring pipeline for community capability. A manager does not hire without a reference check. **What it delivers:** the manifest a future plugin registry would validate, and what stays out of scope until a trust root exists.
 
 UAP's ecosystem is one vendor against LangChain-scale communities, and
 harness-specific integrations lag upstream harness changes (see

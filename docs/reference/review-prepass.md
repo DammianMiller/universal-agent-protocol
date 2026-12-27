@@ -1,4 +1,5 @@
 # Review Pre-Pass
+> **🧭 Where this fits in your management job:** CODE REVIEW, the pre-screen a senior does before the council meets. **What it delivers:** the deterministic `uap review prepass` scanner that feeds line-anchored findings to the parallel reviewer council, so model review spends attention where rules cannot reach.
 
 Deterministic ruleset scanner that runs **before** the LLM reviewers in the
 parallel review protocol, item 0.2 of the

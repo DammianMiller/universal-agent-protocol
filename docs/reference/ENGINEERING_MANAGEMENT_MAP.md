@@ -1,6 +1,6 @@
 # The Engineering Management Map
 
-> Applies to UAP v2.104.0
+> Applies to UAP v2.105.2
 
 **The claim:** a software engineer directing coding agents is no longer only writing code. They are doing engineering management. They staff a team of workers, onboard them, delegate to them, set standards, review their output, unblock them, measure them, and improve the system that produces the work. UAP is the discipline layer that makes those management practices executable, so the team runs the same whether the manager is at the keyboard or asleep.
 
@@ -317,4 +317,4 @@ The [full feature catalog](FEATURES.md) grouped the way a manager would staff it
 
 ## Sources
 
-Counts and mechanisms verified against the v2.104.0 tree: 65 CLI commands and 92 features (`.uap/self-card.md`, `docs/reference/FEATURES.md`), 34 enforcers (`src/policies/enforcers/`), benchmark claims (`docs/benchmarks/PAIRED_FINDINGS.md`). This map is docs-only; where a mechanism is advisory versus blocking, the level lives in the policy store (`uap policy list`), not in this document.
+Counts and mechanisms verified against the v2.105.2 tree: 72 top-level CLI commands (`src/bin/cli.ts`), 34 enforcers (`src/policies/enforcers/`), benchmark claims (`docs/benchmarks/PAIRED_FINDINGS.md`). This map is docs-only; where a mechanism is advisory versus blocking, the level lives in the policy store (`uap policy list`), not in this document.

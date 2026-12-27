@@ -1,4 +1,5 @@
 # Parallel Agents: Staying Collision-Free and Current
+> **🧭 Where this fits in your management job:** SCALING THE TEAM. Adding workers multiplies collisions faster than throughput unless the floor is built for it. **What it delivers:** fresh bases, drift blocking, `uap worktree sync`, the merge queue, and ownership lanes, so ten agents share one codebase without stomping each other.
 
 How several agents work one codebase at once without overwriting each other, and
 without drifting away from the branch everything has to merge into.

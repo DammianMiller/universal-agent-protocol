@@ -1,4 +1,5 @@
 # Capacity Policy as Code
+> **🧭 Where this fits in your management job:** CAPACITY & COST, the budgeting station. A manager keeps services inside their resource envelopes. **What it delivers:** `uap doctor` turns silent OOMs, crash loops, and headroom loss into named policy violations, so capacity is managed on evidence instead of discovered in an outage.
 
 Uplift 0.5 of the [System-1 uplift plan](../plans/system1-uplift-2026-09-18.md):
 every UAP-managed service declares its resource budget, its headroom

@@ -1,4 +1,5 @@
 # System-1 Classifier
+> **🧭 Where this fits in your management job:** DELEGATION, the fast triage before deep work. A good manager routes most decisions instantly and reserves judgment for the hard ones. **What it delivers:** `uap classify`, the local airgap-pure assessment backend behind the Wave 1 consumers, thresholds shipped as policy config.
 
 Uplift §6: the local, airgap-pure backend every Wave 1 consumer (semantic
 supervisor 1.1, compaction 1.2, AutoMode 1.3) talks to through **one

@@ -1,6 +1,6 @@
 # Deploy Batching
 
-> UAP v2.51.0
+> UAP v2.105.2
 
 > **🏭 Where this fits:** LINE COORDINATION → SHIPPING, this is the station
 > where parallel agents collide: two push to the same branch within seconds and

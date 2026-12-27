@@ -1,4 +1,5 @@
 # UAP Across Two Agents, and How to Measure the Uplift
+> **🧭 Where this fits in your management job:** METRICS & HONESTY, applied. Claims about the discipline layer need controlled evidence. **What it delivers:** the whole line walked seam-by-seam on two real fleets (local opencode+Qwen, cloud Claude Code+Opus) plus the paired benchmark that measures the uplift, with its confidence intervals.
 
 **One delivery line, two very different coding agents: `opencode` + Qwen3.6 (local) and Claude Code + Opus 4.8 (cloud). Then: the benchmark that can actually prove UAP moved the needle.**
 

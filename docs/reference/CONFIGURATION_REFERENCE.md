@@ -1,4 +1,5 @@
 # UAP Configuration Reference
+> **🧭 Where this fits in your management job:** STANDARDS, the tuning panel. Every gate you staff is a setting someone can explain. **What it delivers:** every `uap config` setting with what it does, its default, and a recommendation, generated from the registry, so policy tuning is documentation-backed.
 
 > **Generated from the settings registry** (`src/config/settings-registry.ts`) via `uap config docs`. Do not edit by hand, change the registry and regenerate.
 

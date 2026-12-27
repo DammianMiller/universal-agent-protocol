@@ -1,6 +1,6 @@
 # Droids and Skills
 
-> Applies to UAP **v2.51.0**
+> Applies to UAP **v2.105.2**
 
 > **🏭 Where this fits:** PREP/ROUTING, this is the station where a
 > generalist agent takes the wrong approach on specialist work: reviewing

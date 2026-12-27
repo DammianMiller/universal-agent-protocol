@@ -1,4 +1,5 @@
 # Scene contracts and temporal visual verification
+> **🧭 Where this fits in your management job:** QUALITY & DEFINITION OF DONE, the acceptance-testing station for anything that renders. "Looks fine" is not acceptance. **What it delivers:** renderer-agnostic runtime assertions and corroborated temporal screenshots that make visual evidence tamper-evident, so `visual_verification` blocks on proof, not on a screenshot someone claims is right.
 
 Scene contracts add executable, renderer-agnostic requirements to a Phase 0 Outcome Blueprint. Use them for rendered scenes, games, simulations, animations, and other visual runtime artifacts. Nonvisual and older blueprints need no changes.
 

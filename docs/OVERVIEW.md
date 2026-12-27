@@ -1,6 +1,6 @@
 # UAP: the engineering management discipline layer
 
-> Applies to UAP v2.104.0 · The exhaustive responsibility-by-responsibility map lives at [docs/reference/ENGINEERING_MANAGEMENT_MAP.md](reference/ENGINEERING_MANAGEMENT_MAP.md)
+> Applies to UAP v2.105.2 · The exhaustive responsibility-by-responsibility map lives at [docs/reference/ENGINEERING_MANAGEMENT_MAP.md](reference/ENGINEERING_MANAGEMENT_MAP.md)
 
 When a software engineer directs coding agents, their job changes. They stop writing every line and start running a team: they onboard the workers, delegate to them, set the standards, review the output, unblock them, measure them, and improve the system that produces the work. That job has a name — engineering management — and it comes with a set of disciplines that software teams spent fifty years working out.
 
@@ -22,7 +22,7 @@ A capable agent with no process produces capable-looking work: code that compile
 | Definition of done | Acceptance criteria, CI green, demo or it didn't happen | `uap deliver` convergence loop; verifier ladder; runtime execution proof; ship blocked without merge/deploy/monitor/verify evidence |
 | Quality management | Complexity budgets, coverage, ratchets | `uap quality`: ten deterministic budgets against a frozen baseline, so the floor only rises |
 | VCS & shipping hygiene | Branch-per-feature, semver, traceable releases | Enforced worktrees; merge queue; evidence bound to the exact shipped SHA |
-| Security & blast radius | Least privilege, guarded destructive ops | Kernel sandbox with granted, expiring write holes; IaC destruction checks; credential-mutation waivers |
+| Security & blast radius | Least privilege, guarded destructive ops | Kernel sandbox with granted, expiring write holes; IaC destruction checks; credential-mutation waivers; pentest-derived edit-time gates for injection, secrets, supply chain, and RBAC |
 | Incident handling | Escalation, post-incident review | Attention queue (asks with a safe default, never stalls); ship blocked until the incident RCA is complete |
 | Coordination | Standups, hand-offs, a shared board | Coordination board with findings and hand-offs; live overlap blocking; agent heartbeats |
 | Metrics & honesty | You manage what you measure | Live dashboard; per-attempt ETA telemetry with honesty rules; controlled paired benchmarks with CIs |

@@ -1,4 +1,5 @@
 # Policy Selection & Recommendations
+> **🧭 Where this fits in your management job:** STANDARDS, the hiring decision for your gate set. Too many gates and the team routes around them; too few and the handbook is prose again. **What it delivers:** a recommended core plus tailored sets by scenario (`uap policy recommend`), so enforcement strength is a deliberate staffing choice.
 
 UAP ships ~33 executable policies (the [enforcer catalog](POLICIES.md)). You don't want all of them on for every project, you want the set that fits *your* workflow. This guide gives you a recommended core plus tailored add-ons by scenario, and the commands to apply them.
 
