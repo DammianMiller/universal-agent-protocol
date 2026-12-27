@@ -2,7 +2,7 @@
 
 # Universal Agent Protocol (UAP)
 
-**The discipline layer that turns a talented but unreliable AI coding agent into a dependable member of your software delivery line.**
+**The engineering management discipline layer for teams of coding agents.** When you direct coding agents, you are an engineering manager. UAP is the discipline that role needs: onboarding, delegation, standards, review, verification, measurement, and improvement, each compiled into an executable gate the agent cannot route around.
 
 [![npm](https://img.shields.io/npm/v/@miller-tech/uap?color=blue&label=npm)](https://www.npmjs.com/package/@miller-tech/uap)
 [![Node](https://img.shields.io/node/%3E%3D18-brightgreen)](https://nodejs.org)
@@ -11,7 +11,7 @@
 
 454 TypeScript modules across 35 subsystems · 548 vitest suites (~6,450 tests) plus a 1,490-test Python enforcer and proxy suite · 9 agent harnesses
 
-[Quickstart](#quickstart) · [Why UAP?](#why-uap) · [Origin & principle](#origin--principle) · [The delivery pipeline](docs/guides/DELIVERY_PIPELINE.md) · [`uap deliver`](#the-deliver-harness) · [Docs](docs/INDEX.md)
+[Quickstart](#quickstart) · [Why UAP?](#why-uap) · [Overview](docs/OVERVIEW.md) · [The delivery pipeline](docs/guides/DELIVERY_PIPELINE.md) · [The management map](docs/reference/ENGINEERING_MANAGEMENT_MAP.md) · [`uap deliver`](#the-deliver-harness) · [Docs](docs/INDEX.md)
 
 </div>
 
@@ -29,20 +29,22 @@ That principle became UAP. It is a discipline layer that installs underneath the
 
 ## Why UAP?
 
-Shipping software with an AI agent is like running a small factory floor. Intent goes in one end. Working, verified, merged code should come out the other. In between are stations: understand the job, set up a bench, build it, check that it actually works, ship it. A jam at any station quietly ruins everything downstream.
+When you direct coding agents, you stop being only a programmer. You are an engineering manager: you onboard a team of workers, delegate to them, set the standards, review their output, unblock them, and measure the result. Those disciplines took human software teams fifty years to work out. Agents need them on day one, and they need them enforced, because a rule an agent can ignore is not a rule. UAP is that management discipline, compiled into executable gates the agent cannot route around. The full argument: [docs/OVERVIEW.md](docs/OVERVIEW.md), with every responsibility mapped mechanism-by-mechanism in the [Engineering Management Map](docs/reference/ENGINEERING_MANAGEMENT_MAP.md).
 
-Coding agents are capable but undisciplined line workers. They forget yesterday's shift, grab the wrong tool, build something that looks right, and stamp it "done" without ever plugging it in. They trip over the other workers on the floor. A smarter model does not fix this. It is a process problem, and UAP is the process. It sits underneath your agent harness (Claude Code, Factory, Cursor, OpenCode, and more) and puts a station at every point where the line usually breaks. No model change required.
+The factory-floor picture still describes the floor itself. Intent goes in one end. Working, verified, merged code should come out the other. In between are stations: understand the job, set up a bench, build it, check that it actually works, ship it. A jam at any station quietly ruins everything downstream.
 
-| Where the line jams | What UAP puts there | What you get |
+Coding agents are capable but undisciplined workers. They forget yesterday's shift, grab the wrong tool, build something that looks right, and stamp it "done" without ever plugging it in. They trip over the other workers on the floor. A smarter model does not fix this. It is a management problem, and UAP is the management layer. It sits underneath your agent harness (Claude Code, Factory, Cursor, OpenCode, and more) and puts a station at every point where the line usually breaks. No model change required.
+
+| The management failure | What UAP runs | What you get |
 |---|---|---|
-| Agent starts every session amnesiac | 4-tier memory with semantic recall and write-gates | It remembers your codebase and past decisions |
+| Onboarding is amnesia: every session re-derives the codebase and re-litigates old decisions | 4-tier memory with semantic recall and write-gates | It remembers your codebase and past decisions |
 | Tool output floods the context window | MCP Router with tool hiding and output compression | Up to ~98% smaller payloads on big tool calls |
-| "Looks right" but doesn't run | `uap deliver`, a loop against your real gates | Code that compiles, not a mock-up of it |
-| Agent grades its own homework | Execution verify plus a separate acceptance judge | "Done" means verified done |
-| Two agents clobber each other | Worktree isolation plus live file coordination | Conflict-free parallel work |
-| "Guidelines" get ignored | Policy gates as executable hooks, not prose | Violations are blocked, not politely suggested |
-| Same mistake, every session | Memory promotion and pattern learning | The floor gets better every run |
-| The agent stalls on any question, or silently decides for you | Attention queue and AFK auto-decider | Asks are recorded with a safe default and work continues; unattended decisions are logged, never silent |
+| Self-graded homework: "looks right" but doesn't run | `uap deliver`, a loop against your real gates | Code that compiles, not a mock-up of it |
+| The author reviews their own work | Execution verify plus a separate acceptance judge | "Done" means verified done |
+| Workers clobber each other | Worktree isolation plus live file coordination | Conflict-free parallel work |
+| Standards live in prose that gets ignored | Policy gates as executable hooks, not prose | Violations are blocked, not politely suggested |
+| The same mistake, every session | Memory promotion and pattern learning | The floor gets better every run |
+| The worker stalls on any question, or silently decides for you | Attention queue and AFK auto-decider | Asks are recorded with a safe default and work continues; unattended decisions are logged, never silent |
 | Fast tasks idle behind slow siblings | Completion-triggered dispatch | A finished task's slot refills instantly, and dependents start the moment their last dependency settles |
 | Plans the agent can't follow, so it guesses its own tooling | Plan readability gate and self-knowledge card | Legible plans; the agent answers "how do I X" from its own version-pinned card |
 
@@ -98,6 +100,8 @@ The harness is built for shared floors. Rollback is scoped to the run's own writ
 ---
 
 ## The line, station by station
+
+The management map explains the manager's job; this section walks the floor it runs on.
 
 | Station | The break it prevents | Key machinery |
 |---|---|---|
@@ -193,6 +197,8 @@ Install into every detected harness with `uap hooks install`. Audit coverage wit
 
 | | |
 |---|---|
+| **[Overview](docs/OVERVIEW.md)** | The engineering-management thesis and the responsibility table, one page |
+| **[The Engineering Management Map](docs/reference/ENGINEERING_MANAGEMENT_MAP.md)** | Every enforcer and feature group mapped to the management responsibility it serves |
 | **[The Delivery Pipeline](docs/guides/DELIVERY_PIPELINE.md)** | The station-by-station tour. Start here for the big picture |
 | **[ATTRIBUTION](docs/ATTRIBUTION.md)** | Prior art, inspirations, and credits |
 | **[Getting Started](docs/getting-started/)** | Installation, quickstart, configuration |

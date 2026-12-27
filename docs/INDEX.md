@@ -1,13 +1,13 @@
 # UAP Documentation
 
-The complete documentation for the **Universal Agent Protocol** (`@miller-tech/uap`), the discipline layer that turns a talented but unreliable AI coding agent into a dependable member of your software delivery line. 454 TypeScript modules across 35 subsystems, 548 vitest suites (~6,450 tests) plus a ~1,490-test Python enforcer and proxy suite, 76 top-level CLI commands plus subcommands, 34 executable policy enforcers, 9 supported agent harnesses.
+The complete documentation for the **Universal Agent Protocol** (`@miller-tech/uap`), the engineering management discipline layer for teams of coding agents: 454 TypeScript modules across 35 subsystems, 548 vitest suites (~6,450 tests) plus a ~1,490-test Python enforcer and proxy suite, 76 top-level CLI commands plus subcommands, 34 executable policy enforcers, 9 supported agent harnesses.
 
 > **Reviewing the system?** The reverse-engineered, code-verified reference set lives in
 > [`system/`](system/architecture.md): architecture, flows, permissions
 > (including trust boundaries and enforcement gaps), variables/secrets, scheduled work, and
 > embedded automation. Start there for an honest map of what's enforced vs. documented.
 
-New here? Start with the **[Delivery Pipeline tour](guides/DELIVERY_PIPELINE.md)**. It walks the whole factory floor, station by station, showing where agents normally break and what UAP puts in place to catch it, all under one principle: *enforce, don't suggest*. Then grab the [Quickstart](getting-started/QUICKSTART.md).
+New here? Start with the **[Overview](OVERVIEW.md)**: the engineering-management thesis in one page, plus the responsibility table that maps what you do as a manager of agents to what UAP runs. Then take the **[Delivery Pipeline tour](guides/DELIVERY_PIPELINE.md)**, the station-by-station walk of the factory floor those responsibilities run on, showing where agents normally break and what UAP puts in place to catch it, all under one principle: *enforce, don't suggest*. Then grab the [Quickstart](getting-started/QUICKSTART.md).
 
 **Using a coding agent?** Then UAP runs automatically. The hooks installed by `uap setup` mediate the agent's tool calls, memory, worktree isolation, policy gates, verification, with no manual driving. The CLI commands documented here are the same machinery run by hand: for operators, and for what the agent cannot do itself. See the [platform reference](reference/PLATFORMS.md) for the harness list.
 
@@ -95,6 +95,7 @@ Full map: **[The UAP Delivery Pipeline](guides/DELIVERY_PIPELINE.md)**.
 | [Plugin Registry Contract](reference/REGISTRY.md) | Groundwork for the community route: the manifest a future registry would validate, and what stays out of scope until a trust root exists |
 | [API](reference/API.md) | Programmatic API surface |
 | [Features](reference/FEATURES.md) | Full feature catalog, mapped to the pipeline stages |
+| [Engineering Management Map](reference/ENGINEERING_MANAGEMENT_MAP.md) | Every management responsibility → SWE principle → UAP mechanism, including all 34 enforcers |
 | [Patterns](reference/PATTERNS.md) | The 23 Terminal-Bench patterns |
 | [Routing Evals](reference/routing-evals.md) | CI-enforced rank-1 routing evals over the pattern/droid/skill registries: planted traps, negative cases, 90% threshold |
 | [Platforms](reference/PLATFORMS.md) | The 9 supported harnesses + support matrix |
