@@ -1191,6 +1191,19 @@ _EXECUTOR_TOOL_NAMES = frozenset({
     "script", "execute", "bash", "shell", "run_command", "command",
 })
 
+# Interactive question tools. When one of these cycles, the model is not
+# spinning on a broken call — it is re-asking questions the operator already
+# answered (the answers sit in the conversation as tool_results). Observed
+# live 2026-12-28: a Droid qwen-flash-next client re-asked the same three
+# confirmation questions ~8 times with every answer already delivered,
+# because its generic cycle hint said "use a DIFFERENT tool" while its only
+# action tool had been narrowed away. These need a hint that points at the
+# answers, not at tool variety.
+_INTERACTIVE_QUESTION_TOOLS = frozenset({
+    "askuser", "ask_user", "ask_followup_question", "clarify",
+    "ask_followup", "question",
+})
+
 # Structured write APIs an executor payload can call, matched lowercase
 # against the payload text. Deliberately excludes shell redirection ('>', tee)
 # and heredocs: '>' appears in grep patterns and comparisons constantly, so a
@@ -1221,6 +1234,16 @@ _EXPLORATION_ESCAPE_TOOLS = frozenset({
     "run_terminal_cmd", "execute_command", "executecommand", "terminal",
     "webfetch", "web_fetch", "fetch", "websearch", "web_search",
     "agent", "task", "dispatch_agent",
+    # Droid-harness executor names. Observed live 2026-12-28: a Droid
+    # qwen-flash-next client repeating identical Script audit calls had
+    # Script excluded by cycle-break narrowing; the remaining toolset held
+    # only AskUser/WaitFor/TodoWrite, so the model could neither run the
+    # checks its operator had approved nor perform the approved deletion,
+    # and it cycled the same three confirmation questions (~8 AskUser calls,
+    # every answer already delivered as a tool_result) until the session was
+    # killed. Script/Execute ARE this client's Bash: a cycling executor means
+    # "vary the command", never "lose the ability to run commands".
+    "execute", "script",
 })
 
 # NEVER strip these either, for the same reason and a sharper one: they BLOCK on
@@ -9673,6 +9696,11 @@ _CORE_TOOL_NAMES = frozenset({
     # Common equivalents across other clients (hermes, Forge, opencode, …)
     "terminal", "shell", "run_command", "run_shell_command", "execute_command",
     "execute_code", "python", "run_python",
+    # Droid-harness executor names (the tool that runs its Script/Execute
+    # payloads). Same 2026-12-28 incident as _EXPLORATION_ESCAPE_TOOLS: a
+    # client whose only command path is named Script/Execute must never lose
+    # it to name-based narrowing.
+    "execute", "script",
     "write_file", "create_file", "save_file", "new_file",
     "edit_file", "patch", "str_replace", "str_replace_editor", "replace_in_file",
     "read_file", "view_file", "open_file", "cat",
@@ -12279,7 +12307,31 @@ def build_openai_request(
                     or (state_reason == "forced_budget_exhausted" and _unproductive_names)
                 )
             ):
-                if state_reason == "forced_budget_exhausted":
+                _ask_cycling = sorted({
+                    n for n in {
+                        *_unproductive_names,
+                        *_spinning_cycling_names(monitor.cycling_tool_names),
+                    }
+                    if str(n).lower() in _INTERACTIVE_QUESTION_TOOLS
+                })
+                if _ask_cycling:
+                    # Interactive-question cycling: the model is re-asking
+                    # questions the operator already answered. "Use a
+                    # DIFFERENT tool" is the wrong steering here — name the
+                    # answers and demand action (observed 2026-12-28, Droid
+                    # qwen-flash-next HF-cache deletion: ~8 identical re-asks,
+                    # zero actions, session killed).
+                    cycling_names = ", ".join(_ask_cycling)
+                    cycles = max(1, monitor.tool_state_review_cycles)
+                    cycle_hint = (
+                        f"You have re-asked question(s) via {cycling_names} that the "
+                        "operator ALREADY answered — the answers are in the conversation "
+                        "above as tool results. Do NOT ask again. Act on those answers "
+                        "now with your command/script tool. Only if that is genuinely "
+                        "impossible, state the single blocking fact you still need in "
+                        "one sentence."
+                    )
+                elif state_reason == "forced_budget_exhausted":
                     # The shared CYCLE BREAK log below reads cycling_names and
                     # cycles in every branch; bind them here too or a budget
                     # exhaustion with an injected hint dies on
