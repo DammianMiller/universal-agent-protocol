@@ -529,11 +529,22 @@ print(json.dumps({"model": asyncio.run(main())}))
 
   it('per-target semaphore map: default is the legacy global, others get their own budget', () => {
     const out = runPython(`
-import asyncio, json, re
+import asyncio, json, re, os
 PROXY_CONCURRENCY_LIMIT = 1
+PROXY_CONCURRENCY_EXPLICIT = False
 upstream_semaphore = asyncio.Semaphore(1)
 _upstream_semaphores = {}
 _PLACEMENT_MAX_TARGETS = 8
+_upstream_slot_count = 0
+
+# Stub of the proxy's _effective_concurrency_limit (the real one sits ~4000
+# lines above _semaphore_for in source, so slicing it drags in half the
+# placement config block; its semantics are pinned by the guardrails
+# contract test and a live import check instead).
+def _effective_concurrency_limit():
+    if PROXY_CONCURRENCY_EXPLICIT:
+        return PROXY_CONCURRENCY_LIMIT
+    return max(1, _upstream_slot_count)
 
 ${sliceFunction(source, '_semaphore_for')}
 
@@ -558,6 +569,138 @@ print(json.dumps(asyncio.run(main())))
     expect(out.named_distinct).toBe(true);
     expect(out.named_cached).toBe(true);
     expect(out.independent).toBe(true);
+  });
+
+  it('slot recheck: lanes auto-match engine slot changes mid-serving', () => {
+    const out = runPython(`
+import asyncio, json, logging
+logger = logging.getLogger('t')
+
+PROXY_CONCURRENCY_LIMIT = 1
+PROXY_CONCURRENCY_EXPLICIT = False
+upstream_semaphore = asyncio.Semaphore(1)
+_upstream_semaphores = {'gpu0:other-arm': asyncio.Semaphore(1)}
+_upstream_slot_count = 8
+
+# Stub of the proxy's _effective_concurrency_limit (same reason as the
+# per-target test above): its resolver semantics are pinned separately.
+def _effective_concurrency_limit():
+    if PROXY_CONCURRENCY_EXPLICIT:
+        return PROXY_CONCURRENCY_LIMIT
+    return max(1, _upstream_slot_count)
+
+${sliceFunction(source, '_rebind_upstream_semaphores')}
+${sliceFunction(source, '_track_slot_count_change', ['\n# ---------------------------------------------------------------------------'])}
+
+boot_sem = upstream_semaphore
+_track_slot_count_change(4)
+shrink = {
+    "count": _upstream_slot_count,
+    "lanes": upstream_semaphore._value,
+    "rebound": upstream_semaphore is not boot_sem,
+    "per_target_cleared": 'gpu0:other-arm' not in _upstream_semaphores,
+}
+same_sem = upstream_semaphore
+_track_slot_count_change(4)
+noop = {"same_sem": upstream_semaphore is same_sem, "count": _upstream_slot_count}
+_track_slot_count_change(16)
+grow = {"lanes": upstream_semaphore._value, "count": _upstream_slot_count}
+_track_slot_count_change(0)
+degenerate = {"count": _upstream_slot_count, "lanes": upstream_semaphore._value}
+print(json.dumps({"shrink": shrink, "noop": noop, "grow": grow, "degenerate": degenerate}))
+`);
+    expect(out.shrink).toMatchObject({ count: 4, lanes: 4, rebound: true, per_target_cleared: true });
+    expect(out.noop).toMatchObject({ same_sem: true, count: 4 });
+    expect(out.grow).toMatchObject({ lanes: 16, count: 16 });
+    // A 0-slot report (server down, empty list) never zeroes the lanes.
+    expect(out.degenerate).toMatchObject({ count: 16, lanes: 16 });
+  });
+
+  it('slot recheck: an explicit PROXY_CONCURRENCY_LIMIT pins the lanes', () => {
+    const out = runPython(`
+import asyncio, json, logging
+logger = logging.getLogger('t')
+
+PROXY_CONCURRENCY_LIMIT = 3
+PROXY_CONCURRENCY_EXPLICIT = True
+upstream_semaphore = asyncio.Semaphore(3)
+_upstream_semaphores = {}
+_upstream_slot_count = 8
+
+def _effective_concurrency_limit():
+    if PROXY_CONCURRENCY_EXPLICIT:
+        return PROXY_CONCURRENCY_LIMIT
+    return max(1, _upstream_slot_count)
+
+${sliceFunction(source, '_rebind_upstream_semaphores')}
+${sliceFunction(source, '_track_slot_count_change', ['\n# ---------------------------------------------------------------------------'])}
+
+boot_sem = upstream_semaphore
+_track_slot_count_change(2)
+print(json.dumps({
+    "count": _upstream_slot_count,
+    "pinned_lanes": upstream_semaphore._value,
+    "untouched": upstream_semaphore is boot_sem,
+}))
+`);
+    // The engine change is recorded and logged, but the operator's pin
+    // holds: the semaphore keeps its boot size.
+    expect(out).toMatchObject({ count: 2, pinned_lanes: 3, untouched: true });
+  });
+
+  it('slot recheck: the periodic context-window recheck feeds the tracker', () => {
+    const out = runPython(`
+import asyncio, json, logging, time
+logger = logging.getLogger('t')
+
+LLAMA_CPP_BASE = 'http://harness.invalid/v1'
+_CTX_RECHECK_INTERVAL = 60.0
+_last_ctx_recheck_ts = 0.0
+default_context_window = 0
+_context_window_measured = False
+_upstream_slot_count = 0
+upstream_semaphore = asyncio.Semaphore(1)
+_upstream_semaphores = {}
+PROXY_CONCURRENCY_LIMIT = 1
+PROXY_CONCURRENCY_EXPLICIT = False
+
+def _effective_concurrency_limit():
+    if PROXY_CONCURRENCY_EXPLICIT:
+        return PROXY_CONCURRENCY_LIMIT
+    return max(1, _upstream_slot_count)
+
+class _Resp:
+    status_code = 200
+    def json(self):
+        return [{"n_ctx": 262144, "id": i} for i in range(6)]
+class _Client:
+    async def get(self, url, timeout=None):
+        self.last_url = url
+        return _Resp()
+http_client = _Client()
+
+${sliceFunction(source, '_rebind_upstream_semaphores')}
+${sliceFunction(source, '_track_slot_count_change', ['\n# ---------------------------------------------------------------------------'])}
+${sliceFunction(source, '_maybe_recheck_context_window')}
+
+async def main():
+    await _maybe_recheck_context_window()
+    return {
+        "ctx": default_context_window,
+        "measured": _context_window_measured,
+        "slots": _upstream_slot_count,
+        "lanes": upstream_semaphore._value,
+        "probed_slots_url": http_client.last_url.endswith('/slots'),
+    }
+print(json.dumps(asyncio.run(main())))
+`);
+    expect(out).toMatchObject({
+      ctx: 262144,
+      measured: true,
+      slots: 6,
+      lanes: 6,
+      probed_slots_url: true,
+    });
   });
 
   it('invalidate_upstream_caches clears every view; operator pins survive, probe results do not', () => {
