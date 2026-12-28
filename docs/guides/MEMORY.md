@@ -67,6 +67,14 @@ Ollama) and produces **768-dimensional** vectors (Matryoshka, truncatable to
 256). Running embeddings locally means semantic recall incurs no per-query API
 cost. See [`embeddings.ts`](../../src/memory/embeddings.ts).
 
+The server is a systemd user service, `uap-embed-server.service`, installed,
+enabled, and started by `uap setup --systemd-services` (scaffold-only with
+`--no-service-start`). Without it the provider chain silently falls back to
+TF-IDF and recall degrades to keyword-only — `uap doctor` flags that state and
+names the remedy. Binary and model resolve at runtime from
+`~/.config/uap/embed-server.env` (see `docs/system/variables.md`), so the unit
+survives llama.cpp upgrades and model moves.
+
 Queries return matches ranked by cosine similarity, filtered by a configurable
 threshold (default `0.35`).
 

@@ -70,7 +70,28 @@ export async function loadPlaywrightDriver(): Promise<BrowserDriver | null> {
 
   return {
     async launch(opts: Record<string, unknown> = {}) {
-      browser = (await chromium.launch({ headless: opts.headless !== false })) as {
+      // UAP_PLAYWRIGHT_LAUNCH_JSON overrides the launch options (an object:
+      // {executablePath, channel, args, headless}). On some hosts the default
+      // CDP-launched Chromium has no WebGL backend at all (measured 2026-12-28:
+      // NVIDIA 620.x driver — getContext('webgl2') is null under playwright
+      // for every Chromium build, while headed mode gets real GL). The gate's
+      // supportsWebGl2 probe declines such a browser, so the operator can
+      // point the rung at one that answers (a system Chrome with the GL flags
+      // its desktop session uses, for example) without a code change.
+      const override = (() => {
+        const raw = process.env.UAP_PLAYWRIGHT_LAUNCH_JSON;
+        if (!raw) return null;
+        try {
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          return parsed && typeof parsed === 'object' ? parsed : null;
+        } catch {
+          return null;
+        }
+      })();
+      browser = (await chromium.launch({
+        headless: opts.headless !== false,
+        ...(override ?? {}),
+      })) as {
         newPage(): Promise<PageLike>;
         close(): Promise<void>;
       };

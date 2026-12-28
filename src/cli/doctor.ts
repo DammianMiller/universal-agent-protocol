@@ -69,7 +69,7 @@ export async function doctorCommand(options: DoctorOptions, deps?: DoctorDeps): 
     if (recallDegraded) {
       console.log(chalk.yellow('RED    memory-recall'));
       for (const line of formatRecallBanner(recall)) console.log(`  ${chalk.dim(line)}`);
-      console.log(`  ${chalk.dim('remedy: start the embedding backend (docker compose / uap memory start) — until then recall is keyword-only')}`);
+      console.log(`  ${chalk.dim('remedy: systemctl --user enable --now uap-embed-server.service (or re-run: uap setup --systemd-services) — until then recall is keyword-only')}`);
     } else {
       console.log(chalk.green('GREEN  memory-recall (semantic tier reachable)'));
     }

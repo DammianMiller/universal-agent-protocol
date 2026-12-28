@@ -1,6 +1,6 @@
 {
   "name": "@miller-tech/uap",
-  "version": "2.105.7",
+  "version": "2.106.1",
   "description": "Autonomous AI agent memory system with CLAUDE.md protocol enforcement",
   "type": "module",
   "main": "dist/index.js",
@@ -128,7 +128,9 @@
     "scripts/lib",
     "scripts/omp",
     "scripts/run-anthropic-proxy-continuity.sh",
+    "scripts/run-embed-server-continuity.sh",
     "scripts/setup",
+    "deploy/systemd",
     "scripts/version-bump.sh",
     "scripts/validate-build.sh",
     "scripts/maintenance",
