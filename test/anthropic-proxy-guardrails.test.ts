@@ -151,3 +151,42 @@ describe('loop-steer signature quality (ledger 2026-09-25..10-18)', () => {
     expect(contents).toContain('_first_meaningful_signature(text)');
   });
 });
+
+describe('executor tools survive cycle-break (Droid qwen-flash-next strand, 2026-12-28)', () => {
+  // Reproduced live 2026-12-28: a Droid qwen-flash-next client repeating
+  // identical Script audit calls had Script excluded by CYCLE BREAK
+  // narrowing (4 -> 3 tools). The remaining toolset held only
+  // AskUser/WaitFor/TodoWrite, so the model could neither run the checks its
+  // operator approved nor perform the approved deletion of
+  // ~/.cache/huggingface, and it cycled the same three confirmation
+  // questions (~8 AskUser calls, every answer already delivered as a
+  // tool_result) until the session was killed. Script/Execute are this
+  // client's Bash and must be treated exactly like it: hint, never strip.
+  it('lists Droid executor names in _EXPLORATION_ESCAPE_TOOLS so cycle-break never strips them', () => {
+    const contents = readFileSync(proxyPath, 'utf-8');
+    const setStart = contents.indexOf('_EXPLORATION_ESCAPE_TOOLS = frozenset({');
+    expect(setStart).toBeGreaterThan(-1);
+    const setBody = contents.slice(setStart, contents.indexOf('})', setStart));
+    expect(setBody).toContain('"execute"');
+    expect(setBody).toContain('"script"');
+  });
+
+  it('lists Droid executor names in _CORE_TOOL_NAMES so request-time narrowing never drops them', () => {
+    const contents = readFileSync(proxyPath, 'utf-8');
+    const setStart = contents.indexOf('_CORE_TOOL_NAMES = frozenset({');
+    expect(setStart).toBeGreaterThan(-1);
+    const setBody = contents.slice(setStart, contents.indexOf('})', setStart));
+    expect(setBody).toContain('"execute"');
+    expect(setBody).toContain('"script"');
+  });
+
+  it('steers interactive-question cycling toward the already-given answers, not tool variety', () => {
+    const contents = readFileSync(proxyPath, 'utf-8');
+    // The generic hint ("use a DIFFERENT tool") is unsatisfiable advice for
+    // a stranded client; the ask-cycling branch must name the answers.
+    expect(contents).toContain('_INTERACTIVE_QUESTION_TOOLS');
+    expect(contents).toContain('"askuser"');
+    expect(contents).toContain('operator ALREADY answered');
+    expect(contents).toContain('Act on those answers');
+  });
+});
