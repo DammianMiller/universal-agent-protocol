@@ -325,6 +325,18 @@ Reference target anchoring the vision critique: an image, an image directory, or
 
 **Recommendation:** Set whenever a concrete exemplar of the target quality exists — a demo video of a comparable build is the fastest way to make "flagship" measurable rather than vibes. Unset keeps vacuum judging.
 
+### `UAP_PLAYWRIGHT_LAUNCH_JSON`
+
+JSON object merged into the execution gate's playwright-core launch options
+(`{ "executablePath": "...", "channel": "chrome", "args": [...], "headless": false }`).
+On hosts where CDP-launched Chromium answers `getContext('webgl2')` with null
+(observed with NVIDIA 620.x on an RTX 5090 box: playwright's Chromium, system
+Chrome, and cloakbrowser all null under CDP, real GL outside it), the gate
+declines WebGL pages instead of reporting a null-context throw as the page's
+defect. Set this to point the rung at a browser that does answer GL under CDP
+(a system Chrome with the desktop session's GL flags, or headed mode on an X
+display). Invalid JSON is ignored; the default launch is unchanged.
+
 ### `UAP_VISION_ENDPOINT`
 
 | | |
