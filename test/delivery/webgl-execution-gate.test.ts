@@ -66,6 +66,20 @@ if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error('Shader compile 
  * playwright-core resolves without browser binaries (CI has the package and not
  * the browser), so the package existing is not the question -- launching is.
  */
+/**
+ * Whether this machine can JUDGE a WebGL page: a browser that launches AND
+ * answers getContext('webgl2') with a context that compiles a shader.
+ *
+ * Launch alone is not the question. Measured 2026-12-28 on the RTX 5090 host:
+ * every Chromium (playwright's build, system Chrome, cloakbrowser) launches
+ * fine under CDP yet answers getContext('webgl2') with null — the same
+ * binaries get real GL outside CDP (raw --dump-dom) and in headed mode. A
+ * launch-only guard let these tests run against a browser that cannot judge
+ * anything, and the page's own `gl.createShader` on the null context failed
+ * them with a defect no page has. The gate itself declines such a browser
+ * (supportsWebGl2 in execution-gate.ts); the guard must ask the same question
+ * the gate asks, or the suite fails where the product honestly skips.
+ */
 let browserOk: boolean | null = null;
 async function haveBrowser(): Promise<boolean> {
   if (browserOk !== null) return browserOk;
@@ -73,10 +87,21 @@ async function haveBrowser(): Promise<boolean> {
   if (!d) return (browserOk = false);
   try {
     await d.launch({ headless: true });
-    await d.close();
-    return (browserOk = true);
+    const ok = await d.evaluate<boolean>(
+      `(() => { try {
+        const gl = document.createElement('canvas').getContext('webgl2');
+        if (!gl) return false;
+        const s = gl.createShader(gl.VERTEX_SHADER);
+        gl.shaderSource(s, '#version 300 es\\nvoid main(){ gl_Position = vec4(0.0); }');
+        gl.compileShader(s);
+        return !!gl.getShaderParameter(s, gl.COMPILE_STATUS);
+      } catch { return false; } })()`
+    );
+    return (browserOk = ok === true);
   } catch {
     return (browserOk = false);
+  } finally {
+    await d.close().catch(() => undefined);
   }
 }
 
@@ -118,6 +143,7 @@ async function errorsFor(glsl: string): Promise<string[]> {
 
 describe('WebGL2 in the execution gate', () => {
   it('reports NO error for a shader that compiles', async () => {
+    if (!(await haveBrowser())) return; // no GL-capable judge here — nothing to assert
     const errs = await errorsFor(VALID);
     if (errs[0] === '__NO_DRIVER__') return; // no chromium here — nothing to assert
     // The whole point: the stub failed this case, which is what made the run
@@ -126,6 +152,7 @@ describe('WebGL2 in the execution gate', () => {
   }, WEBGL_TEST_TIMEOUT_MS);
 
   it('reports the REAL compiler message for a broken shader', async () => {
+    if (!(await haveBrowser())) return; // no GL-capable judge here — nothing to assert
     const errs = await errorsFor(BROKEN);
     if (errs[0] === '__NO_DRIVER__') return;
     expect(errs.length).toBeGreaterThan(0);
@@ -393,6 +420,82 @@ requestAnimationFrame(function loop(){
     expect(r.passed).toBe(false);
     // Verbatim: the number is the whole diagnosis.
     expect(r.outputTail).toContain('FBO incomplete: 36054');
+  }, WEBGL_TEST_TIMEOUT_MS);
+
+  it('declines a WebGL page when the browser has no GL backend', async () => {
+    // The 2026-12-28 host class: Chromium launches under CDP yet answers
+    // getContext('webgl2') with null (NVIDIA 620.x on the RTX 5090 box —
+    // playwright's Chromium, system Chrome, and cloakbrowser all null; the
+    // same binaries get real GL outside CDP). Before the decline, the page's
+    // own `gl.createShader` on the null context was reported as the PAGE's
+    // failure — a defect that does not exist. The gate must say "no WebGL
+    // implementation here" and pass nothing, exactly like vm-dom declines.
+    const dir = project(`<html><body><canvas id="c"></canvas><script>
+const gl = document.getElementById('c').getContext('webgl2');
+const s = gl.createShader(gl.VERTEX_SHADER);
+gl.shaderSource(s, '#version 300 es\\nvoid main(){ gl_Position = vec4(0.0); }');
+gl.compileShader(s);
+requestAnimationFrame(function loop(){ requestAnimationFrame(loop); });
+</script></body></html>`);
+    const noGlDriver = () => ({
+      async launch() {
+        return {};
+      },
+      async goto() {
+        return '200';
+      },
+      async waitForLoadState() {},
+      getErrors() {
+        return [];
+      },
+      // The null-context browser: every evaluate sees no webgl2, and the page
+      // would throw on createShader if it were driven.
+      async evaluate() {
+        return false;
+      },
+      async close() {},
+    });
+    const r = await runExecutionGate(dir, { entry: 'index.html', browserFactory: noGlDriver });
+    expect(r.passed).toBe(true);
+    expect(`${r.failureReason ?? ''} ${r.outputTail ?? ''}`).toMatch(/no WebGL implementation/i);
+  }, WEBGL_TEST_TIMEOUT_MS);
+
+  it('still judges a WebGL page when the injected browser HAS GL', async () => {
+    // The control: the decline must not swallow pages a GL-capable driver CAN
+    // judge. An injected driver that answers the probe with a compiled shader
+    // proceeds to the normal verdict path.
+    const dir = project(`<html><body><canvas id="c"></canvas><script>
+const gl = document.getElementById('c').getContext('webgl2');
+const s = gl.createShader(gl.VERTEX_SHADER);
+gl.shaderSource(s, '#version 300 es\\nvoid main(){ gl_Position = vec4(0.0); }');
+gl.compileShader(s);
+requestAnimationFrame(function loop(){ requestAnimationFrame(loop); });
+</script></body></html>`);
+    const glDriver = () => ({
+      async launch() {
+        return {};
+      },
+      async goto() {
+        return '200';
+      },
+      async waitForLoadState() {},
+      getErrors() {
+        return [];
+      },
+      async evaluate(script: unknown) {
+        const s = String(script);
+        // The supportsWebGl2 probe answers true; the liveness probe sees a
+        // climbing rAF counter and no canvas problems.
+        if (s.includes('COMPILE_STATUS')) return true;
+        if (s.includes('nonUniformPixels')) {
+          return { hasCanvas: true, nonUniformPixels: -1, glErrors: [], rafLoad0: 0, rafLoad1: 50, rafPostClick0: 50, rafPostClick1: 100 };
+        }
+        return undefined;
+      },
+      async close() {},
+    });
+    const r = await runExecutionGate(dir, { entry: 'index.html', browserFactory: glDriver });
+    expect(`${r.failureReason ?? ''} ${r.outputTail ?? ''}`).not.toMatch(/no WebGL implementation/i);
   }, WEBGL_TEST_TIMEOUT_MS);
 
   it('leaves an ordinary page alone, where vm-dom DID judge it', async () => {

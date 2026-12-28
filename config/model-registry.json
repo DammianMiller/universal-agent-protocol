@@ -18,7 +18,8 @@
     "qwen3.8-flash-next-unsloth-ud-iq4_xs-v31",
     "qwen3.8-flash-next-speedy-ud-iq4_xs-v31",
     "qwen3.8-flash-next-unsloth-ud-q3_k_xl",
-    "abliterated-iq2_xs"
+    "abliterated-iq2_xs",
+    "qwen4-35b-a3b-upstream"
   ],
   "models": {
     "qwen3.6-27b": {

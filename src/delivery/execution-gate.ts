@@ -995,7 +995,21 @@ async function runCanvasLivenessCheck(
         if (pw) {
           try {
             await pw.launch({ headless: true });
-            browser = pw;
+            // Adopt only when this browser can actually compile a WebGL2
+            // shader. On hosts where CDP-launched Chromium has no GL backend
+            // (measured 2026-12-28: RTX 5090 + NVIDIA 620.x — every Chromium
+            // returns a null webgl2 context under playwright, while raw
+            // --dump-dom and headed mode get real GL), adopting it unconditionally
+            // handed WebGL pages to a driver that reports
+            // `Cannot read properties of null (reading 'createShader')` —
+            // a page defect that does not exist. Declining here lets the
+            // primary driver run the same supportsWebGl2 check below and the
+            // gate decline honestly instead of fabricating a failure.
+            if (await supportsWebGl2(pw)) {
+              browser = pw;
+            } else {
+              await pw.close().catch(() => undefined);
+            }
           } catch {
             browser = null;
           }
@@ -1007,6 +1021,26 @@ async function runCanvasLivenessCheck(
       }
     } catch {
       return null; // no browser — fail-open (vm-dom verdict stands)
+    }
+    // A WebGL page needs a judge with a GL backend. On hosts where every
+    // available browser answers getContext('webgl2') with null under CDP
+    // (measured 2026-12-28: RTX 5090 + NVIDIA 620.x — playwright's Chromium,
+    // system Chrome, and cloakbrowser all null; the same binaries get real GL
+    // outside CDP), running the page here produces
+    // `Cannot read properties of null (reading 'createShader')` — a page
+    // defect that does not exist, reported as the page's own failure. Decline
+    // the same way vm-dom declines these pages: no opinion, stated reason,
+    // never a fabricated verdict.
+    if (usesWebGl(entryDir, entry) && !(await supportsWebGl2(browser))) {
+      return {
+        passed: true,
+        exitCode: 0,
+        failureReason:
+          'skipped: no WebGL implementation — every browser here answers getContext("webgl2") with null',
+        outputTail: '',
+        durationMs: Date.now() - start,
+        via: 'none',
+      };
     }
     const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const capKey = capabilityKey();
@@ -1301,6 +1335,28 @@ async function runWeb(
       } catch {
         /* keep the primary driver — a failed upgrade must not lose the rung */
       }
+    }
+    // A WebGL page needs a judge with a GL backend. On hosts where every
+    // available browser answers getContext('webgl2') with null under CDP
+    // (measured 2026-12-28: RTX 5090 + NVIDIA 620.x — playwright's Chromium,
+    // system Chrome, and cloakbrowser all null; headed mode gets real GL),
+    // running the page here produces `Cannot read properties of null (reading
+    // 'createShader')` — a page defect that does not exist. vm-dom already
+    // declines these pages for the same reason; a browser that cannot compile
+    // a shader must decline too. The skip-pass carries the reason, and the
+    // rung's own "no browser" precedent keeps the verdict fail-open.
+    if (usesWebGl(entryDir, entry) && !(await supportsWebGl2(browser))) {
+      try {
+        await browser.close();
+      } catch {
+        /* ignore */
+      }
+      return runVmDomHarness(
+        entryDir,
+        start,
+        'no WebGL implementation: every browser here answers getContext("webgl2") with null',
+        entry,
+      );
     }
     try {
       const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
