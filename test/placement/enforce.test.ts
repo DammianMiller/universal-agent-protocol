@@ -12,6 +12,7 @@ import { join } from 'path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
   enforceOption,
+  reloadPreviouslyUnloaded,
   resolvePendingPlacement,
   dismissPendingPlacement,
   loadPlacement,
@@ -23,7 +24,7 @@ import {
 } from '../../src/placement/enforce.js';
 import type { PlacementOption } from '../../src/placement/admission.js';
 import { computeOptions } from '../../src/placement/admission.js';
-import { loadLedger, withLedger, type LedgerDeviceState, type LedgerResident } from '../../src/placement/ledger.js';
+import { loadLedger, syncLedger, withLedger, type LedgerDeviceState, type LedgerResident } from '../../src/placement/ledger.js';
 import { loadModelRegistry, type MeasuredConfigEntry, type ModelRegistry } from '../../src/placement/registry.js';
 
 const registry: ModelRegistry = {
@@ -583,5 +584,118 @@ describe('placement unit drop-ins (Conflicts= edges)', () => {
     });
     expect(loadedBad.errors.some((e) => e.includes('invalid systemd unit name'))).toBe(true);
     expect(loadedBad.registry.models['qwen3.8-27b']).toBeUndefined();
+  });
+});
+
+// Operator directive 2026-12-28: "update so errors in model loading default
+// to reload the previously unloaded model". The 22:13 incident: an external
+// stop erased the ledger's only record of the resident (syncLedger rebuilds
+// residents wholesale), then the auto load failed — nothing to roll back,
+// fleet dark ~9 minutes.
+describe('load-rollback (reload the previously unloaded model)', () => {
+  const unloadedEntry = (at: string) => ({
+    model: 'qwen3.8-flash-next',
+    config: 'strata-iq3_s',
+    device: 'gpu0',
+    engine: 'strata',
+    endpoint: 'http://127.0.0.1:8080',
+    unit: 'uap-strata-server',
+    gpu_mib: 21812,
+    host_rss_mib: 52857,
+    at,
+  });
+
+  function seedFailure(ledgerPath: string): void {
+    withLedger(ledgerPath, (l) => {
+      l.devices = {
+        gpu0: { kind: 'gpu', total_mib: 24576, free_mib: 1000, reserved_mib: 1293, source: 'nvidia-smi' },
+        cpu0: { kind: 'cpu', total_mib: 126944, free_mib: 60000, reserved_mib: 8192, source: 'MemAvailable' },
+      };
+      l.recently_unloaded = [unloadedEntry('2026-12-28T11:13:00.000Z')];
+      l.pending.push({
+        id: 'plc-roll01',
+        requested_model: 'inkling2-mini-nvfp4',
+        client: 'opencode',
+        created_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+        reason: 'auto_failed',
+      });
+    });
+  }
+
+  it('syncLedger remembers a resident whose unit went away externally', () => {
+    // The exact 22:13 gap: the victim was stopped OUTSIDE any enforcement,
+    // so the wholesale resident rebuild must leave a trace behind — or the
+    // failure path has nothing to reload.
+    const env = freshEnv();
+    park(env.ledgerPath, 'plc-pre01', 'qwen3.8-flash-next-iq3_s');
+    const { deps } = fakeDeps({ active: [] }); // strata stopped externally
+    syncLedger(registry, env.ledgerPath, deps.isUnitActive, {
+      deviceProbe: () => ({ gpu0: { kind: 'gpu', total_mib: 24576, source: 'test' } }),
+    });
+    const ledger = loadLedger(env.ledgerPath);
+    expect(ledger.residents).toEqual([]);
+    expect(ledger.recently_unloaded).toHaveLength(1);
+    expect(ledger.recently_unloaded[0]).toMatchObject({
+      model: 'qwen3.8-flash-next',
+      config: 'strata-iq3_s',
+      unit: 'uap-strata-server',
+      device: 'gpu0',
+    });
+  });
+
+  it('a failed auto load reloads the previously unloaded model', async () => {
+    const env = freshEnv();
+    seedFailure(env.ledgerPath);
+    const { deps, calls } = fakeDeps({ active: [] });
+    const reloaded = await reloadPreviouslyUnloaded(registry, env.ledgerPath, 'plc-roll01', {
+      deps,
+      timeouts,
+    });
+    expect(reloaded).toEqual({ model: 'qwen3.8-flash-next', config: 'strata-iq3_s' });
+    expect(calls.start).toEqual(['uap-strata-server']);
+    const ledger = loadLedger(env.ledgerPath);
+    expect(ledger.pending.find((p) => p.id === 'plc-roll01')?.rolled_back_to).toBe(
+      'qwen3.8-flash-next/strata-iq3_s',
+    );
+    // syncLedger derives the restored resident from the now-live unit.
+    expect(ledger.residents.some((r) => r.unit === 'uap-strata-server')).toBe(true);
+  });
+
+  it('a unit that is already back is never double-started', async () => {
+    // A rollback that SUCCEEDED (the unit came back) must not be re-run by
+    // the failure path — the pick requires the unit to still be down.
+    const env = freshEnv();
+    seedFailure(env.ledgerPath);
+    const { deps, calls } = fakeDeps({ active: ['uap-strata-server'] });
+    const reloaded = await reloadPreviouslyUnloaded(registry, env.ledgerPath, 'plc-roll01', {
+      deps,
+      timeouts,
+    });
+    expect(reloaded).toBeNull();
+    expect(calls.start).toEqual([]);
+  });
+
+  it('a reload start failure stays best-effort and annotates nothing', async () => {
+    const env = freshEnv();
+    seedFailure(env.ledgerPath);
+    const { deps } = fakeDeps({ active: [], startFailsFor: 'uap-strata-server' });
+    const reloaded = await reloadPreviouslyUnloaded(registry, env.ledgerPath, 'plc-roll01', {
+      deps,
+      timeouts,
+    });
+    expect(reloaded).toBeNull();
+    expect(loadLedger(env.ledgerPath).pending.find((p) => p.id === 'plc-roll01')?.rolled_back_to).toBeUndefined();
+  });
+
+  it('an empty history reloads nothing', async () => {
+    const env = freshEnv();
+    const { deps, calls } = fakeDeps({ active: [] });
+    const reloaded = await reloadPreviouslyUnloaded(registry, env.ledgerPath, 'plc-none01', {
+      deps,
+      timeouts,
+    });
+    expect(reloaded).toBeNull();
+    expect(calls.start).toEqual([]);
   });
 });

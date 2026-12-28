@@ -535,6 +535,53 @@ async function rollback(
   };
 }
 
+/** Reload the most recently unloaded model after a FAILED auto load
+ * (operator directive 2026-12-28: "errors in model loading default to
+ * reload the previously unloaded model"). syncLedger records every
+ * resident disappearance in `recently_unloaded`; when a failed load
+ * leaves the entry's device without any resident, the most recent such
+ * unit is restarted best-effort. This is the safety net for the two cases
+ * the enforcement's own rollback cannot see: the victim was stopped
+ * EXTERNALLY before the failed load ever ran, and the rollback itself
+ * failed (ROLLBACK INCOMPLETE). The entry whose unit is already active is
+ * never picked, so a succeeded rollback is never double-started; the
+ * auto scheduler's failure cooldown bounds retries. Returns the
+ * model/config reloaded, or null when there was nothing to do (no
+ * candidate, device already served, or the start failed). */
+export async function reloadPreviouslyUnloaded(
+  registry: ModelRegistry,
+  ledgerPath: string,
+  pendingId: string | null,
+  opts: EnforceOpts = {},
+): Promise<{ model: string; config: string } | null> {
+  const deps = opts.deps ?? defaultEnforceDeps();
+  const ledger = loadLedger(ledgerPath);
+  const candidate = [...(ledger.recently_unloaded ?? [])]
+    .sort((a, b) => (a.at < b.at ? 1 : -1))
+    .find(
+      (e) =>
+        e.unit &&
+        !deps.isUnitActive(e.unit) &&
+        !ledger.residents.some((r) => r.device === e.device),
+    );
+  if (!candidate?.unit) return null;
+  try {
+    await deps.startUnit(candidate.unit);
+  } catch {
+    return null; // best-effort; the pending entry already carries the failure
+  }
+  try {
+    withLedger(ledgerPath, (l) => {
+      const p = pendingId ? l.pending.find((e) => e.id === pendingId) : undefined;
+      if (p) p.rolled_back_to = `${candidate.model}/${candidate.config}`;
+    });
+    syncLedger(registry, ledgerPath, deps.isUnitActive);
+  } catch {
+    // The unit is starting either way; a ledger hiccup must not undo it.
+  }
+  return { model: candidate.model, config: candidate.config };
+}
+
 /** Best-effort live in-flight map from the proxy's loopback
  * /internal/placement/inflight, for victim previews at the approval moment
  * (spec §4.5): the operator sees "active generation aborted" versus "session
