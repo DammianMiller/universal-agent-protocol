@@ -529,11 +529,22 @@ print(json.dumps({"model": asyncio.run(main())}))
 
   it('per-target semaphore map: default is the legacy global, others get their own budget', () => {
     const out = runPython(`
-import asyncio, json, re
+import asyncio, json, re, os
 PROXY_CONCURRENCY_LIMIT = 1
+PROXY_CONCURRENCY_EXPLICIT = False
 upstream_semaphore = asyncio.Semaphore(1)
 _upstream_semaphores = {}
 _PLACEMENT_MAX_TARGETS = 8
+_upstream_slot_count = 0
+
+# Stub of the proxy's _effective_concurrency_limit (the real one sits ~4000
+# lines above _semaphore_for in source, so slicing it drags in half the
+# placement config block; its semantics are pinned by the guardrails
+# contract test and a live import check instead).
+def _effective_concurrency_limit():
+    if PROXY_CONCURRENCY_EXPLICIT:
+        return PROXY_CONCURRENCY_LIMIT
+    return max(1, _upstream_slot_count)
 
 ${sliceFunction(source, '_semaphore_for')}
 

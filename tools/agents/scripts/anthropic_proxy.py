@@ -5823,6 +5823,7 @@ async def detect_context_window(client: httpx.AsyncClient) -> int:
     stays as the answer for when the server cannot be reached.
     """
     global _context_window_measured
+    global _upstream_slot_count
 
     try:
         slots_url = LLAMA_CPP_BASE.replace("/v1", "/slots")
@@ -5832,6 +5833,7 @@ async def detect_context_window(client: httpx.AsyncClient) -> int:
             if slots and isinstance(slots, list):
                 n_ctx = slots[0].get("n_ctx", 0)
                 if n_ctx > 0:
+                    _upstream_slot_count = len(slots)
                     logger.info(
                         "Auto-detected context window from upstream: %d tokens (%d slots)",
                         n_ctx,
@@ -7047,8 +7049,18 @@ def _maybe_reset_http_client(reason: str) -> bool:
 # llama.cpp. Each httpx connection is held only for the actual inference
 # duration, not the queue wait.
 #
-# Default: 1 (matches LLAMA_PARALLEL=1). Increase if you raise --parallel.
-PROXY_CONCURRENCY_LIMIT = int(os.environ.get("PROXY_CONCURRENCY_LIMIT", "1"))
+# Default (env unset): auto-match the upstream engine's slot count. The
+# /slots probe at startup reports how many inference slots the server runs
+# (basalt/llama.cpp --parallel), and the semaphore is sized to that, so N
+# engine slots serve N concurrent client lanes instead of serializing the
+# whole fleet behind one request. Observed live 2026-12-28: six concurrent
+# qwen-flash-next sessions queued behind limit=1 against an 8-slot basalt
+# arm — every client idled between its turns, which reads from the
+# operator's seat as "no GPU activity, no progress". Set
+# PROXY_CONCURRENCY_LIMIT to pin the lane count explicitly.
+_raw_concurrency_limit = os.environ.get("PROXY_CONCURRENCY_LIMIT", "").strip()
+PROXY_CONCURRENCY_EXPLICIT = bool(_raw_concurrency_limit)
+PROXY_CONCURRENCY_LIMIT = int(_raw_concurrency_limit) if _raw_concurrency_limit else 1
 # Max time to wait for a slot before returning 503. Generous because real
 # inference can take 30-600s and queued requests must wait through that.
 # 0 = wait indefinitely.
@@ -7056,6 +7068,23 @@ PROXY_CONCURRENCY_QUEUE_TIMEOUT = float(
     os.environ.get("PROXY_CONCURRENCY_QUEUE_TIMEOUT", "900")
 )
 upstream_semaphore: asyncio.Semaphore | None = None
+# Inference-slot count reported by the upstream /slots probe (0 = probe not
+# run yet, failed, or a non-llama upstream). Feeds the auto-match in
+# _effective_concurrency_limit.
+_upstream_slot_count: int = 0
+
+
+def _effective_concurrency_limit() -> int:
+    """The upstream lane count this proxy should run at.
+
+    An explicit PROXY_CONCURRENCY_LIMIT always wins (operator pin). Without
+    one, match the engine: one lane per detected inference slot, floored at
+    1 while the probe has not reported (server down, or an upstream without
+    a /slots surface).
+    """
+    if PROXY_CONCURRENCY_EXPLICIT:
+        return PROXY_CONCURRENCY_LIMIT
+    return max(1, _upstream_slot_count)
 
 # ---------------------------------------------------------------------------
 # Model placement admission (docs/specs/operator-model-placement.md §4.3)
@@ -7794,7 +7823,7 @@ def _semaphore_for(target_id: str | None) -> asyncio.Semaphore | None:
         # multiplying the total concurrency budget.
         if len(_upstream_semaphores) >= _PLACEMENT_MAX_TARGETS:
             return upstream_semaphore
-        sem = asyncio.Semaphore(PROXY_CONCURRENCY_LIMIT)
+        sem = asyncio.Semaphore(_effective_concurrency_limit())
         _upstream_semaphores[target_id] = sem
     return sem
 
@@ -8257,6 +8286,18 @@ async def lifespan(app: FastAPI):
 
     # Auto-detect context window from upstream server
     default_context_window = await detect_context_window(http_client)
+    # Auto-match the concurrency lanes to the engine (no requests can be in
+    # flight here — lifespan runs before the app starts serving — so
+    # rebinding the semaphore is race-free).
+    _effective_limit = _effective_concurrency_limit()
+    if _effective_limit != PROXY_CONCURRENCY_LIMIT:
+        upstream_semaphore = asyncio.Semaphore(_effective_limit)
+        logger.info(
+            "CONCURRENCY: auto-matched engine slots: limit %d -> %d "
+            "(set PROXY_CONCURRENCY_LIMIT to pin)",
+            PROXY_CONCURRENCY_LIMIT,
+            _effective_limit,
+        )
     for mon in session_monitors.values():
         if mon.context_window <= 0:
             mon.context_window = default_context_window

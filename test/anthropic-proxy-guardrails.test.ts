@@ -190,3 +190,39 @@ describe('executor tools survive cycle-break (Droid qwen-flash-next strand, 2026
     expect(contents).toContain('Act on those answers');
   });
 });
+
+describe('upstream concurrency auto-matches engine slots (2026-12-28 parallelism fix)', () => {
+  // Reproduced live 2026-12-28: the proxy initialized its upstream semaphore
+  // at limit=1 (a stale "llama runs --parallel 1" assumption) while the
+  // basalt qwen3.8-flash-next arm serves 8 slots. Six concurrent qwen
+  // clients serialized behind that one lane: each client's turn waited for
+  // everyone else's generation, so from the operator's seat every client
+  // showed "no GPU activity, no progress" for long stretches while the GPU
+  // only ever worked on whoever held the single lane.
+  it('records the engine slot count from the /slots probe', () => {
+    const contents = readFileSync(proxyPath, 'utf-8');
+    expect(contents).toContain('_upstream_slot_count');
+    // the probe must populate it from the same response that logs slot count
+    expect(contents).toContain('_upstream_slot_count = len(slots)');
+  });
+
+  it('defaults the lane count to the detected slots and lets PROXY_CONCURRENCY_LIMIT pin it', () => {
+    const contents = readFileSync(proxyPath, 'utf-8');
+    expect(contents).toContain('PROXY_CONCURRENCY_EXPLICIT');
+    expect(contents).toContain('_effective_concurrency_limit');
+    // pin wins; otherwise one lane per engine slot, floored at 1
+    expect(contents).toContain('return PROXY_CONCURRENCY_LIMIT');
+    expect(contents).toContain('return max(1, _upstream_slot_count)');
+  });
+
+  it('rebinds the semaphore after the probe while no request is in flight', () => {
+    const contents = readFileSync(proxyPath, 'utf-8');
+    // lifespan runs before serving, so the rebind is race-free; the log line
+    // names the env pin so an operator can override deliberately.
+    expect(contents).toContain('CONCURRENCY: auto-matched engine slots');
+    expect(contents).toContain('(set PROXY_CONCURRENCY_LIMIT to pin)');
+    // per-target placement semaphores must use the same resolver, not the
+    // stale import-time default
+    expect(contents).toContain('Semaphore(_effective_concurrency_limit())');
+  });
+});
