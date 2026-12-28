@@ -97,6 +97,14 @@ cross-process slot leasing), `UAP_MODEL_HTTP_TIMEOUT_MS` (30 min), `UAP_ACTIVE_M
 local nomic-embed server — `uap-embed-server.service`; was a hardcoded LAN IP that
 died with the subnet move, until v2.74.3), `UAP_LLM_SERVER`, `UAP_VISION_ENDPOINT`/`_MODEL`/`_API_KEY`.
 
+The embedding server unit itself reads `~/.config/uap/embed-server.env`
+(installed by `uap setup --systemd-services`): `UAP_EMBED_BIN`/`UAP_EMBED_MODEL`
+pin the llama-server binary and GGUF (empty = runtime discovery:
+`~/.local/share/llama-embed-server/*/`, `~/models/embeddings`,
+`/run/media/*/*/models/embeddings`, nomic-embed preferred), plus
+`UAP_EMBED_PORT` (8081), `_THREADS` (8), `_CTX` (1024), `_BATCH` (2048),
+`_UBATCH` (512), `_NGL` (0 — CPU-only so fleet VRAM stays with the LLM arms).
+
 ### Proxy lifecycle (TS side)
 `PROXY_PORT` (4000), `UAP_PROXY_RUN_SCRIPT`, `UAP_PROXY_HEALTH_WAIT_MS`,
 `UAP_PROXY_NO_SYSTEMD` (use script-managed proxy), `UAP_PROXY_RUNTIME_DIR`,

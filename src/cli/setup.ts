@@ -20,6 +20,7 @@ export interface SetupOptions {
   projectDir?: string; // -d, --project-dir to override cwd
   interactive?: boolean; // -i, --interactive (legacy alias → guided wizard)
   systemdServices?: boolean; // --systemd-services scaffolds llama/proxy user services
+  serviceStart?: boolean; // --no-service-start skips enable --now of the embedding server
   selfUpdate?: boolean; // --no-self-update to skip the CLI version check
   nonInteractive?: boolean; // --non-interactive forces the scripted path
   yes?: boolean; // -y/--yes forces the scripted path
@@ -129,6 +130,7 @@ export async function setupCommand(options: SetupOptions): Promise<void> {
     patterns: withPatterns,
     worktrees: true,
     systemdServices: options.systemdServices,
+    startServices: options.serviceStart !== false,
     projectDir: cwd,
     backup: false,
   });

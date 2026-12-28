@@ -125,6 +125,10 @@ program
     '--systemd-services',
     'Optionally scaffold user systemd services for llama.cpp and anthropic proxy'
   )
+  .option(
+    '--no-service-start',
+    'With --systemd-services: scaffold only; skip enable --now of the embedding server'
+  )
   .option('-f, --force', 'Overwrite existing configuration')
   .action(async (options) => {
     const cmd = await lazy.init();
@@ -154,6 +158,10 @@ program
   .option(
     '--systemd-services',
     'Optionally scaffold user systemd services for llama.cpp and anthropic proxy'
+  )
+  .option(
+    '--no-service-start',
+    'With --systemd-services: scaffold only; skip enable --now of the embedding server'
   )
   .option(
     '-d, --project-dir <path>',

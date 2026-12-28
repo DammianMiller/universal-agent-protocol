@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'f
 import os from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
+import { EMBED_SERVICE_UNIT, ensureEmbedServiceRunning } from './embed-service.js';
 
 /**
  * Read a file shipped with the UAP package (or, when running from a checkout,
@@ -28,6 +29,11 @@ function readPackagedFile(relPath: string): string | null {
 export interface SystemdServiceSetupOptions {
   force?: boolean;
   homeDir?: string;
+  /**
+   * Enable+start the embedding server after scaffolding when its binary and
+   * model resolve. Default true; `uap setup --no-service-start` passes false.
+   */
+  startServices?: boolean;
 }
 
 export interface SystemdServiceSetupResult {
@@ -35,6 +41,8 @@ export interface SystemdServiceSetupResult {
   skipped: string[];
   userServiceDir: string;
   envDir: string;
+  /** Embedding-server enable/start outcome; undefined when startServices is false. */
+  embedService?: Awaited<ReturnType<typeof ensureEmbedServiceRunning>>;
 }
 
 function writeIfMissing(
@@ -53,10 +61,10 @@ function writeIfMissing(
   installed.push(filePath);
 }
 
-export function installSystemdUserServices(
+export async function installSystemdUserServices(
   projectDir: string,
   options: SystemdServiceSetupOptions = {}
-): SystemdServiceSetupResult {
+): Promise<SystemdServiceSetupResult> {
   const installed: string[] = [];
   const skipped: string[] = [];
   const force = options.force === true;
@@ -370,11 +378,95 @@ export function installSystemdUserServices(
     force
   );
 
+  // Embedding server — the semantic-memory substrate. Without a reachable
+  // endpoint the provider chain silently falls back to TF-IDF and every
+  // agent's recall degrades to keyword-only, so this unit is not optional
+  // garnish: it is scaffolded here and (unless startServices=false) enabled
+  // and started below.
+  const embedEnvPath = join(envDir, 'embed-server.env');
+  writeIfMissing(
+    embedEnvPath,
+    [
+      '# Embedding server runtime (uap-embed-server.service).',
+      '# Leave BIN/MODEL empty for runtime discovery (llama-embed-server dirs,',
+      '# ~/models/embeddings, /run/media/*/*/models/embeddings — nomic-embed',
+      '# preferred). Set them to pin a specific binary/GGUF.',
+      'UAP_EMBED_BIN=',
+      'UAP_EMBED_MODEL=',
+      'UAP_EMBED_PORT=8081',
+      'UAP_EMBED_THREADS=8',
+      'UAP_EMBED_CTX=1024',
+      'UAP_EMBED_BATCH=2048',
+      'UAP_EMBED_UBATCH=512',
+      '# CPU-only by default; the fleet VRAM belongs to the LLM arms.',
+      'UAP_EMBED_NGL=0',
+      '',
+    ].join('\n'),
+    installed,
+    skipped,
+    force
+  );
+
+  const embedScriptPath = join(scriptsDir, 'run-embed-server-continuity.sh');
+  const embedLauncher = readPackagedFile(join('scripts', 'run-embed-server-continuity.sh'));
+  if (embedLauncher) {
+    writeIfMissing(embedScriptPath, embedLauncher, installed, skipped, force);
+    chmodSync(embedScriptPath, 0o755);
+  }
+
+  const embedServicePath = join(userServiceDir, EMBED_SERVICE_UNIT);
+  writeIfMissing(
+    embedServicePath,
+    [
+      '[Unit]',
+      'Description=UAP embedding server (nomic-embed-text-v2-moe, llama.cpp, loopback 8081) - semantic-memory substrate',
+      'Documentation=https://huggingface.co/nomic-ai/nomic-embed-text-v2-moe-GGUF',
+      'After=network.target',
+      '',
+      '[Service]',
+      'Type=simple',
+      `EnvironmentFile=${embedEnvPath}`,
+      `ExecStart=${embedScriptPath}`,
+      'Restart=on-failure',
+      'RestartSec=3',
+      'CPUWeight=20',
+      '',
+      '[Install]',
+      'WantedBy=default.target',
+      '',
+    ].join('\n'),
+    installed,
+    skipped,
+    force
+  );
+
+  const embedDropinDir = join(userServiceDir, `${EMBED_SERVICE_UNIT}.d`);
+  mkdirSync(embedDropinDir, { recursive: true });
+  writeIfMissing(
+    join(embedDropinDir, '10-resources.conf'),
+    [
+      '# Cap the footprint and protect the substrate from the OOM killer.',
+      '# Drop-in, not unit-body edits: survives reinstalls.',
+      '[Service]',
+      'MemoryMax=2G',
+      'OOMScoreAdjust=-600',
+      '',
+    ].join('\n'),
+    installed,
+    skipped,
+    force
+  );
+  let embedService: SystemdServiceSetupResult['embedService'];
+  if (options.startServices !== false) {
+    embedService = await ensureEmbedServiceRunning({ homeDir });
+  }
+
   return {
     installed,
     skipped,
     userServiceDir,
     envDir,
+    embedService,
   };
 }
 

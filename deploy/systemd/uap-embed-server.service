@@ -1,0 +1,15 @@
+[Unit]
+Description=UAP embedding server (nomic-embed-text-v2-moe, llama.cpp, loopback 8081) - semantic-memory substrate
+Documentation=https://huggingface.co/nomic-ai/nomic-embed-text-v2-moe-GGUF
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=-__ENV_DIR__/embed-server.env
+ExecStart=__SCRIPTS_DIR__/run-embed-server-continuity.sh
+Restart=on-failure
+RestartSec=3
+CPUWeight=20
+
+[Install]
+WantedBy=default.target

@@ -36,6 +36,7 @@ export interface InitOptions {
   patterns?: boolean; // --patterns / --no-patterns (auto-detect by default)
   pipelineOnly?: boolean; // --pipeline-only enables infrastructure policy
   systemdServices?: boolean; // --systemd-services scaffolds user services for llama/proxy
+  startServices?: boolean; // --no-service-start skips enable --now of the embedding server
   force?: boolean;
   projectDir?: string; // -d, --project-dir to override cwd
   backup?: boolean; // --no-backup disables the pre-modify instruction-file backup
@@ -510,18 +511,34 @@ export async function initCommand(options: InitOptions): Promise<void> {
   if (options.systemdServices === true) {
     const systemdSpinner = ora('Installing optional user systemd services...').start();
     try {
-      const result = installSystemdUserServices(cwd, { force: options.force === true });
+      const result = await installSystemdUserServices(cwd, {
+        force: options.force === true,
+        startServices: options.startServices !== false,
+      });
       systemdSpinner.succeed('Installed user systemd service scaffolding');
       console.log(chalk.dim(`  Installed/updated: ${result.installed.length}`));
       if (result.skipped.length > 0) {
         console.log(chalk.dim(`  Preserved existing: ${result.skipped.length}`));
       }
-      console.log(chalk.dim('  Next: systemctl --user daemon-reload'));
-      console.log(
-        chalk.dim(
-          '  Next: systemctl --user enable --now uap-llama-server.service uap-anthropic-proxy.service'
-        )
-      );
+      const embed = result.embedService;
+      if (embed) {
+        const line =
+          embed.status === 'started'
+            ? `Embedding server: ${embed.detail}`
+            : embed.status === 'failed'
+              ? `Embedding server FAILED to start: ${embed.detail}`
+              : `Embedding server: ${embed.status} — ${embed.detail}`;
+        console.log(chalk.dim('  ' + line));
+        if (embed.linger === 'enabled') console.log(chalk.dim('  Linger enabled (services survive logout).'));
+        if (embed.linger === 'failed') console.log(chalk.dim('  WARNING: could not enable linger; services die at logout.'));
+      }
+      if (!embed || embed.status !== 'started') {
+        console.log(
+          chalk.dim(
+            '  Next: systemctl --user enable --now uap-llama-server.service uap-anthropic-proxy.service'
+          )
+        );
+      }
     } catch (error) {
       systemdSpinner.fail('Failed to install optional user systemd services');
       console.error(chalk.red(error));
