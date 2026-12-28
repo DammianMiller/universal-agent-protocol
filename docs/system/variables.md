@@ -52,6 +52,7 @@ Complete `process.env` inventory. "Default" blank = unset/feature-off.
 | `UAP_DELIVER_NO_DEPLOY` | Skip deploy-dev gate | — |
 | `UAP_DELIVER_LOCAL_MODE` | Local-model enforcement relax (advisory/deliver/block) | advisory |
 | `UAP_DELIVER_ACTIVE` / `UAP_DELIVER_BYPASS` | In-flight guard / enforcement escape | unset (escape = operator-only) |
+| `UAP_PLAYWRIGHT_LAUNCH_JSON` | JSON merged into the execution gate's playwright launch (point the WebGL rung at a GL-answering browser) | unset (default launch) |
 
 ### Enforcement escape hatches (operator-only; see `permissions.md`)
 `UAP_ENFORCE_DELIVERY` (block/advisory/off), `UAP_DELIVER_BYPASS=1`, `UAP_SELF_PROTECT_OFF=1`,
