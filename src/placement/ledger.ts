@@ -80,8 +80,32 @@ export const LedgerPendingSchema = z.object({
    * literal, additive later. Absent on entries parked by older proxies →
    * the plain identity candidates apply. */
   capability: z.enum(['vision', 'image']).optional(),
+  /** Set when the auto policy's failed load triggered the reload of the
+   * previously unloaded model (the operator directive that a failed load
+   * must never leave the machine darker than it was). `model/config` of
+   * the arm brought back. Absent on entries from before the directive or
+   * when there was nothing to reload. */
+  rolled_back_to: z.string().optional(),
 });
 export type LedgerPending = z.infer<typeof LedgerPendingSchema>;
+
+/** A resident that disappeared: the unit is no longer active. Recorded by
+ * syncLedger at the moment of the disappearance — an external stop, a
+ * crash, or an enforcement whose own rollback failed — so the auto
+ * policy's failure path can default to reloading what was unloaded
+ * (operator directive 2026-12-28) instead of leaving the machine dark. */
+export const LedgerRecentlyUnloadedSchema = z.object({
+  model: z.string(),
+  config: z.string(),
+  device: z.string(),
+  engine: z.string().optional(),
+  endpoint: z.string().optional(),
+  unit: z.string().optional(),
+  gpu_mib: z.number().int().positive().optional(),
+  host_rss_mib: z.number().int().positive().optional(),
+  at: z.string(),
+});
+export type LedgerRecentlyUnloaded = z.infer<typeof LedgerRecentlyUnloadedSchema>;
 
 /** Canonical placement TARGET identity for a resident: `device:endpoint`
  * (spec §5.1 — the placement identity, never the model name). One composer,
@@ -104,6 +128,13 @@ export const PlacementLedgerSchema = z.object({
    * living at the top level; entries for models with no live resident
    * are harmless residue. Absent on pre-§4.4.2 ledgers → the default. */
   usage: z.record(z.string(), z.number()).default({}),
+  /** Most recent resident disappearances, newest LAST (syncLedger appends
+   * and caps the list). Top-level so it survives the wholesale resident
+   * rebuild: the auto policy's failure path reloads the most recent entry
+   * whose unit is still down (operator directive 2026-12-28 — a failed
+   * load must never leave the machine darker than it was). Absent on
+   * pre-directive ledgers → the default. */
+  recently_unloaded: z.array(LedgerRecentlyUnloadedSchema).default([]),
 });
 export type PlacementLedger = z.infer<typeof PlacementLedgerSchema>;
 
@@ -116,7 +147,14 @@ export function placementLedgerPath(): string {
 }
 
 export function emptyLedger(): PlacementLedger {
-  return { version: LEDGER_VERSION, devices: {}, residents: [], pending: [], usage: {} };
+  return {
+    version: LEDGER_VERSION,
+    devices: {},
+    residents: [],
+    pending: [],
+    usage: {},
+    recently_unloaded: [],
+  };
 }
 
 export function loadLedger(path: string = placementLedgerPath()): PlacementLedger {
@@ -289,6 +327,33 @@ export function syncLedger(
   const residents = deriveLiveResidents(registry, isActive);
   return withLedger(path, (ledger) => {
     ledger.devices = devices;
+    // Record every previous resident whose unit is no longer active
+    // BEFORE the wholesale rebuild erases it (operator directive
+    // 2026-12-28): an external stop, a crash, or an enforcement whose own
+    // rollback failed must be REMEMBERED, or the auto policy's failure
+    // path has nothing to reload and the machine stays darker than it
+    // was. Draining entries are captured too — an enforcement's rollback
+    // consults live units, not this list, and an entry whose unit comes
+    // back is never picked (the pick requires the unit to be inactive).
+    const gone = ledger.residents.filter((r) => r.unit && !isActive(r.unit));
+    if (gone.length > 0) {
+      const at = new Date().toISOString();
+      const carried = ledger.recently_unloaded.filter(
+        (e) => !gone.some((g) => g.unit === e.unit),
+      );
+      const fresh = gone.map((r) => ({
+        model: r.model,
+        config: r.config,
+        device: r.device,
+        engine: r.engine,
+        endpoint: r.endpoint,
+        unit: r.unit,
+        gpu_mib: r.gpu_mib,
+        host_rss_mib: r.host_rss_mib,
+        at,
+      }));
+      ledger.recently_unloaded = [...carried, ...fresh].slice(-8);
+    }
     // `draining` markers survive the wholesale resident rebuild: an
     // enforcement's drain window can outlast a concurrent `models status`
     // or dashboard auto-refresh, and resetting victims to hot would

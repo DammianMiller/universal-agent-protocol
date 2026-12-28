@@ -41,7 +41,7 @@ import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from '
 import { homedir } from 'os';
 import { dirname, join } from 'path';
 import { withLedger, placementLedgerPath } from './ledger.js';
-import { enforceOption, type EnforceOpts, type EnforceResult } from './enforce.js';
+import { enforceOption, reloadPreviouslyUnloaded, type EnforceOpts, type EnforceResult } from './enforce.js';
 import type { PlacementOption } from './admission.js';
 import type { ModelRegistry } from './registry.js';
 
@@ -214,6 +214,18 @@ export function scheduleAutoResolution(
       // Never reject: the entry stays auto_loading and self-heals via TTL
       // expiry; killing the controller over a lock hiccup is the one
       // outcome this background run must never produce.
+    }
+    if (!result.ok) {
+      // Operator directive (2026-12-28): errors in model loading default to
+      // reloading the previously unloaded model — a failed auto load must
+      // never leave the machine darker than it was. Best-effort: the
+      // pending entry already carries the failure, and a reload failure
+      // changes nothing but the absent recovery.
+      try {
+        await reloadPreviouslyUnloaded(registry, ledgerPath, placementId, opts);
+      } catch {
+        // Never reject: the admission answer is long since delivered.
+      }
     }
     if (result.ok) autoFailures.delete(requestedModel);
     else autoFailures.set(requestedModel, Date.now());
