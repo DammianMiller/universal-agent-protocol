@@ -20,6 +20,7 @@ import {
 } from './scene-contract.js';
 import { measureQueryComplexity } from '../utils/query-complexity.js';
 import { chunkSpecification, mergeBlueprintChunks } from './blueprint-chunks.js';
+import { runColliderExchange } from './creativity-collider.js';
 import {
   REGIMES_INJECTION_TEXT,
   REGIMES_PROMPT_ITEMS,
@@ -110,7 +111,21 @@ export interface GenerateBlueprintOptions {
    * onError hears about it.
    */
   onError?: (error: unknown) => void;
+  /** Force the disagreeable-synthesizer exchange (creativity-collider) on or
+   * off for blueprint generation. Default resolves UAP_CREATIVITY_EXCHANGE
+   * (itself default on); false keeps the single-pass builder behavior. */
+  creativityExchange?: boolean;
 }
+
+/** The one sentence of the exchange the synthesizer may not override: the task
+ *  specification's explicit choices are binding even while it rejects the
+ *  obvious around them. Same authority rule dropSpecContradictions enforces
+ *  post-merge for external-dependency mandates — defense in depth. */
+const BLUEPRINT_AUTHORITY_GUARD =
+  "AUTHORITY RULE (unchanged by the exchange): the task specification's EXPLICIT, checkable choices are binding — add, reframe, and extend, but never countermand them.";
+
+const BLUEPRINT_ARTIFACT_CONTRACT =
+  'the structured JSON blueprint exactly as specified above — one JSON object, no commentary outside it';
 
 interface RawBlueprintSubsystem {
   name?: string;
@@ -565,7 +580,42 @@ export async function generateOutcomeBlueprint(
         chunkIndex: index,
         chunkCount: chunks.length,
       });
-      const parsed = parseOutcomeBlueprint(await opts.executor(prompt));
+      // Disagreeable-synthesizer exchange (creativity-collider): the builder
+      // drafts, the synthesizer gets the final word. Fail-soft both ways —
+      // an unusable synthesis falls back to the builder's draft, and the
+      // collider must never make the blueprint worse than the single pass
+      // it replaced.
+      const exchange = await runColliderExchange({
+        task: instruction,
+        builderPrompt: prompt,
+        executor: opts.executor,
+        artifactContract: BLUEPRINT_ARTIFACT_CONTRACT,
+        guards: [BLUEPRINT_AUTHORITY_GUARD],
+        enabled: opts.creativityExchange,
+      });
+      if (exchange.resistanceLines.length > 0) {
+        process.stderr.write(
+          `uap blueprint: synthesizer resistance on chunk ${index + 1}/${chunks.length} (${exchange.resistanceLines.length}):\n` +
+            exchange.resistanceLines.map((l) => `  · ${l.slice(0, 160)}`).join('\n') +
+            '\n'
+        );
+      }
+      let parsed = parseOutcomeBlueprint(exchange.final);
+      if (!parsed && exchange.exchanged) {
+        // Fail-soft to the builder's draft: the collider must never make the
+        // blueprint WORSE than the single pass it replaced. The fallback is
+        // only worth reporting when it actually rescues the chunk — when the
+        // builder draft is unparsable too, the single terminal error below
+        // says it once.
+        parsed = parseOutcomeBlueprint(exchange.builderOutput);
+        if (parsed) {
+          opts.onError?.(
+            new Error(
+              `blueprint chunk ${index + 1}/${chunks.length}: synthesizer output did not parse; using the builder draft`
+            )
+          );
+        }
+      }
       if (!parsed) {
         opts.onError?.(new Error(`blueprint chunk ${index + 1}/${chunks.length}: executor output did not parse`));
         return null;

@@ -88,7 +88,7 @@ async function buildExecutor(modelPreset?: string, endpoint?: string): Promise<L
   try {
     const { OpenAICompatClient } = await import('../models/openai-compat-client.js');
     const { ModelPresets } = await import('../models/types.js');
-    const presetId = modelPreset ?? process.env.UAP_DELIVER_MODEL ?? 'qwen35-a3b';
+    const presetId = modelPreset ?? process.env.UAP_DELIVER_MODEL ?? 'local-auto';
     const model = ModelPresets[presetId];
     if (!model) return null;
     const resolved = endpoint ? { ...model, endpoint } : model;

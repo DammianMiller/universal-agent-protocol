@@ -1168,8 +1168,8 @@ async function showModelsDashboard(options: DashboardOptions): Promise<void> {
     const { loadUapConfig: loadCfg } = await import('../utils/config-loader.js');
     let mmConfig: MultiModelConfig = {
       enabled: true,
-      models: ['opus-4.6', 'qwen35-a3b'],
-      roles: { planner: 'opus-4.6', executor: 'qwen35-a3b', fallback: 'qwen35-a3b' },
+      models: ['opus-4.6', 'local-auto'],
+      roles: { planner: 'opus-4.6', executor: 'local-auto', fallback: 'local-auto' },
       routingStrategy: 'balanced',
     };
     try {
@@ -1192,10 +1192,10 @@ async function showModelsDashboard(options: DashboardOptions): Promise<void> {
     // Active configuration
     console.log(sectionHeader('Active Configuration'));
     console.log('');
-    const roles = mmConfig.roles || { planner: 'opus-4.6', executor: 'qwen35-a3b', fallback: 'qwen35-a3b' };
+    const roles = mmConfig.roles || { planner: 'opus-4.6', executor: 'local-auto', fallback: 'local-auto' };
     const plannerPreset = ModelPresets[roles.planner || 'opus-4.6'];
-    const executorPreset = ModelPresets[roles.executor || 'qwen35-a3b'];
-    const fallbackPreset = ModelPresets[roles.fallback || 'qwen35-a3b'];
+    const executorPreset = ModelPresets[roles.executor || 'local-auto'];
+    const fallbackPreset = ModelPresets[roles.fallback || 'local-auto'];
 
     const roleRows: Array<[string, string, string, string]> = [
       [
@@ -1206,12 +1206,12 @@ async function showModelsDashboard(options: DashboardOptions): Promise<void> {
       ],
       [
         'Executor',
-        roles.executor || 'qwen35-a3b',
+        roles.executor || 'local-auto',
         executorPreset?.name || '?',
         `$${(executorPreset?.costPer1MInput || 0).toFixed(2)}/$${(executorPreset?.costPer1MOutput || 0).toFixed(2)}`,
       ],
       ['Reviewer', roles.reviewer || roles.planner || 'opus-4.6', plannerPreset?.name || '?', ''],
-      ['Fallback', roles.fallback || 'qwen35-a3b', fallbackPreset?.name || '?', ''],
+      ['Fallback', roles.fallback || 'local-auto', fallbackPreset?.name || '?', ''],
     ];
     for (const [role, id, name, cost] of roleRows) {
       const roleColor =
@@ -1305,7 +1305,7 @@ async function showModelsDashboard(options: DashboardOptions): Promise<void> {
     }
 
     // Execution profile for executor
-    const executorModel = roles.executor || 'qwen35-a3b';
+    const executorModel = roles.executor || 'local-auto';
     const executorApiModel = ModelPresets[executorModel]?.apiModel || executorModel;
     const profile = detectExecutionProfile(executorApiModel);
     console.log(sectionHeader(`Execution Profile: ${profile.name}`));

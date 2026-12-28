@@ -104,6 +104,92 @@ describe('outcome-blueprint (Option B1)', () => {
     expect(md).toContain('Runtime Invariants');
   });
 
+  it('hands the synthesizer the final word and strips its resistance trailer (creativity-collider)', async () => {
+    const withTrailer =
+      SAMPLE_BLUEPRINT_JSON +
+      '\n<<<UAP-RESISTANCE>>>\n- REJECTED: the obvious single-pass blueprint — it had no continuity flows.\n<<<END-UAP-RESISTANCE>>>';
+    let calls = 0;
+    let sawGuard = false;
+    const errors: string[] = [];
+    const bp = await generateOutcomeBlueprint({
+      instruction: 'Build a query engine with parser and planner',
+      projectRoot: root,
+      executor: async (prompt) => {
+        calls++;
+        if (prompt.includes('AUTHORITY RULE')) sawGuard = true;
+        return calls === 1 ? 'first draft: not blueprint json' : withTrailer;
+      },
+      onError: (e) => errors.push(String(e)),
+    });
+    expect(bp).not.toBeNull();
+    expect(bp?.subsystems).toHaveLength(2);
+    // The synthesizer's prompt carries the site-binding authority guard.
+    expect(sawGuard).toBe(true);
+    // The synth final parsed — no builder-draft fallback error, and the
+    // resistance trailer never reaches the persisted artifact.
+    expect(errors.join(' ')).not.toMatch(/did not parse/);
+    const md = readFileSync(join(root, '.uap', 'blueprint.md'), 'utf-8');
+    expect(md).not.toContain('UAP-RESISTANCE');
+    expect(md).toContain('Parser Engine');
+  });
+
+  it('falls back to the builder draft when the synthesis fails to parse (fail-soft)', async () => {
+    const errors: string[] = [];
+    let calls = 0;
+    const bp = await generateOutcomeBlueprint({
+      instruction: 'Build a query engine with parser and planner',
+      projectRoot: root,
+      executor: async () => {
+        calls++;
+        return calls === 1 ? SAMPLE_BLUEPRINT_JSON : 'the synthesizer refused to emit json';
+      },
+      onError: (e) => errors.push(String(e)),
+    });
+    expect(bp).not.toBeNull();
+    expect(bp?.subsystems).toHaveLength(2);
+    expect(errors.join(' ')).toMatch(/using the builder draft/);
+  });
+
+  it('keeps the single-pass shape when creativityExchange is false', async () => {
+    const instruction = 'Build a query engine with parser and planner';
+    const chunkCount = chunkSpecification(instruction).length;
+    let calls = 0;
+    const bp = await generateOutcomeBlueprint({
+      instruction,
+      projectRoot: root,
+      executor: async () => {
+        calls++;
+        return SAMPLE_BLUEPRINT_JSON;
+      },
+      creativityExchange: false,
+    });
+    expect(bp).not.toBeNull();
+    expect(calls).toBe(chunkCount);
+  });
+
+  it('honors UAP_CREATIVITY_EXCHANGE=0 for blueprint generation', async () => {
+    const prev = process.env.UAP_CREATIVITY_EXCHANGE;
+    process.env.UAP_CREATIVITY_EXCHANGE = '0';
+    try {
+      const instruction = 'Build a query engine with parser and planner';
+      const chunkCount = chunkSpecification(instruction).length;
+      let calls = 0;
+      const bp = await generateOutcomeBlueprint({
+        instruction,
+        projectRoot: root,
+        executor: async () => {
+          calls++;
+          return SAMPLE_BLUEPRINT_JSON;
+        },
+      });
+      expect(bp).not.toBeNull();
+      expect(calls).toBe(chunkCount);
+    } finally {
+      if (prev === undefined) delete process.env.UAP_CREATIVITY_EXCHANGE;
+      else process.env.UAP_CREATIVITY_EXCHANGE = prev;
+    }
+  });
+
   it('fails soft (returns null) when the blueprint executor throws', async () => {
     const bp = await generateOutcomeBlueprint({
       instruction: 'Build something',
@@ -243,6 +329,9 @@ describe('outcome-blueprint (Option B1)', () => {
     const bp = await generateOutcomeBlueprint({
       instruction,
       projectRoot: root,
+      // creativityExchange: false — this test pins the chunk↔call mapping
+      // (call N produces chunk N's requirement), not the exchange.
+      creativityExchange: false,
       executor: async () => {
       call += 1;
       return JSON.stringify({
@@ -383,6 +472,9 @@ describe('outcome-blueprint (Option B1)', () => {
       const bp = await generateOutcomeBlueprint({
         instruction,
         projectRoot: root,
+        // creativityExchange: false — this test pins the CHUNK/merge contract
+        // (one call per chunk, chunk N's output = call N), not the exchange.
+        creativityExchange: false,
         executor: async () => {
           calls += 1;
           return makeSceneChunk(calls, counts);

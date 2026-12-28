@@ -157,12 +157,12 @@ export class ModelRouter {
     // Ensure we have at least the default models
     if (this.models.size === 0) {
       const defaultPlanner = ModelPresets['opus-4.6'];
-      const defaultExecutor = ModelPresets['qwen35-a3b'];
+      const defaultExecutor = ModelPresets['local-auto'];
       if (defaultPlanner) {
         this.models.set('opus-4.6', defaultPlanner);
       }
       if (defaultExecutor) {
-        this.models.set('qwen35-a3b', defaultExecutor);
+        this.models.set('local-auto', defaultExecutor);
       }
     }
   }
@@ -170,14 +170,14 @@ export class ModelRouter {
   private initializeRoles(): void {
     const roles = this.config.roles || {
       planner: 'opus-4.6',
-      executor: 'qwen35-a3b',
-      fallback: 'qwen35-a3b',
+      executor: 'local-auto',
+      fallback: 'local-auto',
     };
 
     this.roleAssignments.set('planner', roles.planner || 'opus-4.6');
-    this.roleAssignments.set('executor', roles.executor || 'qwen35-a3b');
+    this.roleAssignments.set('executor', roles.executor || 'local-auto');
     this.roleAssignments.set('reviewer', roles.reviewer || roles.planner || 'opus-4.6');
-    this.roleAssignments.set('fallback', roles.fallback || 'qwen35-a3b');
+    this.roleAssignments.set('fallback', roles.fallback || 'local-auto');
   }
 
   private validateRoleAssignments(): void {
@@ -479,8 +479,8 @@ export class ModelRouter {
 
     // Medium complexity → balanced approach (use configured executor)
     if (complexity === 'medium') {
-      const executorId = this.roleAssignments.get('executor') || 'qwen35-a3b';
-      const executor = this.models.get(executorId) || ModelPresets['qwen35-a3b'];
+      const executorId = this.roleAssignments.get('executor') || 'local-auto';
+      const executor = this.models.get(executorId) || ModelPresets['local-auto'];
       const fallbackId = this.roleAssignments.get('fallback');
       const fallback = fallbackId ? this.models.get(fallbackId) : undefined;
 
@@ -566,8 +566,8 @@ export class ModelRouter {
     }
 
     // Default to executor
-    const executorId = this.roleAssignments.get('executor') || 'qwen35-a3b';
-    const defaultExecutor = ModelPresets['qwen35-a3b'];
+    const executorId = this.roleAssignments.get('executor') || 'local-auto';
+    const defaultExecutor = ModelPresets['local-auto'];
     const executor = this.models.get(executorId) || defaultExecutor;
     const fallbackId = this.roleAssignments.get('fallback');
     const fallback = fallbackId ? this.models.get(fallbackId) : undefined;
@@ -686,16 +686,16 @@ export class ModelRouter {
   }
 
   /**
-   * Get default configuration with opus-4.6 for planning and qwen35 for execution
+   * Get default configuration with opus-4.6 for planning and local-auto for execution
    */
   public static getDefaultUAPConfig(): MultiModelConfig {
     return {
       enabled: true,
-      models: ['opus-4.6', 'qwen35-a3b', 'sonnet-4.6'],
+      models: ['opus-4.6', 'local-auto', 'sonnet-4.6'],
       roles: {
         planner: 'opus-4.6',
-        executor: 'qwen35-a3b',
-        fallback: 'qwen35-a3b',
+        executor: 'local-auto',
+        fallback: 'local-auto',
       },
       routingStrategy: 'balanced',
     };
@@ -715,10 +715,10 @@ export function createRouter(config: MultiModelConfig): ModelRouter {
 export function createCostOptimizedRouter(): ModelRouter {
   return new ModelRouter({
     enabled: true,
-    models: ['haiku', 'qwen35-a3b', 'opus-4.6'],
+    models: ['haiku', 'local-auto', 'opus-4.6'],
     roles: {
       planner: 'haiku',
-      executor: 'qwen35-a3b',
+      executor: 'local-auto',
       reviewer: 'haiku',
       fallback: 'opus-4.6',
     },

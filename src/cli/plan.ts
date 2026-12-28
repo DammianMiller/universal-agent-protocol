@@ -385,7 +385,7 @@ async function buildReviewExecutor(): Promise<LoopExecutor> {
   const { OpenAICompatClient } = await import('../models/openai-compat-client.js');
   const { ModelPresets } = await import('../models/types.js');
   const presetId =
-    process.env.UAP_PLAN_REVIEW_MODEL ?? process.env.UAP_DELIVER_MODEL ?? 'qwen35-a3b';
+    process.env.UAP_PLAN_REVIEW_MODEL ?? process.env.UAP_DELIVER_MODEL ?? 'local-auto';
   const model = ModelPresets[presetId];
   if (!model) {
     throw new Error(`unknown model preset '${presetId}'`);

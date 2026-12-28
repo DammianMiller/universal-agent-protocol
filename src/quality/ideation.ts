@@ -13,6 +13,11 @@
  *                      committed to, not a hedge stack (P48 rule 1). A
  *                      candidate carries a stance when it holds at least one
  *                      committed sentence and no more hedged than committed.
+ *   resistanceShare    fraction of candidates carrying committed push-back on
+ *                      a default framing — REJECTED/REFRAMED evidence (the
+ *                      disagreeable-synthesizer posture; extractor v3). A set
+ *                      where every candidate restates the obvious is
+ *                      agreement, not ideation.
  *   compositionDepth   mean sub-structure lines per candidate (sub-headings,
  *                      list items, bold-label part-lines like "**Stance:**")
  *                      — a candidate built of parts, not one flat paragraph
@@ -165,6 +170,22 @@ function carriesStance(prose: string): boolean {
   return committed >= 1 && committed >= hedged;
 }
 
+/** Resistance vocabulary — committed push-back on the obvious/default framing
+ *  (the disagreeable-synthesizer posture; Toyota pair-creativity study: the
+ *  exchange is ~80% more creative when the final speaker is low-agreeableness).
+ *  A candidate section carrying one of these markers REJECTED or REFRAMED
+ *  something; a set with none is agreement, not ideation. Deliberately
+ *  over-inclusive: a comparative "instead of X" IS a rejected alternative. */
+const RESISTANCE_RE =
+  /\b(reject\w*|refram\w*|instead of|rather than|the obvious|the tempting|the conventional|the default|fails? because|breaks? because|not merely|not just|unlike the)\b/gi;
+
+/** True when a section carries at least one resistance marker — evidence the
+ *  candidate argued against a default rather than restating it. */
+export function carriesResistance(prose: string): boolean {
+  RESISTANCE_RE.lastIndex = 0;
+  return RESISTANCE_RE.test(prose);
+}
+
 /**
  * Rank a plain idea list by measured novelty — mean Jaccard distance from
  * each idea to every other. The most distinct idea ranks first. This is the
@@ -210,6 +231,9 @@ export function extractIdeationVector(path: string): TierVector | null {
   const withStance = sections.filter((s) => carriesStance(s.prose)).length;
   const stanceShare = candidateCount > 0 ? withStance / candidateCount : 0;
 
+  const withResistance = sections.filter((s) => carriesResistance(s.prose)).length;
+  const resistanceShare = candidateCount > 0 ? withResistance / candidateCount : 0;
+
   const compositionDepth =
     candidateCount > 0
       ? sections.reduce((n, s) => n + s.subLines, 0) / candidateCount
@@ -233,6 +257,7 @@ export function extractIdeationVector(path: string): TierVector | null {
 
   const scalars: Record<string, number> = {
     stanceShare: r5(stanceShare),
+    resistanceShare: r5(resistanceShare),
     compositionDepth: r5(compositionDepth),
     topicDiversity: r5(topicDiversity),
     ideaDistance: r5(ideaDistance),
@@ -241,8 +266,8 @@ export function extractIdeationVector(path: string): TierVector | null {
   };
 
   return {
-    // The class's own extractor version (v2: format-aware composition
-    // depth), not the global baseline — this vector's semantics are what
+    // The class's own extractor version (v3: added the resistanceShare
+    // axis), not the global baseline — this vector's semantics are what
     // the class version names, and extractorVersionFor is the source of
     // truth the tier staleness check compares against.
     extractorVersion: extractorVersionFor('ideation-outcome'),

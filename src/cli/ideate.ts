@@ -1,7 +1,7 @@
 import chalk from 'chalk';
 import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync } from 'fs';
 import { join } from 'path';
-import { rankIdeasByNovelty } from '../quality/ideation.js';
+import { carriesResistance, rankIdeasByNovelty } from '../quality/ideation.js';
 import { corpusNovelty } from '../quality/ideation-corpus.js';
 
 export interface IdeateOptions {
@@ -180,6 +180,11 @@ export async function ideateIdeas(name: string, options: IdeateOptions = {}): Pr
       corpus = null;
     }
   }
+  // Resistance overlay (creativity-collider): fraction of candidates with
+  // committed push-back on a default framing. A set with none is agreement,
+  // not ideation — the measured gate on the disagreeable-synthesizer exchange.
+  const resistance = ideas.map((idea) => carriesResistance(idea));
+  const resistanceShare = ideas.length > 0 ? resistance.filter(Boolean).length / ideas.length : 0;
   if (options.json) {
     const ranked = rankIdeasByNovelty(ideas);
     const corpusRanked = corpus
@@ -196,6 +201,13 @@ export async function ideateIdeas(name: string, options: IdeateOptions = {}): Pr
           // Plan F: the judge proposes, the measured distance decides —
           // rank by mean lexical distance to the other candidates.
           novelty_rank: ranked.map((r) => ({ index: r.index, novelty: r.novelty })),
+          // Creativity-collider axis: share of candidates carrying
+          // committed push-back on a default framing.
+          resistance: {
+            share: Number(resistanceShare.toFixed(3)),
+            count: resistance.filter(Boolean).length,
+            per_idea: resistance,
+          },
           // The retread axis: nearest-prior-art distance per candidate
           // (1 = no nearby prior solution; near 0 = the corpus has this).
           ...(corpus
@@ -230,6 +242,13 @@ export async function ideateIdeas(name: string, options: IdeateOptions = {}): Pr
     const oneLine = r.idea.replace(/\s+/g, ' ').slice(0, 70);
     console.log(`    ${chalk.cyan(`#${r.index + 1}`)} distance ${r.novelty.toFixed(3)} — ${oneLine}${r.idea.length > 70 ? '…' : ''}`);
   });
+  const resistCount = resistance.filter(Boolean).length;
+  console.log(
+    chalk.dim(
+      `  Resistance (push-back on a default framing): ${resistCount}/${ideas.length} candidates (${Math.round(resistanceShare * 100)}%)` +
+        (resistCount === 0 ? ' — none argued against the obvious' : '')
+    )
+  );
   if (corpus) {
     console.log(chalk.dim(`  Corpus-novelty (prior-art distance, ${corpus.collections.join(' + ')}): mean ${corpus.mean?.toFixed(3)}, closest ${corpus.min?.toFixed(3)}`));
     corpus.perCandidate!

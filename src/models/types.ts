@@ -675,15 +675,15 @@ export const MultiModelConfigSchema = z.object({
         ModelConfigSchemaModels, // Full custom config
       ])
     )
-    .default(['opus-4.6', 'qwen35-a3b']),
+    .default(['opus-4.6', 'local-auto']),
 
   // Role assignments
   roles: z
     .object({
       planner: z.string().default('opus-4.6'),
-      executor: z.string().default('qwen35-a3b'),
+      executor: z.string().default('local-auto'),
       reviewer: z.string().optional(),
-      fallback: z.string().default('qwen35-a3b'),
+      fallback: z.string().default('local-auto'),
     })
     .optional(),
 

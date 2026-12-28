@@ -94,7 +94,7 @@ function pickAdapter(name: string, model: string): AgentAdapter {
 export async function benchPairedCommand(options: BenchPairedOptions = {}): Promise<void> {
   const suiteDir = resolve(options.suite ?? DEFAULT_SUITE);
   const adapterName = options.adapter ?? 'mock';
-  const model = options.model ?? process.env.UAP_BENCH_MODEL ?? 'qwen35-a3b';
+  const model = options.model ?? process.env.UAP_BENCH_MODEL ?? 'local-auto';
   const epochs = Math.max(1, parseInt(options.epochs ?? '5', 10));
   // Default to the inference backend's slot budget rather than a fixed 4: every
   // cell is a model call, so a fixed number either queues cells behind each

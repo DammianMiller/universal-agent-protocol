@@ -13,7 +13,7 @@ import {
   rankIdeasByNovelty,
   sectionsOf,
 } from '../../src/quality/ideation.js';
-import { resolveClass, storeArtifactAnchor } from '../../src/quality/classes.js';
+import { resolveClass, storeArtifactAnchor, extractorVersionFor } from '../../src/quality/classes.js';
 import { renderIdeasMarkdown } from '../../src/cli/ideate.js';
 
 let tmp: string;
@@ -167,6 +167,36 @@ We choose the bounded interpretation.
   });
 });
 
+describe('resistanceShare (creativity-collider gate, extractor v3)', () => {
+  it('measures the share of candidates carrying committed push-back', () => {
+    const doc = `# Preamble
+
+## Candidate 1: work stealing
+
+REJECTED: the obvious queue-per-worker design — it serializes on lock contention. Use a work-stealing deque instead.
+
+## Candidate 2: invalidate on write
+
+Rather than scaling the cache TTL, invalidate on write: the default framing fails because staleness compounds.
+
+## Candidate 3: maybe cache
+
+We might perhaps consider exploring caching, potentially, if desired.
+`;
+    const v = extractIdeationVector(writeDoc('resist.md', doc));
+    expect(v?.scalars.resistanceShare).toBeCloseTo(2 / 3, 2);
+  });
+
+  it('stays zero for a set that restates the obvious in unison', () => {
+    const v = extractIdeationVector(writeDoc('agree.md', CLUSTERED_DOC));
+    expect(v?.scalars.resistanceShare).toBe(0);
+  });
+
+  it('bumps the ideation-outcome extractor version to v3 (v2 vectors go stale)', () => {
+    expect(extractorVersionFor('ideation-outcome')).toBe(3);
+  });
+});
+
 describe('extractIdeationVector (plan F axes)', () => {
   it('measures stance, composition, diversity and distance on a healthy set', () => {
     const v = extractIdeationVector(writeDoc('good.md', GOOD_DOC));
@@ -209,17 +239,19 @@ describe('extractIdeationVector (plan F axes)', () => {
 describe('ideation-outcome registry entry (plan F)', () => {
   const spec = resolveClass('ideation-outcome');
 
-  it('registers the four axes with their fail directions', () => {
+  it('registers the five axes with their fail directions', () => {
     expect(spec.cls).toBe('ideation-outcome');
     expect(spec.artifact).toMatch(/ideation document/);
     expect(Object.keys(spec.axes).sort()).toEqual([
       'compositionDepth',
       'ideaDistance',
+      'resistanceShare',
       'stanceShare',
       'topicDiversity',
     ]);
     expect(spec.axes.stanceShare.direction).toBe('min');
     expect(spec.axes.ideaDistance.direction).toBe('min');
+    expect(spec.axes.resistanceShare.direction).toBe('min');
   });
 
   it('declares a warm sampling profile — exploration IS the outcome', () => {
