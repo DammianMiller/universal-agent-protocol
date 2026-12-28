@@ -27,7 +27,7 @@ import {
 } from '../../src/placement/ledger.js';
 import type { PlacementOption } from '../../src/placement/admission.js';
 import type { ModelRegistry } from '../../src/placement/registry.js';
-import type { EnforceResult } from '../../src/placement/enforce.js';
+import { defaultEnforceDeps, type EnforceResult } from '../../src/placement/enforce.js';
 
 let dir: string;
 afterAll(() => {
@@ -202,6 +202,46 @@ describe('autoOptionFor', () => {
     });
     await waitUntil(() => autoOptionFor([option('load_alongside', 'm')], { enabled: true, allow_displace: [] }, 'm') !== null);
     expect(autoOptionFor([option('load_alongside', 'm')], { enabled: true, allow_displace: [] }, 'm')).not.toBeNull();
+  });
+
+  it('a failed load defaults to reloading the previously unloaded model (operator directive 2026-12-28)', async () => {
+    // The 22:13 incident shape: the victim arm was stopped externally, the
+    // auto load for the new model failed, and the fleet stayed dark. The
+    // failure path must restart the most recently unloaded unit best-effort
+    // and annotate the pending entry with what it brought back.
+    dir = mkdtempSync(join(tmpdir(), 'placement-auto-'));
+    const ledgerPath = join(dir, 'placement.json');
+    seededPending(ledgerPath, 'plc-eeeeee', 'm');
+    withLedger(ledgerPath, (l) => {
+      l.recently_unloaded = [
+        {
+          model: 'qwen3.8-27b',
+          config: 'cfg',
+          device: 'gpu0',
+          unit: 'uap-llama-server',
+          at: new Date().toISOString(),
+        },
+      ];
+    });
+    const started: string[] = [];
+    const failing = async (): Promise<EnforceResult> => ({ ok: false, steps: [], error: 'boom' });
+    scheduleAutoResolution(registry, 'm', option('load_alongside', 'm'), 'plc-eeeeee', {
+      ledgerPath,
+      enforce: failing,
+      deps: {
+        ...defaultEnforceDeps(),
+        isUnitActive: () => false,
+        startUnit: async (u: string) => {
+          started.push(u);
+        },
+      },
+    });
+    await waitUntil(() => started.length > 0);
+    expect(started).toEqual(['uap-llama-server']);
+    await waitUntil(
+      () => loadLedger(ledgerPath).pending.find((p) => p.id === 'plc-eeeeee')?.rolled_back_to !== undefined,
+    );
+    expect(loadLedger(ledgerPath).pending.find((p) => p.id === 'plc-eeeeee')?.rolled_back_to).toBe('qwen3.8-27b/cfg');
   });
 });
 
