@@ -5702,7 +5702,7 @@ async def _maybe_recheck_context_window() -> None:
     Handles server restarts with different --ctx-size mid-session.
     Non-blocking: skips if the check interval hasn't elapsed.
     """
-    global default_context_window, _last_ctx_recheck_ts, _context_window_measured
+    global default_context_window, _last_ctx_recheck_ts, _context_window_measured, _upstream_slot_count
     now = time.time()
     if now - _last_ctx_recheck_ts < _CTX_RECHECK_INTERVAL:
         return
@@ -5717,6 +5717,9 @@ async def _maybe_recheck_context_window() -> None:
             slots = resp.json()
             if slots and isinstance(slots, list):
                 n_ctx = slots[0].get("n_ctx", 0)
+                # Lanes follow the engine, not the boot-time snapshot:
+                # every successful /slots recheck feeds the slot tracker.
+                _track_slot_count_change(len(slots))
     except Exception:
         pass  # Non-critical, will retry next interval
     if n_ctx <= 0:
@@ -7085,6 +7088,52 @@ def _effective_concurrency_limit() -> int:
     if PROXY_CONCURRENCY_EXPLICIT:
         return PROXY_CONCURRENCY_LIMIT
     return max(1, _upstream_slot_count)
+
+
+def _rebind_upstream_semaphores() -> None:
+    """Swap in semaphores sized to the current effective concurrency limit.
+
+    Race-free at lifespan start (no requests in flight). Mid-serving — the
+    periodic slot recheck — holders release the old semaphore as their
+    requests finish and waiters queued on it proceed in order, while new
+    requests take the resized one: a bounded transient over/under-admission
+    that drains with the old generation. The per-target map is dropped so
+    the next _semaphore_for call lazily rebuilds at the new limit.
+    """
+    global upstream_semaphore
+    upstream_semaphore = asyncio.Semaphore(_effective_concurrency_limit())
+    _upstream_semaphores.clear()
+
+
+def _track_slot_count_change(new_count: int) -> None:
+    """Update the slot count from a /slots probe and re-bind the lanes.
+
+    The lanes follow the ENGINE, not the boot-time snapshot: an operator
+    restarting the server with a different --parallel (or a placement
+    controller moving traffic to an arm with a different slot count) must
+    retune the proxy without a proxy restart. An explicit
+    PROXY_CONCURRENCY_LIMIT still pins — the change is logged, not applied.
+    """
+    global _upstream_slot_count
+    if new_count <= 0 or new_count == _upstream_slot_count:
+        return
+    old = _upstream_slot_count
+    _upstream_slot_count = new_count
+    if PROXY_CONCURRENCY_EXPLICIT:
+        logger.info(
+            "CONCURRENCY: engine slots changed %d -> %d; PROXY_CONCURRENCY_LIMIT=%d pinned, lanes unchanged",
+            old,
+            new_count,
+            PROXY_CONCURRENCY_LIMIT,
+        )
+        return
+    _rebind_upstream_semaphores()
+    logger.info(
+        "CONCURRENCY: engine slots changed %d -> %d; lanes auto-matched "
+        "(set PROXY_CONCURRENCY_LIMIT to pin)",
+        old,
+        new_count,
+    )
 
 # ---------------------------------------------------------------------------
 # Model placement admission (docs/specs/operator-model-placement.md §4.3)
