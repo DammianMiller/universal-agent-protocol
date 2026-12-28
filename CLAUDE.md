@@ -9,6 +9,41 @@ coding agent on this project, NOT a per-agent memory file. Use it, not a local o
 - **Status**: `uap memory status`.
 
 Recent UAP memories (auto-mirrored — do not hand-edit; refresh with `uap memory bridge`):
+  - (goal, i9) basalt-fn-bf16ple LIVE 2026-12-20 (:8080, alias qwen3.8-flash-next-bf16-engram-basalt; strata-nvfp4 stopped). KEY POSTURE LESSON: for the 95
+  - (goal, i9) basalt-BF16-engram VERDICT REVERSED to YES (supersedes earlier NO): basalt 0.9.0 reads BF16 PLE rows natively (ngram.hpp PleFormat::BF16; lo
+  - (goal, i9) sevo3 wall-extension campaign final (910e6837, same binary as sevo2, wall 225→330min): 3/5 = 60% (r1/r3/r5 ACCEPT 7/7, r4 6/7 P6-game-over, 
+  - (goal, i9) sevo2 uplift campaign final (feature/102-sevo2-uplift, 6c4c23a4): uap-agile 1/5 = 20% (r9 ACCEPT 7/7 — the uplifted stack cleared the full f
+  - (goal, i9) sevo-bench sevo1 FINAL: uap-agile 1/5 (r3 ACCEPT 7/7; r4 FAIL P6; r5 FAIL P4-P7), raw 5/5, se-style 5/5. Thresholds: harness-lift NOT MET, u
+  - (goal, i9) sevo-bench uap-agile r3 = ACCEPT 7/7 frozen probes (incl P5 score-increments, P6 game-over) on feature/100-sevo-bench dist 2.100.2. Fix chai
+  - (goal, i9) CONTINUATION uap-fd4940f8 v2.100.0 2026-12-10T02:02: queue recovery now uses descriptor-anchored atomic exchange (Linux renameat2/Darwin ren
+  - (goal, i9) CONTINUATION uap-fd4940f8 2026-12-10: final 15-file candidate uses Node built-in IPC socketpair, not FIFOs, after reviewer confirmed fd0 cha
+
+Read and write here so every agent compounds the same knowledge instead of siloed recall.
+<!-- UAP-MEMORY-BRIDGE:END -->
+
+<!-- CLAUDE.md v2.3.0 - 34 Model Outcome Success Optimizations + Hooks Enforcement -->
+<!-- Optimizations #22-27: Template Compression, Structured Iteration, Inline Domain Knowledge, Early Impossibility Exit, Conditional Context, Remove Emphasis Theater -->
+<!-- Optimizations #28-34: Mandatory Verifier Loop, Decoder-First Gate, Context Stripping, Environment Check, Schema Diff, State Protection, Conditional Domain -->
+
+<!-- ENFORCEMENT_CHECKS: SESSION_START,DECISION_LOOP,MANDATORY_WORKTREE,PARALLEL_REVIEW,SCHEMA_DIFF,GATES,HOOK_INCLUDES,PATTERN_ROUTER,VALIDATE_PLAN -->
+<!-- TEMPLATE_VERSION: 2.3.0 -->
+<!-- LAST_VALIDATED: 2026-03-09 -->
+
+@hooks-session-start.md
+@PreCompact.md
+
+<!-- Custom Sections (preserved from existing file) -->
+
+## Memory — managed by UAP (unified, cross-agent)
+
+Your persistent memory is the **UAP memory system** — ONE store shared by every
+coding agent on this project, NOT a per-agent memory file. Use it, not a local one:
+
+- **Recall FIRST** on non-trivial work: `uap memory query "<topic>"` (semantic long-term search).
+- **Store** durable facts/decisions/lessons: `uap memory store "<fact>"`.
+- **Status**: `uap memory status`.
+
+Recent UAP memories (auto-mirrored — do not hand-edit; refresh with `uap memory bridge`):
   - (goal, i8) Swift 1.5 IQ3_S A/B trial LIVE since 2026-10-17: uap-strata-server.service runs strata-swift-iq3_s.json (Swift-1.5-Qwen3.8-Flash-Next-GSQ-RC
   - (goal, i8) opencode+qwen loop/stop uplift shipped on feature/362-loop-steer-uplift (commit 803cf937, tag v2.34.0, PR #856): ERROR-LOOP moved to tail-us
   - (goal, i8) Loop-steer uplift shipped on feature/362-loop-steer-uplift (commit 84da6cfe, tag v2.33.0): proxy LOCKSTEP_CLASS_FIXES known-fix table + trai
@@ -33,6 +68,8 @@ Read and write here so every agent compounds the same knowledge instead of siloe
 @PreCompact.md
 
 <!-- Custom Sections (preserved from existing file) -->
+
+---
 
 ## Memory — managed by UAP (unified, cross-agent)
 
@@ -68,6 +105,8 @@ Read and write here so every agent compounds the same knowledge instead of siloe
 @PreCompact.md
 
 <!-- Custom Sections (preserved from existing file) -->
+
+---
 
 ---
 
@@ -107,9 +146,13 @@ Read and write here so every agent compounds the same knowledge instead of siloe
 
 ---
 
+---
+
 ## COMPLETION GATES - MANDATORY
 
 Completion gates are MANDATORY and must be verified minimum 3 times before claiming done.
+
+---
 
 ---
 
@@ -137,6 +180,8 @@ baseline is a deliberate act — do it only with reviewer sign-off. External
 tools are optional: missing ones skip their metric with a warning; the
 built-in scanner (LOC, complexity, any-types) always runs. Escape hatch:
 `UAP_QUALITY_GATE_OFF=1`.
+
+---
 
 ---
 
@@ -237,6 +282,8 @@ No exceptions for "small changes", "just docs", or "version bumps".
 
 ---
 
+---
+
 ## PRE-EDIT BUILD GATE [REQUIRED — .ts files only]
 
 Before editing any `.ts` file, run `npm run build` to confirm the project compiles.
@@ -246,6 +293,8 @@ If the build fails, fix the error before making any further edits.
 - Prefer atomic file writes over multiple incremental edits for complex changes
 - Always read the target region + surrounding context before editing to ensure unique anchors
 - Never leave the project in a broken build state between edits
+
+---
 
 ---
 
@@ -366,10 +415,14 @@ Run verification at least: before changes, after changes, and after all fixes.
 
 ---
 
+---
+
 ## PATTERN ROUTER
 
 The pattern router automatically matches tasks to execution patterns from `.factory/patterns/index.json`.
 Critical patterns P12 (Output Existence) and P35 (Decoder-First) are always enforced.
+
+---
 
 ---
 
@@ -488,9 +541,13 @@ Before any code change can proceed, these gates must pass in order:
 
 ---
 
+---
+
 ## PLAN VALIDATION [REQUIRED — non-trivial tasks]
 
 After generating any implementation plan, prompt for user validation before proceeding.
+
+---
 
 ---
 
@@ -620,12 +677,16 @@ npm run version:major   # breaking changes (feat! or BREAKING CHANGE)
 
 ---
 
+---
+
 ## SESSION ANALYSIS [REQUIRED]
 
 Before ending a session, document:
 - Completed tasks
 - Incomplete/stopped work with reasons
 - Pattern observations (sudden stops, blockers)
+
+---
 
 ---
 
