@@ -1734,8 +1734,8 @@ async function installOmpHooks(cwd: string): Promise<void> {
       },
       modelRouting: {
         planner: 'opus-4.6',
-        executor: 'qwen35-a3b',
-        fallback: 'qwen35-a3b',
+        executor: 'local-auto',
+        fallback: 'local-auto',
         strategy: 'balanced',
       },
     },

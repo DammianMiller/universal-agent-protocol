@@ -17,6 +17,7 @@
 import type { LoopExecutor } from './convergence-loop.js';
 import type { StrategySeed } from './explorer.js';
 import { DEFAULT_STRATEGY_SEEDS, MAX_CANDIDATES } from './explorer.js';
+import { creativityExchangeEnabled, runColliderExchange } from './creativity-collider.js';
 
 export interface IdeationOptions {
   /** Number of seeds to request (default 4, capped at MAX_CANDIDATES) */
@@ -25,6 +26,10 @@ export interface IdeationOptions {
    * Local-model completions are occasionally empty/degenerate (proxy no-tool
    * turns, sampling flukes); one retry recovers most of them. */
   attempts?: number;
+  /** Run the disagreeable-synthesizer exchange over the builder's seeds
+   * (creativity-collider). Default resolves UAP_CREATIVITY_EXCHANGE
+   * (itself default on); false skips the second pass entirely. */
+  exchange?: boolean;
 }
 
 const DEFAULT_SEED_COUNT = 4;
@@ -91,18 +96,40 @@ export async function generateStrategySeeds(
 ): Promise<StrategySeed[]> {
   const count = Math.min(MAX_CANDIDATES, Math.max(2, options.count ?? DEFAULT_SEED_COUNT));
   const attempts = Math.max(1, options.attempts ?? DEFAULT_ATTEMPTS);
+  let builderRaw = '';
+  let seeds: StrategySeed[] = [];
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
-      const raw = await executor(buildIdeationPrompt(instruction, count));
-      const seeds = parseSeedArray(raw);
+      builderRaw = await executor(buildIdeationPrompt(instruction, count));
+      seeds = parseSeedArray(builderRaw);
       // Require at least two usable seeds — one seed defeats the purpose of
       // divergent exploration and signals a degenerate model response.
-      if (seeds.length >= 2) return seeds.slice(0, count);
+      if (seeds.length >= 2) break;
     } catch {
       // fall through to retry / defaults
     }
   }
-  return DEFAULT_STRATEGY_SEEDS;
+  if (seeds.length < 2) return DEFAULT_STRATEGY_SEEDS;
+
+  // Disagreeable-synthesizer exchange (creativity-collider): the builder's
+  // seeds die here if they are the cluster center — the synthesizer rejects
+  // the generic, reframes the timid, and keeps the final word. Fail-soft: an
+  // unusable synthesis returns the builder's seeds untouched.
+  if (options.exchange ?? creativityExchangeEnabled()) {
+    const exchange = await runColliderExchange({
+      task: instruction,
+      builderPrompt: buildIdeationPrompt(instruction, count),
+      builderOutput: builderRaw,
+      executor,
+      enabled: true,
+      artifactContract:
+        'a JSON array of exactly ' + count +
+        ' objects: [{"id": "<kebab-case-slug>", "hint": "STRATEGY: <one or two imperative sentences>"}] — no commentary outside the array',
+    });
+    const synthesized = parseSeedArray(exchange.final);
+    if (synthesized.length >= 2) return synthesized.slice(0, count);
+  }
+  return seeds.slice(0, count);
 }
 
 /**

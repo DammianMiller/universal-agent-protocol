@@ -121,7 +121,9 @@ describe('generateStrategySeeds retry', () => {
       return '[{"id":"grid-first","hint":"STRATEGY: a"},{"id":"loop-first","hint":"STRATEGY: b"}]';
     };
     const { generateStrategySeeds } = await import('../../src/delivery/ideation.js');
-    const seeds = await generateStrategySeeds('task', executor);
+    // exchange: false — this test pins the RETRY contract (2 calls), not the
+    // collider's second pass.
+    const seeds = await generateStrategySeeds('task', executor, { exchange: false });
     expect(calls).toBe(2);
     expect(seeds.map((s) => s.id)).toEqual(['grid-first', 'loop-first']);
   });
@@ -137,6 +139,85 @@ describe('generateStrategySeeds retry', () => {
     const seeds = await generateStrategySeeds('task', executor, { attempts: 3 });
     expect(calls).toBe(3);
     expect(seeds).toBe(DEFAULT_STRATEGY_SEEDS);
+  });
+});
+
+describe('generateStrategySeeds × disagreeable synthesizer (creativity-collider)', () => {
+  const BUILDER = JSON.stringify([
+    { id: 'queue', hint: 'STRATEGY: Add a queue.' },
+    { id: 'cache', hint: 'STRATEGY: Add a cache.' },
+  ]);
+  const SYNTH = JSON.stringify([
+    {
+      id: 'steal',
+      hint: 'STRATEGY: Work-stealing deque — REJECTED the queue: it serializes on lock contention.',
+    },
+    {
+      id: 'invalidate',
+      hint: 'STRATEGY: Invalidate on write rather than scaling TTL — the default framing fails because staleness compounds.',
+    },
+  ]);
+
+  it('gives the synthesizer the final word over the builder seeds', async () => {
+    const calls: string[] = [];
+    const executor = async (prompt: string): Promise<string> => {
+      calls.push(prompt);
+      return calls.length === 1 ? BUILDER : SYNTH;
+    };
+    const seeds = await generateStrategySeeds('make it fast', executor);
+    expect(calls).toHaveLength(2);
+    expect(seeds.map((s) => s.id)).toEqual(['steal', 'invalidate']);
+    // The synthesizer's prompt carries the builder's raw output.
+    expect(calls[1]).toContain('Add a queue.');
+  });
+
+  it('falls back to the builder seeds when the synthesis does not parse', async () => {
+    let calls = 0;
+    const executor = async (): Promise<string> => {
+      calls++;
+      return calls === 1 ? BUILDER : 'no json here';
+    };
+    const seeds = await generateStrategySeeds('task', executor);
+    expect(seeds.map((s) => s.id)).toEqual(['queue', 'cache']);
+  });
+
+  it('falls back to the builder seeds when the synthesis ships fewer than two usable seeds', async () => {
+    let calls = 0;
+    const executor = async (): Promise<string> => {
+      calls++;
+      return calls === 1 ? BUILDER : '[{"id": "solo", "hint": "STRATEGY: only one."}]';
+    };
+    const seeds = await generateStrategySeeds('task', executor);
+    expect(seeds.map((s) => s.id)).toEqual(['queue', 'cache']);
+  });
+
+  it('honors exchange: false with a single executor call', async () => {
+    let calls = 0;
+    const executor = async (): Promise<string> => {
+      calls++;
+      return BUILDER;
+    };
+    const seeds = await generateStrategySeeds('task', executor, { exchange: false });
+    expect(calls).toBe(1);
+    expect(seeds.map((s) => s.id)).toEqual(['queue', 'cache']);
+  });
+
+  it('skips the exchange when UAP_CREATIVITY_EXCHANGE=0', async () => {
+    const prev = process.env.UAP_CREATIVITY_EXCHANGE;
+    process.env.UAP_CREATIVITY_EXCHANGE = '0';
+    try {
+      let calls = 0;
+      const executor = async (): Promise<string> => {
+        calls++;
+        return BUILDER;
+      };
+      const seeds = await generateStrategySeeds('task', executor);
+      expect(calls).toBe(1);
+      expect(seeds.map((s) => s.id)).toEqual(['queue', 'cache']);
+    } finally {
+      if (prev === undefined) delete process.env.UAP_CREATIVITY_EXCHANGE;
+      else process.env.UAP_CREATIVITY_EXCHANGE = prev;
+    }
   });
 });
 

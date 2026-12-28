@@ -2410,7 +2410,7 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
     tierRoute?.model ??
     cfgModel ??
     process.env.UAP_DELIVER_MODEL ??
-    'qwen35-a3b';
+    'local-auto';
   if (tierRoute && !options.dryRun) {
     console.log(
       chalk.cyan(

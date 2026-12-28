@@ -39,11 +39,11 @@ function getMultiModelConfig(config: AgentContextConfig | null): MultiModelConfi
   // Return default config
   return MultiModelSchema.parse({
     enabled: true,
-    models: ['opus-4.6', 'qwen35-a3b'],
+    models: ['opus-4.6', 'local-auto'],
     roles: {
       planner: 'opus-4.6',
-      executor: 'qwen35-a3b',
-      fallback: 'qwen35-a3b',
+      executor: 'local-auto',
+      fallback: 'local-auto',
     },
     routingStrategy: 'balanced',
   });
@@ -82,13 +82,13 @@ async function statusCommand(): Promise<void> {
   console.log(chalk.bold('Role Assignments:'));
   const roles = mmConfig.roles || {
     planner: 'opus-4.6',
-    executor: 'qwen35-a3b',
-    fallback: 'qwen35-a3b',
+    executor: 'local-auto',
+    fallback: 'local-auto',
   };
   console.log(`  Planner:  ${chalk.green(roles.planner || 'opus-4.6')}`);
-  console.log(`  Executor: ${chalk.blue(roles.executor || 'qwen35-a3b')}`);
+  console.log(`  Executor: ${chalk.blue(roles.executor || 'local-auto')}`);
   console.log(`  Reviewer: ${chalk.yellow(roles.reviewer || roles.planner || 'opus-4.6')}`);
-  console.log(`  Fallback: ${chalk.red(roles.fallback || 'qwen35-a3b')}`);
+  console.log(`  Fallback: ${chalk.red(roles.fallback || 'local-auto')}`);
   console.log();
 
   if (mmConfig.costOptimization?.enabled) {
@@ -242,8 +242,8 @@ async function compareCommand(): Promise<void> {
       name: 'Cost Optimized',
       config: {
         enabled: true,
-        models: ['haiku', 'qwen35-a3b', 'opus-4.6'],
-        roles: { planner: 'haiku', executor: 'qwen35-a3b', fallback: 'opus-4.6' },
+        models: ['haiku', 'local-auto', 'opus-4.6'],
+        roles: { planner: 'haiku', executor: 'local-auto', fallback: 'opus-4.6' },
         routingStrategy: 'cost-optimized',
         costOptimization: {
           enabled: true,
@@ -257,8 +257,8 @@ async function compareCommand(): Promise<void> {
       name: 'Balanced',
       config: {
         enabled: true,
-        models: ['opus-4.6', 'sonnet-4.6', 'qwen35-a3b'],
-        roles: { planner: 'opus-4.6', executor: 'qwen35-a3b', fallback: 'sonnet-4.6' },
+        models: ['opus-4.6', 'sonnet-4.6', 'local-auto'],
+        roles: { planner: 'opus-4.6', executor: 'local-auto', fallback: 'sonnet-4.6' },
         routingStrategy: 'balanced',
       },
     },
@@ -277,7 +277,7 @@ async function compareCommand(): Promise<void> {
     const plan = await planner.createPlan(sampleTask);
 
     const plannerModel = config.roles?.planner || 'opus-4.6';
-    const executorModel = config.roles?.executor || 'qwen35-a3b';
+    const executorModel = config.roles?.executor || 'local-auto';
 
     console.log(
       `${name.padEnd(20)} | ` +
@@ -362,13 +362,13 @@ async function selectCommand(options: { save?: boolean }): Promise<void> {
   console.log('Current Configuration:');
   const roles = mmConfig.roles || {
     planner: 'opus-4.6',
-    executor: 'qwen35-a3b',
-    fallback: 'qwen35-a3b',
+    executor: 'local-auto',
+    fallback: 'local-auto',
   };
   console.log(`  Planner:  ${chalk.green(roles.planner)}`);
   console.log(`  Executor: ${chalk.blue(roles.executor)}`);
   console.log(`  Reviewer: ${chalk.yellow(roles.reviewer || roles.planner || 'opus-4.6')}`);
-  console.log(`  Fallback: ${chalk.red(roles.fallback || 'qwen35-a3b')}`);
+  console.log(`  Fallback: ${chalk.red(roles.fallback || 'local-auto')}`);
   console.log();
 
   // Show available presets

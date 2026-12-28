@@ -269,7 +269,7 @@ describe('Factory Functions', () => {
       const models = router.getAllModels();
 
       expect(models.some(m => m.id === 'haiku')).toBe(true);
-      expect(models.some(m => m.id === 'qwen35-a3b')).toBe(true);
+      expect(models.some(m => m.id === 'local-auto')).toBe(true);
     });
   });
 

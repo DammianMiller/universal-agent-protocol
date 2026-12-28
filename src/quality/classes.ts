@@ -259,6 +259,12 @@ const IDEATION_AXES: Record<string, AxisSpec> = {
       low: 'novelty: separate the candidates — nearest-neighbor distance at the floor means the set clusters on one idea (the hivemind failure the open-collider exists to break); vary mechanism, domain, or scale until each candidate is measurably apart',
     },
   },
+  resistanceShare: {
+    direction: 'min',
+    directives: {
+      low: 'resistance: no candidate pushed back on a default framing — the set restates the obvious in unison (agreement, not ideation; Toyota pair-creativity: the final speaker being the disagreeable synthesizer is what lifts creative output ~80%). For each candidate, name the conventional take it rejects and what replaces it',
+    },
+  },
 };
 
 /* ------------------------------- registry -------------------------------- */
@@ -377,6 +383,12 @@ export function extractorVersionFor(cls: string): number {
   // A class whose measurement definition changes bumps ONLY its version —
   // stored tiers of other classes must not go stale by association.
   //
+  // ideation-outcome v3 (2026-12-28, creativity uplift): added the
+  // resistanceShare axis — fraction of candidates carrying committed
+  // push-back on a default framing (the disagreeable-synthesizer posture).
+  // Pre-v3 vectors have no resistanceShare measurement at all; re-anchor
+  // ideation tiers measured before v3.
+  //
   // ideation-outcome v2 (2026-11-26, wave 6 item 5): compositionDepth became
   // format-aware — bold-label part-lines ("**Stance:** …", the shape
   // free-form ideation actually emits) count as sub-structure alongside
@@ -386,6 +398,6 @@ export function extractorVersionFor(cls: string): number {
   // tiers measured before v2. Every other class is unchanged at v1: the
   // visual pipeline is unchanged since 0.1, and
   // api-behavior/bench-score/doc-style start at v1.
-  if (cls === 'ideation-outcome') return 2;
+  if (cls === 'ideation-outcome') return 3;
   return 1;
 }
