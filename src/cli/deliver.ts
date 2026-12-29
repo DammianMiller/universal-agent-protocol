@@ -426,6 +426,10 @@ import { runDeployDevLadder } from '../delivery/deploy-dev-gate.js';
 import { commitPushAndWatch } from '../delivery/ci-watcher.js';
 import type { DeployEnvironment } from '../delivery/ci-watcher.js';
 import { snapshotTree, restoreTreeScoped, disposeSnapshot } from '../delivery/snapshot.js';
+import { deriveUnitPlan } from '../delivery/unit-plan.js';
+import { attachUnitController, createUnitController, unitLedgerPath } from '../delivery/unit-controller.js';
+import { summarizeUnitRecords, type UnitLoopAdapter, type UnitMode } from '../delivery/unit-types.js';
+import { createUnitProbe } from '../delivery/unit-probe.js';
 import { snapshotProtection } from '../delivery/spec-imports.js';
 import { listGateConfigFiles } from '../delivery/applier.js';
 import { OpenAICompatClient, setModelCallProgress } from '../models/openai-compat-client.js';
@@ -497,6 +501,14 @@ export interface DeliverOptions {
   allowBash?: boolean;
   /** `--keep-best`: revert the project if deliver ends with a worse gate score than baseline. */
   keepBest?: boolean;
+  /** `--units`: build one object at a time, sequenced from the blueprint.
+   *  commander sets false on --no-units. Default OFF: non-unit runs are unchanged. */
+  units?: boolean;
+  /** `--unit-block`: revert a unit turn that regresses its own measurement.
+   *  commander sets false on --no-unit-block (the --no-keep-best shape). */
+  unitBlock?: boolean;
+  /** `--unit-turns <n>`: turn budget per unit before it is cut as incomplete. */
+  unitTurns?: string;
   candidates?: string;
   critic?: boolean;
   practices?: boolean;
@@ -3830,6 +3842,11 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
     );
   };
 
+  // Unit mode (one object at a time): the plan derived from the blueprint's
+  // subsystems, armed below only when --units is passed. Declared here because
+  // the blueprint block that fills it runs after the loop config is built.
+  let unitPlan: ReturnType<typeof deriveUnitPlan> = null;
+  let unitAdapter: UnitLoopAdapter | undefined;
   const loopConfig: ConvergenceConfig = {
     projectRoot,
     maxTurns,
@@ -4181,6 +4198,7 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
       }
       if (bp) {
         loopConfig.blueprintContract = formatBlueprintContract(bp);
+        unitPlan = deriveUnitPlan(bp);
         console.log(
           chalk.dim(
             `  blueprint: ${bp.subsystems.length} subsystem(s), ${bp.runtimeInvariants.length} invariant(s) (${roleRouting.blueprint.modelId}/${roleRouting.blueprint.source})`
@@ -4246,6 +4264,134 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
   } catch {
     /* deletion detection is advisory */
   }
+  // ── Unit mode: build one object at a time ────────────────────────────────
+  //
+  // The doctrine (local-model three.js work, 2026-12): building ONE object per
+  // iteration and keeping only changes that beat the last version finished a
+  // scene in fewer rounds and far fewer tokens than building the whole scene at
+  // once, because a cheap iteration buys more tries. UAP already had the
+  // measurement machinery (visual captures, scene contracts, keep-best) and the
+  // sequence (the blueprint's subsystems); what it lacked was anything that
+  // SEQUENCED them, and the autonomy contract argued the other way on purpose.
+  //
+  // Default OFF, and every hook in the loop is guarded, so a run without
+  // --units executes byte-identical code paths.
+  if (options.units === true) {
+    // The blueprint block above SKIPS generation for a task it rates simple, and
+    // unit mode is exactly the case where that skip is wrong: a one-object-at-a-
+    // time plan needs subsystems to sequence, and a persisted blueprint is free
+    // to read. So load one here if nothing else produced it. Generation is still
+    // not forced — a mission with no blueprint simply reports why it cannot arm.
+    if (!unitPlan) {
+      try {
+        const existing = loadOutcomeBlueprint(projectRoot);
+        if (existing) unitPlan = deriveUnitPlan(existing);
+      } catch {
+        /* a blueprint that will not parse is the same as no blueprint */
+      }
+    }
+    if (!unitPlan) {
+      console.log(
+        chalk.yellow(
+          '  units: NOT ARMED — the blueprint yielded fewer than 2 gradeable units ' +
+            '(each needs keyArtifacts or scene assertions). Running whole-task.'
+        )
+      );
+    } else {
+      const blocking = options.unitBlock === true;
+      const parsedTurns = options.unitTurns === undefined ? NaN : Number(options.unitTurns);
+      if (!Number.isNaN(parsedTurns) && (!Number.isInteger(parsedTurns) || parsedTurns < 1)) {
+        console.log(chalk.yellow(`  units: --unit-turns "${options.unitTurns}" is not a positive integer — using the default (3)`));
+      }
+      const unitTurns = Number.isInteger(parsedTurns) && parsedTurns >= 1 ? parsedTurns : undefined;
+      // Reverting a unit needs somewhere to revert TO. Without a usable snapshot
+      // the controller degrades to shadow on its own; say so up front instead of
+      // letting the operator believe blocking is armed.
+      let snapshotOk = true;
+      if (blocking) {
+        const probe = snapshotTree(projectRoot);
+        if (probe.ok) disposeSnapshot(probe.path);
+        else {
+          snapshotOk = false;
+          console.log(chalk.yellow(`  units: blocking needs a tree snapshot and none is available (${probe.reason ?? 'unknown'}) — running in shadow mode`));
+        }
+      }
+      const effectiveMode: UnitMode = blocking && snapshotOk ? 'block' : 'shadow';
+      const controller = createUnitController({
+        plan: unitPlan,
+        mode: effectiveMode,
+        ...(unitTurns ? { unitTurns } : {}),
+        ledgerPath: unitLedgerPath(projectRoot),
+        ...(effectiveMode === 'block'
+          ? {
+              snapshot: (root: string) => {
+                const snap = snapshotTree(root);
+                return snap.ok ? snap.path : null;
+              },
+              restore: (root: string, snap: string, files: string[]) => restoreTreeScoped(root, snap, files),
+              dispose: (snap: string) => {
+                disposeSnapshot(snap);
+              },
+            }
+          : {}),
+      });
+      const probe = createUnitProbe({
+        projectRoot,
+        ...(unitPlan.sceneContract ? { sceneContract: unitPlan.sceneContract } : {}),
+        ...(instruction ? { specText: instruction } : {}),
+        onWarn: (message) => console.log(chalk.yellow(`  units: ${message}`)),
+      });
+      // Capability veto, the same guard captureBestKeep applies: a unit turn that
+      // scores better while the app LOSES function is not an improvement. Reads
+      // the same two files acceptance reads, so the two cannot disagree.
+      const capabilityRegressed = (): boolean => {
+        try {
+          return compareCapability(readCapabilityBaseline(projectRoot), readCapabilityCurrent(projectRoot)).regressed;
+        } catch {
+          return false;
+        }
+      };
+      unitAdapter = attachUnitController({
+        controller,
+        probe: async (unit) => {
+          if (capabilityRegressed()) {
+            console.log(chalk.yellow(`  units: capability regressed — refusing to adopt turn changes for ${unit.id}`));
+            return null;
+          }
+          return probe(unit);
+        },
+        revert: () => effectiveMode === 'block',
+      });
+      loopConfig.unitController = unitAdapter;
+      console.log(
+        chalk.cyan(
+          `  units: ARMED — ${unitPlan.units.length} unit(s), ${effectiveMode} mode, ` +
+            `${unitTurns ?? 3} turn(s) per unit`
+        )
+      );
+      for (const [i, u] of unitPlan.units.entries()) {
+        console.log(chalk.dim(`    ${i + 1}. ${u.name}${u.artifacts.length ? ` (${u.artifacts.join(', ')})` : ''}`));
+      }
+      if (effectiveMode === 'shadow') {
+        console.log(
+          chalk.dim(
+            '  units: shadow (default) — max-fidelity blocking reverts a unit turn that regresses its own ' +
+              'measurement; pass --unit-block to arm it. A wedged unit relaxes itself after one retry.'
+          )
+        );
+      } else {
+        console.log(
+          chalk.dim(
+            '  units: blocking armed — a regressing unit turn is reverted and retried once; a unit that ' +
+              'regresses twice is relaxed to shadow and kept as-is.'
+          )
+        );
+      }
+    }
+  } else if (options.unitBlock === true) {
+    console.log(chalk.yellow('  units: --unit-block ignored — unit mode is off (pass --units to arm it)'));
+  }
+
   const runState: DeliverRunState = {
     runId,
     instruction,
@@ -5299,6 +5445,45 @@ async function runDeliver(instruction: string, options: DeliverOptions): Promise
       result = await runTeamSolveDeliver();
     } else {
       result = await runMissionDispatch();
+    }
+    // Unit mode: a run that ends with units unfinished is not "delivered",
+    // whatever the gates said. The gates grade the scene as a whole; they cannot
+    // see that a unit nobody measured is missing. Reported honestly rather than
+    // flipped silently — the gate verdict stays visible in the reason.
+    if (unitAdapter && result.success) {
+      const unfinished =
+        unitAdapter.plan.units.length -
+        summarizeUnitRecords(unitAdapter.records()).accepted;
+      if (unfinished > 0) {
+        result = {
+          ...result,
+          success: false,
+          finalFeedback:
+            `UNIT MODE INCOMPLETE — ${unfinished} of ${unitAdapter.plan.units.length} unit(s) did not reach ` +
+            `its own checks (see ${unitLedgerPath(projectRoot)}). The whole-scene gates passed; the units ` +
+            'did not.\n' + result.finalFeedback,
+        };
+      }
+    }
+    // Unit-mode summary, after the mission ran: settled units and any reverts,
+    // so the ledger is legible without opening the JSONL.
+    if (unitAdapter) {
+      // A run that ended for any other reason (budget, stall, stop) leaves its
+      // open units unmeasured. Close them in the ledger now, or the record shows
+      // fewer units than the plan had and the summary reads a partial run as a
+      // short one.
+      unitAdapter.settleRemaining('incomplete');
+      const unitSummary = summarizeUnitRecords(unitAdapter.records());
+      console.log(
+        chalk.dim(
+          `  units: ${unitSummary.accepted}/${unitSummary.units} accepted` +
+            (unitSummary.incomplete ? `, ${unitSummary.incomplete} incomplete` : '') +
+            (unitSummary.unmeasured ? `, ${unitSummary.unmeasured} unmeasured` : '') +
+            (unitSummary.reverts ? `, ${unitSummary.reverts} revert(s)` : '') +
+            (unitSummary.relaxations ? `, ${unitSummary.relaxations} relaxation(s)` : '') +
+            ` — ${unitLedgerPath(projectRoot)}`
+        )
+      );
     }
 
     // CI watch boundary + re-converge: once local tiers are green, commit/push

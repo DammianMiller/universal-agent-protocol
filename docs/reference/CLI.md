@@ -523,7 +523,33 @@ discards the work it already finished and leaves the lock behind. If a run
 genuinely must stop, use the dashboard's Cancel control, which writes a
 cooperative stop-file and marks the run interrupted so `--resume` can pick it up.
 
+Unit mode builds **one object at a time** instead of the whole artifact per turn,
+and keeps a change only when it beats that object's last version. The plan comes
+from the blueprint's subsystems; each unit is graded on its own scene assertions,
+against the same live report the whole-page gate reads.
+
+| Flag | Effect |
+| --- | --- |
+| `--units` | Arm unit mode (default off). Needs a blueprint with at least 2 gradeable units. |
+| `--no-units` | Explicit whole-task build. |
+| `--unit-block` | Revert a unit turn that regresses its own measurement, then retry it once. |
+| `--no-unit-block` | Sequence and report units without ever reverting (shadow, the default). |
+| `--unit-turns <n>` | Turn budget per unit before it is cut as incomplete with its gap reported (default 3). |
+
+Shadow mode is the honest starting point: it measures, sequences, and records
+what blocking *would* have reverted, so arming reverts is a decision made on your
+artifact rather than on a guess. A unit that regresses twice relaxes itself to
+shadow either way, because a single mis-measured object must not stall a mission.
+
+A gates-green turn with units still open does not end the run; the refusal is
+reported and the loop continues on the next unit. Every decision is appended to
+`.uap/quality/unit-ledger.jsonl`, and a run that ends with units unfinished is
+reported incomplete even when the whole-scene gates passed.
+
 ```bash
+uap deliver "build the lighthouse scene" --units                    # shadow
+uap deliver "build the lighthouse scene" --units --unit-block       # never regress a unit
+uap deliver "build the lighthouse scene" --units --unit-turns 5     # more tries per object
 uap deliver "add a /healthz endpoint with a test" --gates build,test
 uap deliver "refactor the auth module" --optimize --ceiling 20
 uap deliver "add the orders endpoint" --deploy-dev          # incl. local dev deploy+smoke

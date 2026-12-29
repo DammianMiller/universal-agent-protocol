@@ -70,6 +70,49 @@ Two things run the length of the whole line: **policy gates** (the rules are *ex
 
 **Delivered:** code that compiles, not a convincing mock-up of code that compiles.
 
+### One object at a time (`uap deliver --units`)
+
+**The break:** the loop asks for the whole task every turn, and on a rendered
+artifact that is the wrong grain. A model that re-derives the entire scene each
+turn produces a frame that passes the whole-page gates while individual objects
+in it stay weak, and nothing can tell it *which* object, because a change that
+touches six objects at once cannot be attributed to any of them. The measurement
+is then noise, and iterating on noise costs rounds: the same artifact built one
+object at a time finished in fewer rounds and far fewer tokens on the same model
+and hardware than the whole-scene pass did.
+
+**What unit mode puts here:** the blueprint's subsystems become an ordered plan,
+and each turn builds exactly one of them.
+
+- **One contract per turn.** The unit's name, its files, and its own runtime
+  checks ride the prompt beside the whole-scene contract, plus a line naming what
+  is already built so the model leaves it alone.
+- **Writes scoped to the unit.** The existing write-narrowing seam restricts the
+  turn to the unit's declared artifacts, so "one object" is enforced rather than
+  requested. A gate-repair or stagnation narrowing outranks it: those name the
+  files the *gates* are complaining about.
+- **A gate that grades one object.** The unit's scene assertions are evaluated
+  against the same live report the whole-page gate reads, and the worst capture
+  wins, so a unit that renders at 400ms and collapses at 4000ms is a broken unit.
+  A unit nobody measured scores zero and is never a pass.
+- **Keep only what beats the last version.** Each unit holds a survivor: the best
+  measurement it has produced. Under `--unit-block` a turn that measures worse is
+  reverted to that survivor and retried once. A unit that regresses twice relaxes
+  itself to shadow, so one mis-measured axis cannot wedge the mission.
+- **A pass that is not a pass.** Gates green with units still open does not end
+  the run. This is the one hook that makes the doctrine real rather than advice.
+- **An honest ledger.** Every decision lands in `.uap/quality/unit-ledger.jsonl`,
+  and a run that ends with units unfinished is reported as incomplete even when
+  the whole-scene gates passed.
+
+Default OFF, and every hook is guarded, so a run without `--units` executes the
+same code paths as before. A mission whose blueprint yields fewer than two
+gradeable units says so and runs whole-task rather than arming a controller with
+nothing to measure.
+
+**Delivered:** the scene you asked for, object by object, where each object was
+measured on its own rather than carried by its neighbours.
+
 ## Station 5, QC / verify: prove it actually works
 
 **The break:** this is the station everyone skips, and it's the expensive one. The agent says "done" on code that doesn't compile, doesn't run, or doesn't do what you asked, and then *grades its own homework* and confirms its own success. A generator that is also its own evaluator will always pass itself.
