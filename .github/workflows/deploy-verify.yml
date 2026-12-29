@@ -31,6 +31,7 @@ jobs:
   verify:
     name: Build & Test
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -92,6 +93,7 @@ jobs:
   enforcers:
     name: Policy Enforcers (Python)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v5
@@ -108,6 +110,7 @@ jobs:
   deploy-dev:
     name: deploy-dev
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: verify
     steps:
       - uses: actions/checkout@v6
@@ -148,6 +151,7 @@ jobs:
   deploy-staging:
     name: deploy-staging
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: deploy-dev
     environment: staging
     steps:
@@ -189,6 +193,7 @@ jobs:
   deploy-prod:
     name: deploy-prod
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: deploy-staging
     # Production deploys only from the default branch; environment protection
     # rules (required reviewers) can gate this job in repo settings.
@@ -241,6 +246,7 @@ jobs:
   create-release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: [verify]
     if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
     permissions:

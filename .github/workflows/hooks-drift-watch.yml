@@ -28,6 +28,7 @@ permissions:
 jobs:
   drift-watch:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository

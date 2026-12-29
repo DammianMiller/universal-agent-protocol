@@ -117,7 +117,10 @@ The `ci`, `deploy-staging`, and `deploy-prod` tiers are **never run locally**, t
 
 1. commits the applied files and **pushes the current worktree branch** (never `master`/`main`, never force-push);
 2. resolves the CI run for that exact commit (matched by SHA) and watches it;
-3. on CI / deploy failure, feeds the **sanitized failure logs back into a fresh convergence pass** and re-converges (bounded by `--ci-passes`).
+3. gives up early if the run stays **queued without a runner** for more than 5
+   minutes — such a run never concludes, and waiting on it burns the whole
+   `--ci-timeout` budget;
+4. on CI / deploy failure, feeds the **sanitized failure logs back into a fresh convergence pass** and re-converges (bounded by `--ci-passes`).
 
 `--until-deployed` implies `--watch-ci` and additionally requires the `deploy-staging` and `deploy-prod` jobs to be green before exiting 0, so "delivered" means *deployed and verified*, not just "tests pass locally".
 
