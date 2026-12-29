@@ -70,7 +70,19 @@ export async function loadPlaywrightDriver(): Promise<BrowserDriver | null> {
 
   return {
     async launch(opts: Record<string, unknown> = {}) {
-      browser = (await chromium.launch({ headless: opts.headless !== false })) as {
+      browser = (await chromium.launch({
+        headless: opts.headless !== false,
+        // Headless chromium cannot create a WebGL context on many GPU hosts
+        // (measured 2026-12-29, RTX 5090: VENDOR 0x10de rejected headless GL
+        // outright) — every WebGL gate verification then fails and delivery
+        // escalates, stalling missions on artifacts that render fine. ANGLE
+        // over desktop GL with the blocklist ignored reaches the real GPU;
+        // --enable-unsafe-swiftshader arms the software fallback for hosts
+        // without desktop GL. Callers override with opts.args.
+        args: Array.isArray(opts.args)
+          ? (opts.args as string[])
+          : ['--use-gl=angle', '--ignore-gpu-blocklist', '--enable-gpu', '--enable-unsafe-swiftshader'],
+      })) as {
         newPage(): Promise<PageLike>;
         close(): Promise<void>;
       };
