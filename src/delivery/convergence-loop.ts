@@ -37,6 +37,7 @@ import { mergeRedetectedRungs, detectRungs, runLadder } from './verifier-ladder.
 import type { Applier, ApplyOptions, ApplyResult } from './applier.js';
 import { applyFileBlocks, listGateConfigFiles, containsProtectedSegment } from './applier.js';
 import { snapshotProtection } from './spec-imports.js';
+import type { UnitLoopAdapter } from './unit-controller.js';
 import {
   captureIntegrity,
   verifyAndRestore,
@@ -146,6 +147,12 @@ export interface PromptContext {
    * it and the applier/executor enforce it. */
   writeRestriction?: string[];
   /**
+   * Unit mode: the contract for the ONE object this turn is building, rendered
+   * by the unit controller. Empty/absent means unit mode is off, and the prompt
+   * is byte-identical to a non-unit run.
+   */
+  unitContract?: string;
+  /**
    * A diagnosed acceptance-gate extraction bug (see detectExtractionMiss):
    * the gate cannot parse the artifact's real output, so this turn must repair
    * the gate script itself rather than the (already-green) artifact. Carries
@@ -198,6 +205,12 @@ export interface IterationRecord {
    * possibly run, rather than re-deriving it from summary text.
    */
   endpointUnreachable?: boolean;
+  /**
+   * Unit mode: the unit this turn was building, and the controller's verdict on
+   * it. Absent on every non-unit run, so history consumers are unchanged.
+   */
+  unit?: string;
+  unitVerdict?: 'baseline' | 'better' | 'equal' | 'regression' | 'advanced';
   durationMs: number;
 }
 
@@ -614,6 +627,12 @@ export interface ConvergenceConfig {
    * per-turn state into a once-constructed executor.
    */
   writeAllowlistRef?: { current: ReadonlySet<string> | undefined };
+  /**
+   * Unit mode (one object at a time): the controller that sequences the run
+   * through a unit plan. Absent (the default) means every unit hook in the loop
+   * is skipped, so non-unit runs take byte-identical code paths.
+   */
+  unitController?: UnitLoopAdapter;
 }
 
 /**
@@ -794,6 +813,17 @@ function blueprintContractSection(blueprintContract?: string): string[] {
   return ['', blueprintContract.trim()];
 }
 
+/**
+ * Unit mode: the current unit's contract, placed AFTER the whole-scene blueprint
+ * so the per-object instruction sits closest to the task. Nothing is removed —
+ * the scene contract still applies, the unit just says which part of it this
+ * turn is responsible for.
+ */
+function unitContractSection(unitContract?: string): string[] {
+  if (!unitContract || !unitContract.trim()) return [];
+  return ['', unitContract.trim()];
+}
+
 /** Default prompt strategy: lean contract + structured retry context. */
 export const defaultPromptBuilder: PromptBuilder = (ctx) => {
   // 3a: source the FROZEN output contract through the binding so it is always the
@@ -815,10 +845,10 @@ export const defaultPromptBuilder: PromptBuilder = (ctx) => {
     // variable and added the tuner-selected tone section; 580 appends the
     // up-front acceptance contract. Both apply — the contract goes last so the
     // concrete journeys sit closest to the task.
-    return [outputContract, ...toneSection, ...autonomySection(ctx.autonomous), ...guidanceSection(ctx.guidance), ...protectedSection(ctx.protectedFiles), ...principlesSection(ctx.principles), ...practiceSection(ctx.practices), '', `TASK: ${ctx.instruction}`, ...blueprintContractSection(ctx.blueprintContract), ...contractSection(ctx.acceptanceContract), ...tierContractSection(ctx.tierContract)].join('\n');
+    return [outputContract, ...toneSection, ...autonomySection(ctx.autonomous), ...guidanceSection(ctx.guidance), ...protectedSection(ctx.protectedFiles), ...principlesSection(ctx.principles), ...practiceSection(ctx.practices), '', `TASK: ${ctx.instruction}`, ...blueprintContractSection(ctx.blueprintContract), ...unitContractSection(ctx.unitContract), ...contractSection(ctx.acceptanceContract), ...tierContractSection(ctx.tierContract)].join('\n');
   }
 
-  const sections = [outputContract, ...toneSection, ...autonomySection(ctx.autonomous), ...guidanceSection(ctx.guidance), ...protectedSection(ctx.protectedFiles), ...principlesSection(ctx.principles), ...practiceSection(ctx.practices), '', `TASK: ${ctx.instruction}`, ...blueprintContractSection(ctx.blueprintContract), ...contractSection(ctx.acceptanceContract), ...tierContractSection(ctx.tierContract), ''];
+  const sections = [outputContract, ...toneSection, ...autonomySection(ctx.autonomous), ...guidanceSection(ctx.guidance), ...protectedSection(ctx.protectedFiles), ...principlesSection(ctx.principles), ...practiceSection(ctx.practices), '', `TASK: ${ctx.instruction}`, ...blueprintContractSection(ctx.blueprintContract), ...unitContractSection(ctx.unitContract), ...contractSection(ctx.acceptanceContract), ...tierContractSection(ctx.tierContract), ''];
   sections.push(`PREVIOUS ATTEMPT (turn ${ctx.turn - 1}):`);
 
   // Error-anchored steering: the files the failing gates NAMED go at the very
@@ -1646,6 +1676,12 @@ export class ConvergenceLoop {
     }
 
     let stoppedByPredicate = false;
+    // True once unit mode refused a gates-green turn because units were still
+    // open. Declared outside the turn loop because finalFeedback is rewritten by
+    // every later ladder pass, and this refusal is the one thing an operator
+    // reading the run summary must be able to see.
+    let unitsRefusedPass = false;
+    let unitHoldNotice = '';
     for (let turn = startTurn; turn <= maxTurns; turn++) {
       const turnStart = Date.now();
 
@@ -1713,6 +1749,15 @@ export class ConvergenceLoop {
         writeRestriction = [...new Set(candidates)];
         if (writeRestriction.length === 0) writeRestriction = undefined;
       }
+      // Unit mode: while a unit is open, the turn is scoped to that unit's
+      // declared artifacts. It sits BELOW the two restrictions above on purpose
+      // — a diagnosed gate-repair turn and a stagnation narrowing both name the
+      // files the GATES are complaining about, and narrowing to a unit's
+      // artifacts at that moment would forbid the only fix available.
+      if (!writeRestriction && this.config.unitController?.armed) {
+        const unitRestriction = this.config.unitController.directive().writeRestriction;
+        if (unitRestriction && unitRestriction.length > 0) writeRestriction = [...new Set(unitRestriction)];
+      }
       // The agentic executor consults this ref at every write (it is
       // constructed once per run; the narrowing is per-turn).
       if (this.config.writeAllowlistRef) {
@@ -1727,6 +1772,7 @@ export class ConvergenceLoop {
         turn,
         ...prevContext,
         writeRestriction,
+        unitContract: this.config.unitController?.armed ? this.config.unitController.directive().contract : undefined,
         guidance,
         autonomous: this.config.autonomous,
         blueprintContract: this.config.blueprintContract,
@@ -1839,10 +1885,52 @@ export class ConvergenceLoop {
         ...(outcome.executorError?.includes(ENDPOINT_UNREACHABLE) ? { endpointUnreachable: true } : {}),
         durationMs: Date.now() - turnStart,
       };
+      // Unit mode bookkeeping, BEFORE the pass-break: the controller decides
+      // whether the unit is settled, and the pass-break below reads that. With no
+      // controller nothing here runs, so the turn arithmetic every pinned test
+      // depends on is untouched.
+      let unitAllowPass = true;
+      if (this.config.unitController) {
+        const unitVerdict = await this.config.unitController.observeTurn({
+          turn,
+          filesApplied: outcome.filesApplied,
+          projectRoot: this.config.projectRoot,
+        });
+        if (unitVerdict) {
+          record.unit = unitVerdict.unit;
+          record.unitVerdict = unitVerdict.verdict;
+          if (unitVerdict.feedback) {
+            finalFeedback = finalFeedback
+              ? finalFeedback + '\n' + unitVerdict.feedback
+              : unitVerdict.feedback;
+          }
+        }
+        // Read the pass gate AFTER the turn is folded in: the turn that settles
+        // the last unit must be allowed to end the run, not one turn later.
+        unitAllowPass = this.config.unitController.allowPass();
+      }
+
       history.push(record);
 
       if (outcome.ladder?.passed) {
+        // Unit mode: gates green is necessary, not sufficient. A whole-scene pass
+        // with units still open means the scene looks finished while objects
+        // nobody graded are missing - keep building instead of declaring done.
+        if (this.config.unitController && !unitAllowPass) {
+          unitsRefusedPass = true;
+          unitHoldNotice =
+            'GATES GREEN BUT UNITS REMAIN - the scene passes as a whole, but units are ' +
+            'still open. Build the next unit named above; this is not delivered yet.';
+          finalFeedback = (finalFeedback ? finalFeedback + '\n' : '') + unitHoldNotice;
+          this.config.onIteration?.(record);
+          continue;
+        }
         success = true;
+        if (unitsRefusedPass) {
+          finalFeedback =
+            'NOTE: unit mode held this run open after an earlier gates-green turn because units ' +
+            'were still open; every unit is now settled.\n' + finalFeedback;
+        }
         this.config.onIteration?.(record);
         break;
       }
@@ -1966,7 +2054,11 @@ export class ConvergenceLoop {
       {
         const objectiveProgress = record.score > bestSoFar;
         const acceptanceProgress = acceptanceMet !== undefined && acceptanceMet > bestAcceptance;
-        if (objectiveProgress || acceptanceProgress) {
+        // Unit mode: advancing to the next unit IS progress even when the
+        // whole-scene score did not move - finishing one object and starting the
+        // next is the movement this rail exists to reward.
+        const unitProgress = record.unitVerdict === 'advanced';
+        if (objectiveProgress || acceptanceProgress || unitProgress) {
           if (objectiveProgress) bestSoFar = record.score;
           if (acceptanceProgress) bestAcceptance = acceptanceMet as number;
           stagnantTurns = 0;
@@ -2268,7 +2360,12 @@ export class ConvergenceLoop {
       bestScore,
       bestTurn,
       history,
-      finalFeedback,
+      // The unit-hold notice rides its own field so a later ladder pass cannot
+      // erase it: it is the record that a green scene was NOT enough.
+      finalFeedback:
+        unitHoldNotice && !finalFeedback.includes(unitHoldNotice)
+          ? finalFeedback + '\n' + unitHoldNotice
+          : finalFeedback,
       finalOutput,
       totalDurationMs: Date.now() - start,
       changedTree: this.hasAppliedChanges(),

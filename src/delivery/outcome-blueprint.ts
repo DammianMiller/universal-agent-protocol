@@ -341,7 +341,7 @@ ${text}`
     '',
     'Produce a structured JSON blueprint with:',
     '1. "summary": 1-2 sentences defining the flagship end state.',
-    '2. "subsystems": every concrete functional subsystem required (name, purpose, keyArtifacts). Cover all stated and implied requirements — no omitted features.',
+    '2. "subsystems": every concrete functional subsystem required (name, purpose, keyArtifacts). Cover all stated and implied requirements — no omitted features. keyArtifacts are REQUIRED and must be concrete project-relative file paths the subsystem actually owns (for a single-file app, name that file plus the sections inside it); a subsystem with no named artifact cannot be built or graded one at a time.',
     '3. "fidelityTargets": 4-8 quantitative, domain-appropriate craft/scale/completeness bars distinguishing a flagship deliverable from a bare-bones prototype.',
     '4. "runtimeInvariants": 4-8 machine-checkable RUNTIME truths (what must actually populate, execute, render, respond, or compute at runtime — NOT "it compiles").',
     '5. "verificationPerspectives": 3-6 distinct angles, states, inputs, or edge cases that must be verified independently.',
