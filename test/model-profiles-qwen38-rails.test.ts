@@ -3,17 +3,27 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 /**
  * Guards the geometry invariants for the local Qwen3.8 stack — basalt
- * fleet-arm era (2026-11-21).
+ * multi-rail era (2026-12-29).
  *
- * Context (2026-11-21): the backend is the basalt-fn NVFP4-DQ6_K arm on
- * :8080 (uap-basalt-fn-server, the miller-tech-prime DEFAULT arm) — ONE
- * rail, a 262144-cell int8-KV pool. Its predecessors were the HyperQwen
- * patched-vLLM arm (2026-11-19, 131072 pool), the strata serve layer
- * (2026-10-04), and buun-llama-cpp behind uap-gsq-rco-server (2026-09-20,
- * `-np 2 -c 229376`); those units are INACTIVE but still installed, and
- * `systemctl show` still reports their ExecStart — which is exactly how
- * `uap inference health` came to print a stale pool size for a live
- * backend.
+ * Context (2026-12-29): the backend is the basalt-fn BF16-Engram arm on
+ * :8080 (uap-basalt-fn-bf16ple-server, basalt 0.12.0, the miller-tech-prime
+ * DEFAULT arm since 2026-12-20) — EIGHT rails sharing ONE 262144-cell
+ * int8-KV pool (/props total_slots 8, every /slots entry n_ctx 262144). Its
+ * predecessors were the basalt-fn NVFP4-DQ6_K arm (2026-11-21,
+ * uap-basalt-fn-server), the HyperQwen patched-vLLM arm (2026-11-19, 131072
+ * pool, ONE engine core), the strata serve layer (2026-10-04), and
+ * buun-llama-cpp behind uap-gsq-rco-server (2026-09-20, `-np 2 -c 229376`);
+ * those units are INACTIVE but still installed, and `systemctl show` still
+ * reports their ExecStart — which is exactly how `uap inference health` came
+ * to print a stale pool size for a live backend.
+ *
+ * The rail count is a number the ENGINE owns, not one this file may pick.
+ * basalt publishes it (/props total_slots, one /slots entry per rail), so
+ * the profile carries what the probe said and the arm-gated assertions below
+ * re-check it against the live engine. The 1 that shipped here through the
+ * whole basalt era was inherited from the vLLM arm, which genuinely had one
+ * core and no /slots to ask: a profile that cannot be probed keeps its
+ * transcribed number forever, which is the drift this suite exists to catch.
  *
  * The chain therefore no longer runs through any unit file (it would tie
  * the profile to a DEAD process). It runs through the LIVE backend: /slots
@@ -92,15 +102,33 @@ describe('qwen38 profile — strata geometry invariants', () => {
     expect(profile.context_window).toBeLessThan(profile.server_optimization.kv_capacity);
   });
 
-  it('keeps the session cap at or under the pool the rails can serve', () => {
-    // Strata (one rail, 196608 pool) keeps 180224 — deliberately BELOW the
-    // pool so a session at the cap leaves the engine its own working room.
-    // The cap may never EXCEED pool/rails: that is the overcommit the
-    // per-session cap exists to prevent (two 180224 sessions would demand
-    // 360448 cells from this 196608 pool; the 2-rail-era admission made
-    // exactly this mistake against its own pool).
-    const servable = profile.server_optimization.kv_capacity / profile.server_optimization.parallel_rails;
-    expect(profile.context_window).toBeLessThanOrEqual(servable);
+  it('keeps the session cap at or under the pool it draws from', () => {
+    // The cap is a slice of the POOL, never of pool/rails. The rails address
+    // one shared pool (concurrency.kv_capacity_shared), so dividing by the
+    // rail count invents a per-rail partition the engine does not have: on
+    // the 8-rail basalt arm it would read 262144/8 = 32768 and demand the
+    // session cap drop below a third of the memory every rail can actually
+    // reach. What the cap guards against is one session outgrowing the pool,
+    // so it is compared to the pool — 180224 under the strata 196608 pool,
+    // 114688 under this 262144 pool, both deliberately below it so a session
+    // at the cap leaves the engine its own working room.
+    expect(profile.context_window).toBeLessThanOrEqual(
+      profile.server_optimization.kv_capacity,
+    );
+  });
+
+  it('bounds total demand with admission, not with the rail count', () => {
+    // The real overcommit question, which the pool/rails form above could not
+    // ask: rails x cap (8 x 114688 = 917504) exceeds the 262144 pool by 3.5x,
+    // and that is operator-accepted BECAUSE session admission, not the rails,
+    // is what limits concurrent demand. Pin the pair so a future edit cannot
+    // quietly drop the limiter while keeping the arithmetic.
+    const rails = profile.server_optimization.parallel_rails;
+    const pool = profile.server_optimization.kv_capacity;
+    const admission = 4; // PROXY_SESSION_ADMISSION_LIMIT (sync script + proxy fallback)
+    expect(rails * profile.context_window).toBeGreaterThan(pool); // knowingly oversubscribed
+    expect(admission * profile.context_window).toBeLessThanOrEqual(rails * profile.context_window);
+    expect(admission).toBeLessThanOrEqual(rails); // never admit past a lane per session
   });
 
   it('marks KV as shared — one pool the rail addresses in full', () => {
@@ -169,8 +197,11 @@ describe('qwen38 profile — matches the backend that is actually serving', () =
     expect(profile.server_optimization.parallel_rails).toBe(geom!.rails);
   });
 
-  it.skipIf(!defaultArmServing || geom === null || geom.pool === null || geom.rails === null)('derives the session cap under the servable pool, not a guess', () => {
-    expect(profile.context_window).toBeLessThanOrEqual(geom!.pool! / geom!.rails!);
+  it.skipIf(!defaultArmServing || geom === null || geom.pool === null)('derives the session cap under the LIVE pool, not a guess', () => {
+    // Same reasoning as the internal test, but against the engine's own
+    // number: the cap is bounded by the pool the rails share. Dividing the
+    // live pool by the live rail count is the mistake this line used to be.
+    expect(profile.context_window).toBeLessThanOrEqual(geom!.pool!);
   });
 
   it.skipIf(!defaultArmServing)('uses the model alias the backend advertises', () => {
@@ -183,18 +214,26 @@ describe('qwen38 profile — describes the engine that is actually running', () 
   const blob = JSON.stringify(profile);
 
   it('names the live engine, not a retired one', () => {
-    // 2026-11-19: the fleet moved :8080 to the HyperQwen vLLM arm; the
-    // strata/speedy serve-layer text is history (kept in _engine_history).
-    // The engine claim must follow the arm, or this suite green-lights a
-    // profile describing a dead backend.
-    expect(profile._engine).toMatch(/hyperqwen/i);
-    expect(profile._engine).toMatch(/vllm/i);
+    // 2026-12-20: the fleet moved :8080 to the basalt-fn BF16-Engram arm; the
+    // HyperQwen vLLM text (2026-11-19) and the strata/speedy serve-layer text
+    // (2026-10-04) are history, kept in _engine_history. The engine claim must
+    // follow the arm, or this suite green-lights a profile describing a dead
+    // backend — which is exactly what happened: the vLLM-era text survived two
+    // arm swaps because nothing in CI could see :8080.
+    expect(profile._engine).toMatch(/basalt/i);
+    // The serving unit named in _engine is how the knowledge suite finds the
+    // registry config for this arm; a retired unit there silently re-pins the
+    // whole registry chain to a dark arm.
+    const unit = /uap-[a-z0-9-]+-server/.exec(profile._engine)?.[0] ?? '';
+    expect(unit, 'profile._engine names no serving unit').not.toBe('');
+    expect(unit).toBe('uap-basalt-fn-bf16ple-server');
     // The 2026-10-04 correction explicitly supersedes the llama.cpp-era
     // description; an unqualified present-tense llama.cpp claim is the exact
     // class of drift this suite was written for.
     expect(profile._engine).not.toMatch(/^buun-llama-cpp/i);
     expect(profile._engine_history).toMatch(/SUPERSEDED 2026-10-04/);
     expect(profile._engine_history).toMatch(/SUPERSEDED 2026-11-19/);
+    expect(profile._engine_history).toMatch(/SUPERSEDED 2026-12-20/);
   });
 
   it('does not assert that llama.cpp-shaped endpoints are missing', () => {
@@ -223,7 +262,11 @@ describe('qwen38 profile — describes the engine that is actually running', () 
     // 2026-10-28 A/B at -5.5% mean decode) still governs any future
     // drafter change, and the stripDocs assertion below enforces that.
     expect(String(spec.draft_model)).toBe('');
-    expect(spec.draft_max).toBe(3);
+    // 2026-12-29: read off the live engine, not the retired one. basalt drafts
+    // with the model's own MTP head over SEVEN positions (/slots accept_pos has
+    // 7 entries); the 3 here was the HyperQwen vLLM arm's
+    // num_speculative_tokens.
+    expect(spec.draft_max).toBe(7);
     expect(spec.draft_conf).toBeNull();
     const stripDocs = (v: unknown): unknown => {
       if (Array.isArray(v)) return v.map(stripDocs);
@@ -254,6 +297,11 @@ describe('qwen38 profile — describes the engine that is actually running', () 
     expect(m.decode_tokens_per_second).toBeGreaterThan(50);
     expect(m.decode_tokens_per_second).toBeLessThan(100);
     expect(m.draft_acceptance).toBeLessThan(0.85);
+    // 2026-12-29: the decode pair is still the 2026-11-19 vLLM-arm measurement,
+    // so the profile must SAY it is an estimate on this arm. The band above
+    // would pass a stale number that was presented as current; this asserts the
+    // caveat travels with the number.
+    expect(m._arm_comment).toMatch(/LOOSE estimate|estimate/i);
   });
 
   it('does not claim concurrent throughput it has not measured', () => {
