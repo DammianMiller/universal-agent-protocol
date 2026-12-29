@@ -222,13 +222,18 @@ async function showStatus(cwd: string): Promise<void> {
 
     let entryCount = 0;
     try {
-      const db = new SQLiteShortTermMemory({
-        dbPath: shortTermPath,
-        projectId: 'status-check',
-        maxEntries: 9999,
-      });
-      entryCount = await db.count();
-      await db.close();
+      // count() filters on project_id, and this status view has no project
+      // context — a fixed projectId would count rows for a project that does
+      // not exist and report 0 on a populated database. Count the store as it
+      // is, across every project.
+      const db = new Database(shortTermPath, { readonly: true });
+      try {
+        entryCount = (db.prepare('SELECT COUNT(*) as count FROM memories').get() as {
+          count: number;
+        }).count;
+      } finally {
+        db.close();
+      }
     } catch {
       /* ignore */
     }
