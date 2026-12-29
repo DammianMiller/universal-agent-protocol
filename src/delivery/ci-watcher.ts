@@ -44,6 +44,14 @@ export interface CiWatchOptions {
   pollIntervalMs?: number;
   /** Overall watch budget (default 20 min). */
   timeoutMs?: number;
+  /**
+   * Give up once a run has sat queued without starting this long (default
+   * 5 min). A run whose job never gets a runner reports `queued`/`in_progress`
+   * forever and would otherwise consume the whole watch budget.
+   */
+  stallMs?: number;
+  /** Injectable clock (tests); defaults to Date.now. */
+  now?: () => number;
   /** Require these environments' deploy jobs to be green (job names `deploy-<env>`). */
   watchEnvironments?: DeployEnvironment[];
   /** Max retries resolving the run after push (default 8). */
@@ -72,6 +80,7 @@ export interface CiWatchResult {
 const PROTECTED_BRANCHES = new Set(['master', 'main']);
 const DEFAULT_POLL_MS = 15_000;
 const DEFAULT_TIMEOUT_MS = 20 * 60_000;
+const DEFAULT_STALL_MS = 5 * 60_000;
 const DEFAULT_RESOLVE_ATTEMPTS = 8;
 const DEFAULT_TAIL_CHARS = 4_000;
 
@@ -137,6 +146,8 @@ interface GhRunSummary {
   headSha: string;
   status: string;
   url?: string;
+  /** ISO timestamp of the queued run; absent on older runners. */
+  createdAt?: string;
 }
 
 interface GhJob {
@@ -218,6 +229,8 @@ export async function commitPushAndWatch(options: CiWatchOptions): Promise<CiWat
   return watchRun(exec, cwd, run, {
     pollIntervalMs: options.pollIntervalMs ?? DEFAULT_POLL_MS,
     timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    stallMs: options.stallMs ?? DEFAULT_STALL_MS,
+    now: options.now,
     watchEnvironments: options.watchEnvironments,
     tailChars,
     sleep,
@@ -238,7 +251,16 @@ async function resolveRun(
   for (let i = 0; i < attempts; i++) {
     const res = await exec(
       'gh',
-      ['run', 'list', '--branch', branch, '--json', 'databaseId,headSha,status,url', '--limit', '20'],
+      [
+        'run',
+        'list',
+        '--branch',
+        branch,
+        '--json',
+        'databaseId,headSha,status,url,createdAt',
+        '--limit',
+        '20',
+      ],
       { cwd }
     );
     if (res.code === 0) {
@@ -259,6 +281,9 @@ async function resolveRun(
 interface WatchParams {
   pollIntervalMs: number;
   timeoutMs: number;
+  stallMs: number;
+  /** Clock for queue-age math (tests inject a fixed time). */
+  now?: () => number;
   watchEnvironments?: DeployEnvironment[];
   tailChars: number;
   sleep: (ms: number) => Promise<void>;
@@ -274,6 +299,12 @@ async function watchRun(
   const runId = String(run.databaseId);
   const deadline = params.timeoutMs;
   let elapsed = 0;
+  // A run that is queued but never assigned a runner never concludes, so age it
+  // from its own queue time rather than from when the watch started.
+  const queuedAt = Date.parse(run.createdAt ?? '');
+  // Injectable so tests can age a queued run without waiting on wall time.
+  const now: () => number = params.now ?? Date.now;
+  const stalledSince = Number.isFinite(queuedAt) ? now() - queuedAt : 0;
 
   for (;;) {
     const res = await exec(
@@ -298,6 +329,20 @@ async function watchRun(
       }
       const feedback = await buildFailureFeedback(exec, cwd, runId, envProblem, params.tailChars);
       return { pushed: true, runId, status: 'failed', feedback, runUrl };
+    }
+
+    if (stalledSince >= params.stallMs) {
+      return {
+        pushed: true,
+        runId,
+        status: 'timeout',
+        runUrl: view?.url ?? run.url,
+        feedback:
+          `CI run ${runId} has been queued without starting for ` +
+          `${Math.round(params.stallMs / 60000)} min (status ${view?.status ?? 'queued'}). ` +
+          'No runner picked it up, so it will not conclude on its own: cancel it or ' +
+          `re-run it. See ${view?.url ?? run.url ?? 'the run'} for status.`,
+      };
     }
 
     if (elapsed >= deadline) {
