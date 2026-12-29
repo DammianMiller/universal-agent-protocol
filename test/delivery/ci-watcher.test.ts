@@ -9,6 +9,7 @@ interface FakeOpts {
   sha?: string;
   runs?: Array<{ databaseId: number; headSha: string; status: string; url?: string }>;
   view?: () => { status: string; conclusion: string | null; jobs?: Array<{ name: string; conclusion: string | null; status: string }>; url?: string };
+  createdAt?: string;
   failedLog?: string;
   pushFail?: boolean;
 }
@@ -22,7 +23,14 @@ function makeExec(opts: FakeOpts) {
     if (command === 'git' && args[0] === 'add') return ok();
     if (command === 'git' && args[0] === 'commit') return ok('committed');
     if (command === 'git' && args[0] === 'push') return opts.pushFail ? bad('rejected') : ok();
-    if (command === 'gh' && args[0] === 'run' && args[1] === 'list') return ok(JSON.stringify(opts.runs ?? []));
+    if (command === 'gh' && args[0] === 'run' && args[1] === 'list') {
+      const rows = (opts.runs ?? []).map((r) => ({
+        ...r,
+        url: r.url,
+        createdAt: opts.createdAt ?? r.createdAt,
+      }));
+      return ok(JSON.stringify(rows));
+    }
     if (command === 'gh' && args[0] === 'run' && args[1] === 'view' && args.includes('--log-failed'))
       return ok(opts.failedLog ?? 'log');
     if (command === 'gh' && args[0] === 'run' && args[1] === 'view') return ok(JSON.stringify(opts.view?.() ?? {}));
@@ -144,5 +152,63 @@ describe('commitPushAndWatch', () => {
     });
     const res = await commitPushAndWatch({ ...base, exec, timeoutMs: 0 });
     expect(res.status).toBe('timeout');
+  });
+});
+
+describe('commitPushAndWatch — queued-run stall detection', () => {
+  const NOW = Date.parse('2026-12-29T12:10:00Z');
+  const now = () => NOW;
+
+  it('gives up on a run that never got a runner instead of burning the budget', async () => {
+    const { exec, calls } = makeExec({
+      sha: 's',
+      createdAt: '2026-12-29T12:00:00Z', // 10 min queued at NOW
+      runs: [{ databaseId: 7, headSha: 's', status: 'queued' }],
+      view: () => ({ status: 'queued', conclusion: null }),
+    });
+    const res = await commitPushAndWatch({ ...base, exec, now, stallMs: 5 * 60_000 });
+    expect(res.status).toBe('timeout');
+    expect(res.feedback).toMatch(/queued without starting/);
+    expect(res.feedback).toMatch(/cancel/i);
+    // The stall check fires on the first poll: no 40-poll busy-loop.
+    const polls = calls.filter(
+      (c) => c[0] === 'gh' && c[1] === 'run' && c[2] === 'view' && !c.includes('--log-failed')
+    ).length;
+    expect(polls).toBe(1);
+  });
+
+  it('keeps watching a run that is queued but still inside the stall budget', async () => {
+    const { exec } = makeExec({
+      sha: 's',
+      createdAt: '2026-12-29T12:09:00Z', // 1 min queued at NOW
+      runs: [{ databaseId: 8, headSha: 's', status: 'queued' }],
+      view: () => ({ status: 'queued', conclusion: null }),
+    });
+    const res = await commitPushAndWatch({ ...base, exec, now, stallMs: 5 * 60_000, timeoutMs: 0 });
+    expect(res.status).toBe('timeout');
+    expect(res.feedback).not.toMatch(/queued without starting/);
+    expect(res.feedback).toMatch(/did not conclude/);
+  });
+
+  it('falls back to the overall budget when the run reports no queue timestamp', async () => {
+    const { exec } = makeExec({
+      sha: 's',
+      runs: [{ databaseId: 9, headSha: 's', status: 'in_progress' }],
+      view: () => ({ status: 'in_progress', conclusion: null }),
+    });
+    const res = await commitPushAndWatch({ ...base, exec, now, stallMs: 1, timeoutMs: 0 });
+    expect(res.status).toBe('timeout');
+    expect(res.feedback).toMatch(/did not conclude/);
+  });
+
+  it('still returns green for a run that concludes successfully', async () => {
+    const { exec } = makeExec({
+      sha: 's',
+      createdAt: '2026-12-29T12:09:00Z',
+      runs: [{ databaseId: 10, headSha: 's', status: 'completed' }],
+      view: () => ({ status: 'completed', conclusion: 'success', jobs: [] }),
+    });
+    const res = await commitPushAndWatch({ ...base, exec, now, stallMs: 5 * 60_000 });
+    expect(res.status).toBe('green');
   });
 });
