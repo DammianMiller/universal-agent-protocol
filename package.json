@@ -1,6 +1,6 @@
 {
   "name": "@miller-tech/uap",
-  "version": "2.111.0",
+  "version": "2.112.0",
   "description": "Autonomous AI agent memory system with CLAUDE.md protocol enforcement",
   "type": "module",
   "main": "dist/index.js",
@@ -122,6 +122,7 @@
     "config",
     "templates",
     ".factory/patterns",
+    ".factory/skills",
     "src/policies/schemas/policies",
     "src/policies/enforcers",
     "tools/agents",

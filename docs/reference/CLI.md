@@ -78,6 +78,7 @@ runs, keeping `--help` fast.
 | [`hooks`](#hooks) | Manage session hooks across platforms |
 | [`tool-calls`](#tool-calls) | Manage Qwen3.5 tool call fixes and chat templates |
 | [`mcp-setup`](#mcp-setup) | Configure MCP Router for all AI harnesses |
+| [`pp`](#pp) | Discover printingpress.dev agent-native CLIs and register their MCP servers |
 | [`schema-diff`](#schema-diff) | Detect breaking schema changes between branches |
 | [`policy`](#policy) | UAP policy management |
 | [`quality`](#quality) | Quality-metrics gate: complexity, coverage, CRAP, mutation, duplication, any-types |
@@ -1210,6 +1211,38 @@ uap mcp-router start --config ./mcp.json
 uap mcp-router discover -q "send a slack message" --limit 5
 uap mcp-router stats --json
 ```
+
+---
+
+## `pp`
+
+Printing Press integration against the public [printingpress.dev](https://printingpress.dev/)
+catalog of agent-native CLIs (read-only JSON API, no key). Turns a catalog hit into a
+router-ready `mcpServers` entry. Required env vars are written as `${VAR}` placeholders, which
+the router expands at load time, so no secret value is ever stored in the config file.
+
+| Subcommand | Key flags | Purpose |
+|------------|-----------|---------|
+| `search` | `-q, --query`, `-c, --category`, `-m, --mcp-ready`, `-l, --limit` (25), `--json` | Search the catalog |
+| `categories` | `--json` | List the 22 categories with counts |
+| `show <slug>` | `--json` | Install command, MCP binary, transports, required env vars |
+| `install <slug>` | `--yes`, `--cli-only` | Install the CLI. Runs npm, so it refuses without `--yes` |
+| `register <slug>` | `--config`, `-g, --global`, `--json` | Add its MCP entry (`./mcp.json` by default, `~/.factory/mcp.json` with `-g`) |
+| `unregister <slug>` | `--config`, `-g` | Remove that entry |
+| `sync` | `-q`, `--category`, `-l`, `--yes`, `--config`, `-g` | Bulk-register MCP-ready entries. Dry run without `--yes` |
+
+```bash
+uap pp search --query linear
+uap pp show linear                       # binary, transports, required env
+uap pp install linear --yes              # explicit consent to run the installer
+uap pp register linear                   # writes ./mcp.json with ${LINEAR_API_KEY}
+uap mcp-router list                      # confirm it is visible to the router
+```
+
+Slugs are validated against a strict pattern and the install argv is built locally rather than
+taken from the API response, so a hostile catalog record cannot inject a command line. Config
+writes are atomic, keep one timestamped backup, are idempotent, and refuse to overwrite a file
+whose JSON does not parse.
 
 ---
 

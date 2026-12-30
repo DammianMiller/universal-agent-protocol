@@ -37,6 +37,7 @@ const lazy = {
   skill: () => import('../cli/skill.js').then((m) => m.skillCommand),
   setup: () => import('../cli/setup.js').then((m) => m.setupCommand),
   setupMcpRouter: () => import('../cli/setup-mcp-router.js').then((m) => m.setupMcpRouter),
+  printingPress: () => import('../cli/printing-press.js'),
   compliance: () => import('../cli/compliance.js').then((m) => m.complianceCommand),
   schemaDiff: () => import('../cli/schema-diff.js').then((m) => m.registerSchemaDiffCommand),
   toolCalls: () => import('../cli/tool-calls.js').then((m) => m.toolCallsCommand),
@@ -2799,6 +2800,72 @@ program
     await fn({ force: !!options.force, verbose: !!options.verbose });
   });
 
+// Printing Press - discover and wire up agent-native CLIs from printingpress.dev
+const ppCmd = program
+  .command('pp')
+  .description('Printing Press: find agent-native CLIs and register their MCP servers');
+ppCmd
+  .command('search')
+  .description('Search the printingpress.dev catalog')
+  .option('-q, --query <query>', 'Free-text search term')
+  .option('-c, --category <category>', 'Category slug (see uap pp categories)')
+  .option('-m, --mcp-ready <level>', 'Filter: full | partial | none')
+  .option('-l, --limit <limit>', 'Max results', '25')
+  .option('--json', 'Output as JSON')
+  .action(async (options) => {
+    (await lazy.printingPress()).pressSearch(options);
+  });
+ppCmd
+  .command('categories')
+  .description('List catalog categories with counts')
+  .option('--json', 'Output as JSON')
+  .action(async (options) => {
+    (await lazy.printingPress()).pressCategories(options);
+  });
+ppCmd
+  .command('show <slug>')
+  .description('Show one CLI: install command, MCP binary, required env vars')
+  .option('--json', 'Output as JSON')
+  .action(async (slug, options) => {
+    (await lazy.printingPress()).pressShow(slug, options);
+  });
+ppCmd
+  .command('install <slug>')
+  .description('Install a catalog CLI (runs npm; needs --yes)')
+  .option('--yes', 'Confirm running the third-party installer')
+  .option('--cli-only', 'Install the binary without its skill bundle')
+  .action(async (slug, options) => {
+    (await lazy.printingPress()).pressInstall(slug, options);
+  });
+ppCmd
+  .command('register <slug>')
+  .description('Add a catalog CLI MCP server to the router config')
+  .option('-c, --config <path>', 'Config file to write (default ./mcp.json)')
+  .option('-g, --global', 'Write ~/.factory/mcp.json instead')
+  .option('--json', 'Output as JSON')
+  .action(async (slug, options) => {
+    (await lazy.printingPress()).pressRegister(slug, options);
+  });
+ppCmd
+  .command('unregister <slug>')
+  .description('Remove a catalog CLI MCP server from the router config')
+  .option('-c, --config <path>', 'Config file to write (default ./mcp.json)')
+  .option('-g, --global', 'Write ~/.factory/mcp.json instead')
+  .action(async (slug, options) => {
+    (await lazy.printingPress()).pressUnregister(slug, options);
+  });
+ppCmd
+  .command('sync')
+  .description('Register every MCP-ready CLI in scope (dry run without --yes)')
+  .option('-q, --query <query>', 'Restrict to a search term')
+  .option('--category <category>', 'Restrict to a category slug')
+  .option('-l, --limit <limit>', 'Max catalog matches', '50')
+  .option('--yes', 'Actually write the entries')
+  .option('--config <path>', 'Config file to write (default ./mcp.json)')
+  .option('-g, --global', 'Write ~/.factory/mcp.json instead')
+  .action(async (options) => {
+    (await lazy.printingPress()).pressSync(options);
+  });
 // Schema-diff and policy commands - visible in --help, loaded on demand
 program
   .command('schema-diff')

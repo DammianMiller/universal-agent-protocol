@@ -1,0 +1,27 @@
+{
+  "name": "awesome-gamedev-agent-skills",
+  "repository": "https://github.com/gamedev-skills/awesome-gamedev-agent-skills",
+  "commit": "07bce98d05ba2a91b191a1e5fc543d9ea53dc6d1",
+  "license": "Apache-2.0",
+  "licenseFile": "LICENSE",
+  "noticeFile": "NOTICE",
+  "retrieved": "2026-12-30",
+  "scope": "skills/ subtree only, plus LICENSE and NOTICE",
+  "excluded": [
+    "images, fonts, video, and zip assets (no skill text)",
+    "repository tooling: router/, scripts/, tests/, evals/, templates/, docs/"
+  ],
+  "curation": "Verbatim copy, unmodified. Binary assets stripped. Not routable: this tree is a reference library only. UAP's routable skills live in .factory/skills/ and this directory is never scanned by the routing corpus, the skill loader, or the skill counters.",
+  "skillCount": 82,
+  "categories": [
+    "disciplines",
+    "ebitengine",
+    "genres",
+    "godot",
+    "other-engines",
+    "unity",
+    "unreal",
+    "web-engines",
+    "workflows"
+  ]
+}

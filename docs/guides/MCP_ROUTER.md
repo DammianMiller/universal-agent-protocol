@@ -164,6 +164,13 @@ a `router` server into each harness's MCP config:
 - **VSCode**, `~/.vscode/mcp.json`
 - **Cursor**, `~/.cursor/settings.json`
 
+The parser reads all of the above and then a local `mcp.json`, which therefore wins
+for a single project. To add a server without hand-editing any of those files, use
+`uap pp register <slug>` ([`pp`](../reference/CLI.md#pp)): it writes one
+`mcpServers` entry to the local `mcp.json` by default, or to
+`~/.factory/mcp.json` with `--global`, storing required credentials as `${VAR}`
+placeholders that the parser expands at load time.
+
 The entry it installs looks like:
 
 ```json
