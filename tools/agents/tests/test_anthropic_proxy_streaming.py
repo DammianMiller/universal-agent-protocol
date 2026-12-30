@@ -2168,6 +2168,115 @@ class TestTurnCountFinalizeBreaker(unittest.TestCase):
         finally:
             setattr(proxy, "PROXY_HARD_FINALIZE_TURNS", old)
 
+    @staticmethod
+    def _varied_body(n_tool_turns):
+        """Same shape as _body but every command differs, so no cycle/cycling
+        detector fires: the ONLY loop signal left is a seeded forced count."""
+        msgs = [{"role": "user", "content": "do the task"}]
+        for i in range(n_tool_turns):
+            msgs.append({
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": f"t{i}", "name": "Bash",
+                             "input": {"command": f"step-{i}"}}],
+            })
+            msgs.append({
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": f"t{i}", "content": "ok"}],
+            })
+        return {
+            "model": "x", "messages": msgs,
+            "tools": [{"name": "Bash", "input_schema": {"type": "object"}}],
+        }
+
+    def test_forced_ceiling_release_is_not_stall_evidence(self):
+        """Regression (live 2026-12-30 gambit voxel-pagoda build): a forced
+        count past PROXY_FORCED_HARD_RELEASE releases tool_choice, but the
+        count is an artifact of the state machine forcing EVERY turn, so it
+        must not escalate the periodic audit into a terminal hard strip."""
+        m = proxy.SessionMonitor(context_window=262144)
+        m.consecutive_forced_count = proxy.PROXY_FORCED_HARD_RELEASE + 15
+        self.assertTrue(m.should_release_tool_choice())
+        self.assertFalse(m.release_is_stall_evidence())
+        hard, reason = proxy._should_hard_strip_on_periodic_audit(m)
+        self.assertFalse(hard, msg=reason)
+
+    def test_forced_plus_no_progress_is_stall_evidence(self):
+        """LOOP BREAKER pattern 2 (forced streak AND no-progress streak) IS a
+        genuine stall, so it must still count as hard-strip evidence."""
+        m = proxy.SessionMonitor(context_window=262144)
+        m.consecutive_forced_count = proxy.PROXY_FORCED_THRESHOLD
+        m.no_progress_streak = proxy.PROXY_NO_PROGRESS_THRESHOLD
+        self.assertTrue(m.should_release_tool_choice())
+        self.assertTrue(m.release_is_stall_evidence())
+        hard, reason = proxy._should_hard_strip_on_periodic_audit(m)
+        self.assertTrue(hard, msg=reason)
+
+    def test_periodic_audit_keeps_tools_when_only_forced_count_is_high(self):
+        """End-to-end at the audit boundary: forced count alone over the hard
+        ceiling → non-disruptive audit (tools attached, tool_choice=auto)."""
+        old = getattr(proxy, "PROXY_HARD_FINALIZE_TURNS")
+        old_rel = getattr(proxy, "PROXY_FORCED_HARD_RELEASE")
+        try:
+            setattr(proxy, "PROXY_HARD_FINALIZE_TURNS", 40)
+            setattr(proxy, "PROXY_FORCED_HARD_RELEASE", 30)
+            m = proxy.SessionMonitor(context_window=262144)
+            m.consecutive_forced_count = 40
+            out = proxy.build_openai_request(self._varied_body(45), m)
+            self.assertTrue(out.get("tools"))  # NOT stripped
+            self.assertEqual(out.get("tool_choice"), "auto")
+        finally:
+            setattr(proxy, "PROXY_HARD_FINALIZE_TURNS", old)
+            setattr(proxy, "PROXY_FORCED_HARD_RELEASE", old_rel)
+
+    def test_finalize_flag_end_turn_gets_synthetic_continuation(self):
+        """The wiring between the two halves: on a flagged strip turn, an
+        end_turn response is revived with a synthetic no-op tool_use so the
+        client's agentic loop continues instead of firing its Stop hook."""
+        m = proxy.SessionMonitor(context_window=262144)
+        m.finalize_turn_active = True
+        resp = {
+            "content": [{"type": "text", "text": "audit output"}],
+            "stop_reason": "end_turn",
+            "usage": {},
+        }
+        gambit_body = {
+            "messages": [{"role": "user", "content": "keep going"}],
+            "tools": [{"name": "bash", "input_schema": {"type": "object"}}],
+        }
+        out = proxy._inject_synthetic_continuation(resp, m, gambit_body)
+        self.assertEqual(out["stop_reason"], "tool_use")
+        self.assertEqual(out["content"][-1]["name"], "bash")
+        self.assertEqual(m.finalize_continuation_count, 1)
+
+    def test_continuation_session_cap_eventually_lets_it_end(self):
+        """The revive is bounded: at the session cap the end_turn passes
+        through, so a truly finished (or truly wedged) session can stop."""
+        m = proxy.SessionMonitor(context_window=262144)
+        m.finalize_turn_active = True
+        m.finalize_hard_stop_count = proxy.PROXY_FINALIZE_SESSION_HARD_CAP
+        resp = {
+            "content": [{"type": "text", "text": "final summary"}],
+            "stop_reason": "end_turn",
+            "usage": {},
+        }
+        body = {"messages": [], "tools": [{"name": "bash", "input_schema": {"type": "object"}}]}
+        out = proxy._inject_synthetic_continuation(resp, m, body)
+        self.assertEqual(out["stop_reason"], "end_turn")
+
+    def test_hard_strip_marks_finalize_turn_for_continuation(self):
+        """When a strip does fire, the turn must carry finalize_turn_active so
+        the response-side FINALIZE CONTINUATION can revive the client's loop
+        instead of a terminal end_turn ending the session mid-build."""
+        old = getattr(proxy, "PROXY_HARD_FINALIZE_TURNS")
+        try:
+            setattr(proxy, "PROXY_HARD_FINALIZE_TURNS", 40)
+            m = proxy.SessionMonitor(context_window=262144)
+            out = proxy.build_openai_request(self._body(45), m)
+            self.assertFalse(out.get("tools"))  # cycling body still strips
+            self.assertTrue(m.finalize_turn_active)
+        finally:
+            setattr(proxy, "PROXY_HARD_FINALIZE_TURNS", old)
+
 
 class TestToolTurnControls(unittest.TestCase):
     def test_tool_narrowing_reduces_tool_count(self):
