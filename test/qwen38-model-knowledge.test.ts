@@ -76,6 +76,28 @@ function readJson<T>(p: string): T {
 
 const profile = readJson<Profile>(resolve(ROOT, 'config/model-profiles/qwen38.json'));
 const registry = readJson<Registry>(resolve(ROOT, 'config/model-registry.json'));
+// The machine-local registry overlay: this box's per-machine fleet (the
+// basalt arms and their LoRA adapters). The sync DERIVES its fleet, retired
+// and anchor sets from the MERGED registry (repo families, then
+// machine-local families replacing them by key), so this suite derives from
+// the same merge — machine-local and skipIf-absent like the settings
+// leaves, because CI has neither. Without the merge, the adapter listings
+// (ids only the overlay's families advertise) read as dead picker lines.
+const OVERLAY_SET = resolve(homedir(), '.uap/model-registry.json');
+if (existsSync(OVERLAY_SET)) {
+  const overlay = readJson<Registry>(OVERLAY_SET);
+  for (const [k, v] of Object.entries(overlay.models ?? {})) {
+    // Field-level merge, exactly like the script's: an overlay family
+    // carries the fields it OVERRIDES (its own advertises list, arm
+    // metadata) and the repo family's other fields survive — the real
+    // overlay's inkling2 family adds panel metadata WITHOUT advertises,
+    // and replacing the whole family would erase the repo's list.
+    registry.models[k] = { ...registry.models[k], ...v };
+  }
+  if (overlay.retired_local_aliases) {
+    registry.retired_local_aliases = overlay.retired_local_aliases;
+  }
+}
 // The family whose advertises carries the profile's alias — DERIVED, never
 // fixed to one family key: the 2026-11-19 arm swap moved the live alias
 // from the flash-next family (strata/speedy arms) to the 27B family
@@ -254,8 +276,15 @@ describe('qwen38 client sync tooling — droid list follows the profile', () => 
     expect(script).toContain('advertises');
     expect(script).toContain('FLEET');
     // the ours rule gates fleet pins on this box's ports (compat ids are
-    // ambiguous by name: they collide with real cloud model ids)
-    expect(script).toMatch(/if not ours and model in FLEET:/);
+    // ambiguous by name: they collide with real cloud model ids) — and it
+    // now also excludes the ADAPTER_ANCHORS: a pin naming a reserved arm id
+    // (the qwen4 arm, the bare compat name that carries a suffixed LoRA in
+    // its family) is the operator's arm choice, not a stale belief, and
+    // converging it would erase the very family the adapter listings hang
+    // off.
+    expect(script).toMatch(
+      /if not ours and model in FLEET and model not in ADAPTER_ANCHORS:/,
+    );
   });
 
   it('gates the family re-adds on DROID_LIST_FAMILIES, default OFF (2026-12-23 prune)', () => {
