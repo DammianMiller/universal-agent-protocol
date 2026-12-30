@@ -140,10 +140,19 @@ describe('gambit hooks target', () => {
 
   it('a fresh folder with no gambit at all audits as not-installed, not broken', async () => {
     const proj = fresh();
-    const row = auditPlatform(proj, 'gambit');
-    expect(row.scriptPresent).toBe(false);
-    expect(row.wired).toBe(false);
-    expect(row.note).toContain('not installed');
+    // The audit falls back to the GLOBAL scope, so point that at an empty dir:
+    // otherwise this asserts against whatever the developer has in ~/.gambit.
+    const prev = process.env.GAMBIT_DATA_HOME;
+    process.env.GAMBIT_DATA_HOME = fresh('uap-gambit-empty-home-');
+    try {
+      const row = auditPlatform(proj, 'gambit');
+      expect(row.scriptPresent).toBe(false);
+      expect(row.wired).toBe(false);
+      expect(row.note).toContain('not installed');
+    } finally {
+      if (prev === undefined) delete process.env.GAMBIT_DATA_HOME;
+      else process.env.GAMBIT_DATA_HOME = prev;
+    }
   });
 
   it('reads an existing broken hooks.json as empty instead of throwing', async () => {
