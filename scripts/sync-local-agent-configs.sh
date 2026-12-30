@@ -235,6 +235,31 @@ ctx_i, out_i = int(ctx_i), int(out_i)
 # cannot be read is a migration this script refuses to run blind.
 reg = os.path.join(os.environ["UAP_SYNC_REPO_ROOT"], "config", "model-registry.json")
 _reg = json.load(open(reg))
+# The registry is TWO files deep-merged, and the sync must read the SAME pair
+# the placement gate reads (src/placement/registry.ts): the repo file carries
+# shape, the machine-local overlay carries this box's arms and their wire ids.
+# Reading the repo file alone hides every adapter the operator declared
+# locally — the basalt-fn LoRA id and the whole basalt-qwen4 family exist ONLY
+# in ~/.uap/model-registry.json. Same override name as the TS side.
+LOCAL_REG = os.environ.get("UAP_MODEL_REGISTRY_LOCAL") or os.path.join(
+    os.path.expanduser("~"), ".uap", "model-registry.json")
+
+
+def _merge(base, over):
+    out = dict(base)
+    for k, v in (over or {}).items():
+        out[k] = _merge(out.get(k), v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+try:
+    if os.path.exists(LOCAL_REG):
+        _reg = _merge(_reg, json.load(open(LOCAL_REG)))
+except Exception as e:
+    # The overlay is additive; a broken one must not disable the sync's own
+    # convergence, so the repo registry stands alone.
+    print(f"   NOTE: local registry overlay unreadable ({e}) — using the repo registry only")
+
 RETIRED = tuple(_reg["retired_local_aliases"])
 # Fleet wire ids: every id any family's advertises list carries, live arms
 # AND router-compat names (gpt-5.1-codex etc.). A client entry pinned to one
@@ -279,6 +304,118 @@ markerg = re.compile(r"^custom:gemma-4[\w.-]*-UAP-local-\d+$")
 # space-free form keeps every one of those references shell- and
 # regex-friendly while the MODEL field stays the wire id both arms serve.
 markeri = re.compile(r"^custom:Inkling-2-Mini-UAP-local-\d+$")
+# The adapter/variant listings' marker — the same stake job as the family
+# markers, with one extra edge: an adapter's model IS a fleet id pointed at
+# this box, so the ours-rule below would classify it as a stale pin and
+# converge it onto the alias, erasing the line the add pass wrote and re-adding
+# it next run (observed in development: the second sync reported the adapter as
+# added again). The marker exempts it; the branch below maintains it. The id
+# class carries the wire id with non-alphanumerics hyphenated, so the character
+# class must accept hyphens and dots — a [\w.] class silently matched nothing.
+markerl = re.compile(r"^custom:[\w.()-]+-UAP-local-adapter-\d+$")
+
+# --- adapter (LoRA) variant listings ---------------------------------------
+# An engine can serve MORE than one wire id: a PEFT adapter loaded with
+# `--adapter <dir>,name=<id>` appears as its own /v1/models entry on the same
+# arm and the same port (observed 2026-12-30: the basalt-fn arm serves
+# qwen3.8-flash-next-bf16-engram-basalt AND the qfn-multilingual-fix adapter
+# qwen3.8-flash-next-bf16-engram-multilingual). A picker that lists only the
+# arm's base id gives the operator no way to choose the adapter. The ids are
+# DERIVED from the merged registry, never transcribed, so a registry edit adds
+# or drops the picker line on the next sync.
+ADAPTER_CLOUD_SHAPE = re.compile(
+    r"^(claude|gpt|gemini|kimi|glm|o\d|llama|mistral|grok|gemma)[\w.:-]*$", re.I)
+# This box's own name parts. An advertised id that carries none of them is a
+# router-compat alias or a vendor model id, not one of this box's arms, so
+# neither ADAPTER_ANCHORS nor the adapter listings claim it.
+LOCAL_NAME = re.compile(
+    r"(qwen|basalt|inkling|hy\d|nemochonk|gemma|edge0|strata|engram|dflash|swift|ampere|quasar|luce)",
+    re.I)
+# The adapter-token vocabulary, shared with is_variant_of: an advertised id
+# carrying one of these tokens is an adapter/variant listing candidate, not a
+# bare arm id. Family membership (the anchor's own family's advertises list)
+# is what asserts same-arm-ness for the listing rule; the vocabulary is what
+# keeps the family's bare and router-compat ids (Qwen3.8-Flash-Next, the
+# NVFP4 display name) and other families' arm ids out of the listings.
+ADAPTER_SUFFIX = re.compile(
+    r"(lora|adapter|-fix|-ft$|instruct|abliterat|uncensored|multilingual)", re.I)
+
+
+def adapter_variants(fam_adv, primary):
+    """Advertised ids of one family that are adapter/variant candidates.
+
+    Dedupe is the caller's job and it is per (id, anchor base): the SAME
+    adapter is listed once per route its family is anchored on, so an id
+    already listed on one route must stay collectable for another.
+    """
+    out = []
+    for a in fam_adv or []:
+        if not isinstance(a, str) or not a:
+            continue
+        if a == primary or a in RETIRED:
+            continue
+        if ADAPTER_CLOUD_SHAPE.match(a):
+            continue
+        if not re.match(r"^[A-Za-z0-9._ -]+$", a):
+            continue
+        out.append(a)
+    return out
+
+
+def is_variant_of(var, primary):
+    """True when `var` is a suffixed ADAPTER of `primary`, not merely another
+    id the same family's list carries.
+
+    The registry's advertises lists mix three things: ids the CURRENT arm
+    answers to, ids of arms this box used to run, and router-compat names. Only
+    the first is selectable on the live route, and the LoRA shape the operator
+    actually uses is the primary id plus a suffix. Quant and pack suffixes are
+    NOT adapters — they name a different WEIGHT FILE, so a different arm with
+    its own geometry and its own listing (qwen3.8-27b-Q4_K_M.gguf is a second
+    arm, not an adapter on the qwen3.8-27b arm). The registry carries no
+    adapter flag, so the suffix vocabulary is the only available signal, and an
+    unrecognised suffix lists nothing: fail-closed, because a missing picker
+    line is visible while a line pointing at an arm that does not answer to it
+    is not."""
+    v, p = var.lower(), primary.lower()
+    if v == p:
+        return False
+    if not (v.startswith(p + "-") or v.startswith(p + "_")):
+        return False
+    return bool(re.search(
+        r"(lora|adapter|-fix|-ft$|instruct|abliterat|uncensored|multilingual)",
+        v[len(p):]))
+
+# ADAPTER_ANCHORS: the declared ids that carry at least one SUFFIXED ADAPTER in
+# their own family's advertises list — the ids an adapter picker line hangs off.
+#
+# A picker line naming one of these is the only way its LoRA can be reached: the
+# adapter is a second wire id of the same arm, so it is selectable only while the
+# arm's own line survives. Converging that line onto the live alias would erase
+# both the family and every adapter of it, so the ours-rule below leaves these
+# ids alone and the maintenance branch keeps their caps current.
+#
+# The filters are deliberately narrow, because everything else in FLEET MUST keep
+# converging: the alias itself is converged by design (it is the canonical line,
+# and it already anchors its own adapters), a retired id is by definition not an
+# arm in service, and a family's bare alias or switchable-arm id (Qwen3.8-27B,
+# edge0_145b) declares no adapter, so reserving it would strand a stale arm belief
+# with no picker line to show for it. Router-compat names are excluded by shape.
+ADAPTER_ANCHORS = {a for a in FLEET
+                   if a != alias and a not in RETIRED
+                   and LOCAL_NAME.search(a) and not ADAPTER_CLOUD_SHAPE.match(a)
+                   and any(is_variant_of(o, a) for o in FLEET if o != a)}
+
+# The family each advertised id belongs to (first family wins). The marker
+# maintenance and the add pass both resolve an id's family through this map:
+# an adapter's caps must track the arm of ITS family, not whichever entry
+# happens to share its base URL.
+fam_of = {}
+for _fam in (_reg.get("models") or {}).values():
+    for _a in (_fam.get("advertises") or []):
+        if isinstance(_a, str):
+            fam_of.setdefault(_a, _fam)
+
 
 def spell(camel):
     if camel:
@@ -393,6 +530,64 @@ for key in keys:
         # under the listing and a stale ctx belief would strand it at an
         # old posture). baseModelId only when the inkling2 base variable is
         # non-empty — the Factory catalog carries no Inkling built-in.
+        if isinstance(mid, str) and markerl.match(mid):
+            # An adapter listing names a SECOND wire id of an arm the picker
+            # already carries, so its model is deliberately not the alias:
+            # maintain, never migrate. Keep the model, keep the direct route's
+            # own key (the proxy route rides the sync's token, as the
+            # ours-branch does). baseModelId is NOT stamped here — an adapter
+            # of another family must not inherit this family's built-in.
+            _bl = m.get(BK)
+            _bl = _bl if isinstance(_bl, str) else ""
+            if ":8080" not in _bl and m.get(AK) != token:
+                setf(m, AK, token, label, "apiKey", changed)
+            # Caps track the ARM the adapter rides, through its FAMILY's
+            # anchor entry at the same base (already converged this pass —
+            # adapters sit at the list tail, and the family map — not the
+            # base alone — picks the anchor, so a same-base line of another
+            # family cannot feed it the wrong geometry). A blind route-sized
+            # stamp would impose the qwen38 window on other families: the
+            # qwen4 arm's 245760/65536 would have been shrunk to 114688/32768.
+            # The alias's own adapters resolve to the same ctx_p/ctx_s the
+            # old stamp wrote, because the alias entry's maintenance already
+            # converged it to exactly those caps. No anchor at this base any
+            # more (the operator removed the arm's line): leave the caps —
+            # guessing a family's geometry is worse than keeping a stale one.
+            _vfam = fam_of.get(m.get("model"))
+            _anc = None
+            if _vfam is not None:
+                _famids = {x for x in (_vfam.get("advertises") or []) if isinstance(x, str)}
+                _anc = next((x for x in models
+                             if x is not m and isinstance(x, dict)
+                             and x.get("model") in _famids
+                             and isinstance(x.get(BK), str) and x.get(BK) == _bl), None)
+            if _anc is not None:
+                if _anc.get(CK) and m.get(CK) != _anc[CK]:
+                    setf(m, CK, _anc[CK], label, f"ctx={_anc[CK]}", changed)
+                if _anc.get(OK) and m.get(OK) != _anc[OK]:
+                    setf(m, OK, _anc[OK], label, "output", changed)
+            continue
+        # An entry whose model is a reserved arm id is deliberate even when it
+        # carries no marker of ours (the operator hand-wrote it, or it predates
+        # this sync). Key discipline only: the direct route keeps its own key,
+        # the proxy route rides the sync's token. Caps are the arm family's own
+        # geometry (the operator's hand caps, or the family profile's once one
+        # exists) — re-stamping ctx_p/ctx_s here would shrink the qwen4 arm's
+        # 245760/65536 to the qwen38 session window, and this branch is
+        # reachable for every anchored family (the bare Qwen3.8-Flash-Next
+        # compat name is an anchor too: the multilingual LoRA is a suffixed
+        # variant of it). Non-local bases (the ollama copy at :11434) are not
+        # this box's routes at all and are left completely alone — stamping
+        # the UAP token onto an ollama entry's apiKey would break its auth.
+        if (isinstance(mid, str) and not markerl.match(mid)
+                and isinstance(m.get("model"), str) and m["model"] in ADAPTER_ANCHORS):
+            _br = m.get(BK)
+            _br = _br if isinstance(_br, str) else ""
+            if ":8080" in _br:
+                continue
+            if ":4000" in _br and m.get(AK) != token:
+                setf(m, AK, token, label, "apiKey", changed)
+            continue
         if isinstance(mid, str) and markeri.match(mid):
             if m.get(AK) != token:
                 setf(m, AK, token, label, "apiKey", changed)
@@ -423,11 +618,14 @@ for key in keys:
             ours = hlocal and (":4000" in base or ":8080" in base)
         else:
             ours = model in RETIRED or model == alias
-            if not ours and model in FLEET:
+            if not ours and model in FLEET and model not in ADAPTER_ANCHORS:
                 # Fleet ids are ambiguous BY NAME (the compat list also
                 # carries cloud ids like gpt-5.1-codex), so a fleet pin is
                 # only ours when the entry points at this box's ports — a
-                # cloud-router entry with the same model id survives.
+                # cloud-router entry with the same model id survives. A
+                # RESERVED_ID (a local arm's primary id) is excluded: it is a
+                # deliberate arm choice, maintained by the model-identity
+                # branch above, not a stale belief about the served model.
                 ours = hlocal and (":4000" in base or ":8080" in base)
         # CAPS ARE GEOMETRY (2026-11-19): an entry deliberately pinned to a
         # switchable arm's id (the 2026-11-17 gsq-rco-era default left one in
@@ -441,6 +639,11 @@ for key in keys:
         # the cap. Route-sized like the ours-branch: direct :8080 pool-sized,
         # proxy session-sized. Only caps and output are touched; the model,
         # route and key stay the operator's choice.
+        # Anchored families are NOT in this branch: their caps are the arm
+        # family's own geometry, which this sync does not own (no qwen4
+        # profile rule exists, so ctx_p/ctx_s would be qwen38 numbers imposed
+        # on another family's arm). The qwen3.8 prefix keeps its original
+        # scope: stale qwen35-era pins of THIS geometry still converge.
         if (not ours and isinstance(model, str) and hlocal
                 and (":4000" in base or ":8080" in base)
                 and model.startswith(("qwen3.8", "Qwen3.8"))):
@@ -540,6 +743,11 @@ for key in keys:
                          if isinstance(models[i].get("id"), str) and markeri.match(models[i]["id"])),
                         None)
         if keep is None:
+            # An adapter-marker member gets the same stake preference.
+            keep = next((i for i in idxs
+                         if isinstance(models[i].get("id"), str) and markerl.match(models[i]["id"])),
+                        None)
+        if keep is None:
             keep = idxs[-1]
         for i in idxs:
             if i != keep:
@@ -547,6 +755,14 @@ for key in keys:
                 # helper pairs with ITS model/route, and the group's "keep"
                 # member would not carry that pairing.
                 if models[i].get("apiKeyHelper"):
+                    continue
+                # A reserved arm id is a different ARM, not a second copy of
+                # the group's line. Two entries can share (model, baseUrl,
+                # displayName) only after the alias rewrite, and that rewrite
+                # is exactly what this guard refuses to accept for a reserved
+                # id: dropping it would erase the family from the picker.
+                _mi = models[i].get("model")
+                if isinstance(_mi, str) and _mi in ADAPTER_ANCHORS and _mi != alias:
                     continue
                 drop.add(i)
                 changed.append(f"{_label(models[i])} [duplicate of {_label(models[keep])} dropped]")
@@ -668,6 +884,114 @@ for key in keys:
             entry_i["baseModelId"] = ink_base
         models.append(entry_i)
         changed.append(f"{entry_i['id']} [inkling2 family entry added]")
+
+    # Adapter/variant listings, alongside the family listings: every advertised
+    # id of a family this box lists that is a SUFFIXED adapter of an id already
+    # in the picker gains its own line, so the operator can actually choose the
+    # LoRA. Fail-closed, and every filter is a property of the ID: retired ids
+    # are never listed; an id outside the alias charset is never listed; an id
+    # another entry carries is never duplicated; the CLOUD-COLLISION CLASS is
+    # skipped (the advertises lists also carry router-compat names like
+    # gpt-5.1-codex and, on the qwen3.6 family, real cloud ids like
+    # claude-sonnet-4-6, so an id shaped like a vendor model id and carrying
+    # none of this box's own name parts is left alone, as is any id the user
+    # already has a CLOUD entry for — that entry is their choice and a local
+    # line would shadow it); every candidate comes from the ANCHOR'S OWN
+    # FAMILY's advertises list — the registry's same-arm declaration — and
+    # must carry an adapter token (ADAPTER_SUFFIX), which keeps the family's
+    # bare and router-compat ids, other families' arm ids and bare file
+    # names out.
+    #
+    # One line per DISTINCT anchor base: an adapter shares its arm's weights,
+    # KV pool and context rail, so each base the family is listed on gets a
+    # line with that route's geometry (pool-sized on the direct :8080,
+    # session-sized on the proxy) and inherits the anchor's provider and
+    # baseModelId.
+    def _base_of(m):
+        b = m.get(BK)
+        b = b if isinstance(b, str) else m.get("base_url")
+        return b if isinstance(b, str) else ""
+
+    def _local_route(m):
+        """This box's route for an entry: "direct", "proxy", or None. Ports
+        alone identify the route because the loopback test already passed."""
+        b = _base_of(m)
+        if not any(t in b for t in ("://127.0.0.1:", "://localhost:", "://[::1]:")):
+            return None
+        if ":8080" in b:
+            return "direct"
+        if ":4000" in b:
+            return "proxy"
+        return None
+
+    cloud_ids = {m.get("model") for m in models
+                 if isinstance(m, dict) and isinstance(m.get("model"), str)
+                 and _local_route(m) is None}
+
+    taken_routes = {(m.get("model"), _base_of(m))
+                    for m in models if isinstance(m, dict)}
+    added = []
+    # A snapshot, so an adapter entry never becomes an anchor for another.
+    # Helper-managed entries DO anchor: the operator's qwen4 lines are
+    # helper-managed and the operator explicitly wants that family's LoRA
+    # listed even though the arm is stopped (an accepted dead line). The
+    # adapter entry itself deliberately does NOT inherit the helper — a
+    # helper ENSURES ITS ARM (boots it when down), and a picker line must
+    # not resurrect an arm the operator stopped; picking it with the arm
+    # down fails loudly instead. It carries the anchor's literal key
+    # (direct route) or the sync's scoped token (proxy route) instead.
+    for anchor in [m for m in models if isinstance(m, dict)]:
+        base_id = anchor.get("model")
+        route = _local_route(anchor)
+        if route is None or not isinstance(base_id, str):
+            continue
+        fam = fam_of.get(base_id)
+        if fam is None:
+            continue
+        for var in adapter_variants(fam.get("advertises"), base_id):
+            if var in cloud_ids or not LOCAL_NAME.search(var):
+                continue
+            if not ADAPTER_SUFFIX.search(var):
+                continue
+            if (var, _base_of(anchor)) in taken_routes:
+                continue
+            nums_a = []
+            for m in models:
+                if isinstance(m, dict) and isinstance(m.get("id"), str):
+                    mt = re.search(r"(\d+)$", m["id"])
+                    if mt:
+                        nums_a.append(int(mt.group(1)))
+            ia = (max(nums_a) + 1) if nums_a else 0
+            # Keys go through spell(): the snake config.json gains adapter
+            # listings too, and camelCase literals there are exactly the
+            # drift the next run's snake-keyed maintenance then "fixes"
+            # (observed: run 2 added api_key/max_context_limit beside the
+            # camel keys and the file never converged). baseUrl is the
+            # ANCHOR'S converged base verbatim — the adapter rides the
+            # anchor's route SHAPE (an anthropic-Messages anchor gives a
+            # root-URL adapter with its provider, a chat anchor a /v1 one),
+            # not a reconstructed /v1 that would pair an anthropic provider
+            # with the chat-completions path.
+            entry_a = {
+                "model": var,
+                "id": "custom:" + re.sub(r"[^A-Za-z0-9._-]", "-", var) + f"-UAP-local-adapter-{ia}",
+                "index": ia,
+                BK: _base_of(anchor),
+                AK: (anchor.get(AK) if route == "direct" and anchor.get(AK) else token),
+                DK: var + " (UAP local adapter)",
+                OK: anchor.get(OK) or out,
+                CK: anchor.get(CK) or (ctx_p if route == "direct" else ctx_s),
+            }
+            _prov = anchor.get("provider") or ("generic-chat-completion-api" if camel else None)
+            if _prov:
+                entry_a["provider"] = _prov
+            if anchor.get("baseModelId"):
+                entry_a["baseModelId"] = anchor["baseModelId"]
+            models.append(entry_a)
+            taken_routes.add((var, _base_of(anchor)))
+            added.append(var)
+    if added:
+        changed.append("adapter listings added: " + ", ".join(sorted(set(added))))
 
 # Dead favorites: a modelFavorites pin on a UAP-local custom id that no
 # longer exists (qwen35-era ids whose entries the migration above converged
@@ -898,15 +1222,115 @@ if [ "$DRY_RUN" != "1" ]; then
   # hidepid, so /proc/<pid>/cmdline is world-readable while the call runs,
   # whereas /proc/<pid>/environ is owner-only. (It cannot go on stdin either —
   # `python3 -` reads its own program from there.)
-  UAP_SYNC_TOKEN="$PROXY_TOKEN" python3 - "$OC_GLOBAL" "$PROXY_URL" "$DIRECT_URL" \
+  UAP_SYNC_TOKEN="$PROXY_TOKEN" UAP_SYNC_REPO_ROOT="$REPO_ROOT" python3 - "$OC_GLOBAL" "$PROXY_URL" "$DIRECT_URL" \
       "$MODEL_ALIAS" "$PROFILE_NAME" "$PROFILE_HEADER" "$CTX_SESSION" "$CTX_POOL" "$MAX_OUTPUT" \
       "$DROID_LOCAL_INKLING2_PIN" "inkling2" "$INK_CTX" "$INK_OUT" <<'PY'
-import json, os, sys
+import json, os, re, sys
 token = os.environ["UAP_SYNC_TOKEN"]
 path, proxy, direct, alias, profile, hdr, ctx, pool, out = sys.argv[1:10]
 pin_i, profile_i, ctx_i, out_i = sys.argv[10:14]
 ctx, pool, out = int(ctx), int(pool), int(out)
 ctx_i, out_i = int(ctx_i), int(out_i)
+
+# The suffixed adapter ids (LoRAs) this box's registry declares for the models
+# this provider lists. Same two-file merge the droid side reads — the machine
+# overlay is where an operator's adapter ids live — and the same suffix rule, so
+# a quant or pack suffix never becomes a listing. Fail-open: opencode's menu is
+# not worth losing over a registry this script cannot read.
+ADAPTER_SUFFIX = re.compile(
+    r"(lora|adapter|-fix|-ft$|instruct|abliterat|uncensored|multilingual)", re.I)
+CLOUD_SHAPE = re.compile(
+    r"^(claude|gpt|gemini|kimi|glm|o\d|llama|mistral|grok|gemma)[\w.:-]*$", re.I)
+
+
+def _merge(base, over):
+    merged = dict(base)
+    for k, v in (over or {}).items():
+        merged[k] = (_merge(merged.get(k), v)
+                     if isinstance(v, dict) and isinstance(merged.get(k), dict) else v)
+    return merged
+
+
+# The merged registry, resolved ONCE: family membership is the registry's
+# same-arm declaration the adapter rule keys on, and retired_local_aliases
+# filters it. Fail-open: opencode's menu is not worth losing over a registry
+# this script cannot read.
+_fam_of = {}
+_retired = ()
+try:
+    _reg_data = json.load(open(os.path.join(
+        os.environ["UAP_SYNC_REPO_ROOT"], "config", "model-registry.json")))
+    _overlay = os.environ.get("UAP_MODEL_REGISTRY_LOCAL") or os.path.join(
+        os.path.expanduser("~"), ".uap", "model-registry.json")
+    if os.path.exists(_overlay):
+        _reg_data = _merge(_reg_data, json.load(open(_overlay)))
+    _retired = tuple(_reg_data.get("retired_local_aliases") or ())
+    for _fam in (_reg_data.get("models") or {}).values():
+        for _a in (_fam.get("advertises") or []):
+            if isinstance(_a, str):
+                _fam_of.setdefault(_a, _fam)
+except Exception:
+    _fam_of = {}
+
+LOCAL_SHAPE = re.compile(r"^[A-Za-z0-9._ -]+$")
+LOCAL_NAME = re.compile(
+    r"(qwen|basalt|inkling|hy\d|nemochonk|gemma|edge0|strata|engram|dflash|swift|ampere|quasar|luce)",
+    re.I)
+
+
+def adapter_ids(primary, fam=None):
+    """Advertised ADAPTER ids of `primary`'s OWN family (or an explicit one).
+
+    Scanning every family (the earlier version) pulled other families' ARM
+    ids whose suffix merely looked like an adapter token — the flash-next
+    family's qwen3.8-flash-next-speedy-abliterated-iq3_s is an abliterated
+    ARM, not an adapter of anything. The family whose advertises list the
+    primary is the same-arm assertion; the token vocabulary then separates
+    the family's adapters from its bare and compat ids.
+    """
+    fam = fam if fam is not None else _fam_of.get(primary)
+    if fam is None:
+        return []
+    hits = []
+    for a in (fam.get("advertises") or []):
+        if not isinstance(a, str) or not a or a == primary or a in _retired:
+            continue
+        if CLOUD_SHAPE.match(a) or not LOCAL_SHAPE.match(a):
+            continue
+        if not LOCAL_NAME.search(a):
+            continue
+        if not ADAPTER_SUFFIX.search(a):
+            continue
+        if a not in hits:
+            hits.append(a)
+    return hits
+
+
+def _adapter_limit(adv, out, fallback_ctx):
+    """The session cap the proxy will actually apply to a headerless request
+    naming `adv`: the first _model-defaults contains-rule that matches the id
+    names a profile, and that profile's context_window is the cap (the
+    proxy's own resolution for clients that cannot send the header). No rule,
+    no profile, no cap — the whole pool, like the direct route; the listing
+    then falls back to the qwen-proxy session cap, which under-lists, the
+    safe direction for a client sizing its history."""
+    try:
+        root = os.environ["UAP_SYNC_REPO_ROOT"]
+        md = json.load(open(os.path.join(
+            root, "config", "model-profiles", "_model-defaults.json")))
+        low = adv.lower()
+        prof = next((m["profile"] for m in md.get("matches", [])
+                     if m.get("contains") and m.get("profile")
+                     and m["contains"].lower() in low), None)
+        if prof:
+            pf = json.load(open(os.path.join(
+                root, "config", "model-profiles", prof + ".json")))
+            cw = pf.get("context_window")
+            if isinstance(cw, int) and cw > 0:
+                return {"context": cw, "output": out}
+    except Exception:
+        pass
+    return {"context": fallback_ctx, "output": out}
 
 d = json.load(open(path)) if os.path.exists(path) else {}
 d["$schema"] = "https://opencode.ai/config.json"
@@ -947,7 +1371,51 @@ prov["qwen-proxy"] = {
         },
     },
 }
-# Guardrail-free escape hatch, kept for probing only.
+# An adapter IS a second wire id of the arm behind qwen-proxy, but it must
+# NOT join that provider's menu: qwen-proxy sends the qwen38 profile header,
+# and the profile's model field is what the proxy puts ON THE WIRE — an
+# adapter listed there would be silently rerouted to the base id and the
+# LoRA would never be selected (the same reason inkling2 has its own
+# provider). Adapters get their own provider with NO profile header: the
+# proxy's default map resolves each adapter id per request, exactly as it
+# does for droid entries, and the rule that catches this arm's ids
+# (bf16-engram) names a profile that deliberately carries no model field, so
+# the requested id survives to the engine.
+_adapters = []
+for _primary in list(prov["qwen-proxy"]["models"]):
+    _hits = adapter_ids(_primary)
+    if not _hits and _primary != alias:
+        # A listing key's fam_of binding can be a ROUTING family, not the
+        # arm behind this provider: the repo inkling2 family advertises the
+        # bare compat ids (Qwen3.8-Flash-Next, qwen3.8-27b) so the placement
+        # gate can route them, and fam_of's first-wins build binds those ids
+        # to it. The provider's own arm is the alias's family — try that
+        # before giving up on the key.
+        _hits = adapter_ids(_primary, _fam_of.get(alias))
+    for _adv in _hits:
+        if _adv not in _adapters:
+            _adapters.append(_adv)
+if _adapters:
+    prov["uap-local-adapters"] = {
+        "npm": "@ai-sdk/anthropic",
+        "name": "UAP local adapters (LoRA picker, guardrails on)",
+        "options": {
+            "baseURL": f"{proxy}/v1",
+            "apiKey": token,
+            "chunkTimeout": 300000,
+            "headers": {"x-uap-proxy-token": token},
+        },
+        "models": {},
+    }
+    for _adv in _adapters:
+        prov["uap-local-adapters"]["models"][_adv] = {
+            "name": _adv + " (UAP local adapter)",
+            "reasoning": True,
+            "tool_call": True,
+            "attachment": True,
+            "limit": _adapter_limit(_adv, out, ctx),
+        }
+    # Guardrail-free escape hatch, kept for probing only.
 prov["llama.cpp-direct"] = {
     "npm": "@ai-sdk/openai-compatible",
     "name": "local backend direct (NO guardrails)",
@@ -1000,6 +1468,10 @@ LOCAL_MODEL = "qwen-proxy/Qwen3.8-Flash-Next"
 # The inkling2 listing is its own provider's only model, so a pin on it is
 # always a deliberate choice.
 VALID_LOCAL = {LOCAL_MODEL, "qwen-proxy/qwen3.8-27b", f"inkling2-proxy/{pin_i}"}
+# Adapter listings are current listings too: a pin on one is the operator
+# choosing a LoRA, not stale drift to repoint onto the default.
+VALID_LOCAL |= {f"qwen-proxy/{_m}" for _m in prov["qwen-proxy"]["models"]}
+VALID_LOCAL |= {f"uap-local-adapters/{_adv}" for _adv in _adapters}
 # Old provider key; anything still referencing it would dangle.
 stale_prefixes = ("llama.cpp/", "qwen-proxy/")
 removed = prov.pop("llama.cpp", None)
@@ -1077,12 +1549,46 @@ if [ -f "$CODEX_CFG" ]; then
     # hand-mangled partial states (profile without provider header) can no
     # longer duplicate a section. The user's own sections — default model,
     # [tui], other providers/profiles — are never touched.
-    python3 - "$CODEX_CFG" "$MODEL_ALIAS" "$PROFILE_NAME" "$CTX_SESSION" "$MAX_OUTPUT" "$DIRECT_URL" <<'PY'
-import sys
+    UAP_SYNC_REPO_ROOT="$REPO_ROOT" python3 - "$CODEX_CFG" "$MODEL_ALIAS" "$PROFILE_NAME" "$CTX_SESSION" "$MAX_OUTPUT" "$DIRECT_URL" <<'PY'
+import json, os, re, sys
 path, alias, profile, ctx, out, direct = sys.argv[1:7]
+# The alias family's adapter ids, for codex profiles on the SAME direct
+# provider (the resident arm serves the id natively). Only the alias family:
+# uap-local posts to ONE upstream (:8080), so another family's adapter id
+# would 404 there — those stay droid/opencode-reachable. Fail-open: codex
+# keeps exactly its previous shape when the registry cannot be read.
+_advs = []
+try:
+    def _mg(b, o):
+        out_d = dict(b)
+        for k, v in (o or {}).items():
+            out_d[k] = (_mg(out_d.get(k), v)
+                        if isinstance(v, dict) and isinstance(out_d.get(k), dict) else v)
+        return out_d
+    _root = os.environ["UAP_SYNC_REPO_ROOT"]
+    _reg = json.load(open(os.path.join(_root, "config", "model-registry.json")))
+    _ov = os.environ.get("UAP_MODEL_REGISTRY_LOCAL") or os.path.join(
+        os.path.expanduser("~"), ".uap", "model-registry.json")
+    if os.path.exists(_ov):
+        _reg = _mg(_reg, json.load(open(_ov)))
+    _tok = re.compile(r"(lora|adapter|-fix|-ft$|instruct|abliterat|uncensored|multilingual)", re.I)
+    _ret = tuple(_reg.get("retired_local_aliases") or ())
+    for _f in (_reg.get("models") or {}).values():
+        _adv = _f.get("advertises") or []
+        if alias in _adv:
+            for _a in _adv:
+                if (isinstance(_a, str) and _a != alias and _a not in _ret
+                        and _tok.search(_a) and re.match(r"^[A-Za-z0-9._ -]+$", _a)
+                        and _a not in _advs):
+                    _advs.append(_a)
+            break
+except Exception:
+    _advs = []
+_slugs = [re.sub(r"[^A-Za-z0-9_-]", "-", _a) for _a in _advs]
 ours = {"model_providers.uap-local",
         "model_providers.uap-local.http_headers",
         "profiles." + profile}
+ours.update("profiles." + _slug for _slug in _slugs)
 
 def is_ours(line):
     s = line.strip()
@@ -1126,6 +1632,17 @@ model_provider = "uap-local"
 model_context_window = {ctx}
 model_max_output_tokens = {out}
 """.format(profile=profile, alias=alias, direct=direct, ctx=ctx, out=out)
+for _a, _slug in zip(_advs, _slugs):
+    text += """
+# LoRA adapter of the alias family, same direct route (the resident arm
+# serves the id natively; codex has no profile-header seam and the proxy
+# has no /v1/responses, so the guarded route is not codex-reachable).
+[profiles.{slug}]
+model = "{adv}"
+model_provider = "uap-local"
+model_context_window = {ctx}
+model_max_output_tokens = {out}
+""".format(slug=_slug, adv=_a, ctx=ctx, out=out)
 open(path, "w").write(text)
 print("   codex: uap-local + profiles.%s -> %s (direct %s, responses)" % (profile, alias, direct))
 PY

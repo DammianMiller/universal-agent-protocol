@@ -36,7 +36,11 @@ POOL=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["server_o
 # $SANDBOX was still empty, so every such assertion passed vacuously against
 # "/" paths.
 SANDBOX=$(TMPDIR=/tmp mktemp -d)
-trap 'rm -rf "$SANDBOX"' EXIT INT TERM
+if [ -n "${KEEP_SANDBOX:-}" ]; then
+  trap 'echo "KEEP_SANDBOX: sandbox kept at $SANDBOX"' EXIT INT TERM
+else
+  trap 'rm -rf "$SANDBOX"' EXIT INT TERM
+fi
 
 # The shared Droid sync contract the installer sources. Sourcing it here (in
 # the sandbox's own shell, side-effect free) proves the contract file is
@@ -47,6 +51,23 @@ CONTRACT="$HERE/lib/droid-sync-contracts.sh"
 # how the sandbox (and any hook) redirects the lock away from the operator's
 # box. Set AFTER $SANDBOX exists (see the ordering note above).
 export DROID_SYNC_LOCK="$SANDBOX/droid-sync.lock"
+# A SYNTHETIC machine registry overlay, so the adapter-listing assertions below
+# are hermetic. Left unset, the sync reads the OPERATOR's ~/.uap/model-registry.json
+# even with a fake HOME (the path is $HOME-derived but the file is real), and
+# which adapter lines appear would depend on this box's arms. The overlay adds a
+# second family (basalt-qwen4, absent from the repo registry) plus one suffixed
+# LoRA id on each of two families, so both the reserved-arm rule and the adapter
+# rule have something to act on.
+export UAP_MODEL_REGISTRY_LOCAL="$SANDBOX/uap-model-registry.json"
+cat > "$UAP_MODEL_REGISTRY_LOCAL" <<'ADVOVERLAY'
+{ "models": {
+    "basalt-fn": { "advertises": [
+        "qwen3.8-flash-next-bf16-engram-basalt",
+        "Qwen3.8-Flash-Next NVIDIA-NVFP4",
+        "qwen3.8-flash-next-bf16-engram-basalt-multilingual" ] },
+    "basalt-qwen4": { "advertises": [
+        "Qwen4-35B-A3B", "Qwen4-35B-A3B-langleak-fix" ] } } }
+ADVOVERLAY
 # shellcheck source=lib/droid-sync-contracts.sh
 . "$CONTRACT" || { echo "sandbox: contract $CONTRACT is not sourceable"; exit 1; }
 BASE_MODEL="$DROID_ANTHROPIC_BASE_MODEL"
@@ -71,6 +92,23 @@ GOUT=$(grep -oP '^GEMMA_OUT=\K[0-9]+' "$HERE/sync-local-agent-configs.sh")
 ICTX=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['context_window'])" "$HERE/../config/model-profiles/inkling2.json" 2>/dev/null)
 IOUT=$(grep -oP '^MAX_OUTPUT=\K[0-9]+' "$HERE/sync-local-agent-configs.sh")
 [ -n "$ICTX" ] && [ -n "$IOUT" ] || { echo "sandbox: cannot read the inkling2 geometry (profile ctx / installer MAX_OUTPUT)"; exit 1; }
+# The adapter listing's session cap is the RESOLVED profile's context_window:
+# the first _model-defaults contains-rule matching the adapter id names the
+# profile, and that profile's window is what the proxy applies to a headerless
+# request naming the id — the same resolution the sync derives the listing's
+# limit from. Derived here the same way, never transcribed.
+ADVCAP=$(python3 - "$HERE/../config/model-profiles" <<'PY'
+import json, sys
+d = sys.argv[1]
+adv = "qwen3.8-flash-next-bf16-engram-basalt-multilingual"
+md = json.load(open(d + "/_model-defaults.json"))
+prof = next(m["profile"] for m in md["matches"]
+            if m.get("contains") and m["contains"].lower() in adv.lower())
+print(json.load(open(d + "/" + prof + ".json"))["context_window"])
+PY
+)
+[ -n "$ADVCAP" ] || { echo "sandbox: cannot resolve the adapter profile cap"; exit 1; }
+export ADVCAP
 # Sourcing is side-effect free — snapshot it HERE, before the installer
 # run below legitimately creates the (sandbox-redirected) lock file.
 CONTRACT_CLEAN=$([ ! -e "$DROID_SYNC_LOCK" ] && echo clean || echo dirty)
@@ -131,7 +169,14 @@ cat > "$SANDBOX/.factory/config.json" <<EOF
   { "model_display_name": "Qwen3.8-27B EXL3 (UAP local)", "model": "Qwen3.8-27B-EXL3-3.5bpw",
     "base_url": "http://127.0.0.1:4000/v1", "api_key": "stale", "provider": "openai" },
   { "model_display_name": "CC Opus", "model": "claude-opus-4-6",
-    "base_url": "http://192.168.1.165:8317", "api_key": "local", "provider": "anthropic" }
+    "base_url": "http://192.168.1.165:8317", "api_key": "local", "provider": "anthropic" },
+  { "model_display_name": "Qwen4 direct", "model": "Qwen4-35B-A3B",
+    "base_url": "http://127.0.0.1:8080/v1", "api_key": "own-key", "provider": "openai",
+    "max_context_limit": 245760, "max_output_tokens": 65536 },
+  { "model_display_name": "Qwen4 langleak fix (direct)", "model": "Qwen4-35B-A3B-langleak-fix",
+    "base_url": "http://127.0.0.1:8080/v1", "api_key": "own-key", "provider": "openai",
+    "max_context_limit": 262144, "max_output_tokens": 32768,
+    "id": "custom:Qwen4-35B-A3B-langleak-fix-UAP-local-adapter-9", "index": 9 }
 ] }
 EOF
 # settings.json uses the camelCase spelling and covers all three routes: the
@@ -188,6 +233,22 @@ cat > "$SANDBOX/.factory/settings.json" <<EOF
     "apiKeyHelper": "/sandbox/fleet-arm-ensure-basalt-inkling2-alt.sh", "apiKeyHelperTtlMs": 300000,
     "baseModelId": "claude-opus-5-5", "maxOutputTokens": 84000, "maxContextLimit": 1048576,
     "id": "custom:Inkling-helper-1" },
+  { "displayName": "Qwen4 (UAP local)", "model": "Qwen4-35B-A3B",
+    "baseUrl": "http://127.0.0.1:4000/v1", "apiKey": "stale",
+    "id": "custom:Qwen4-35B-A3B-UAP-local-32", "index": 32,
+    "provider": "generic-chat-completion-api",
+    "maxContextLimit": 262144, "maxOutputTokens": 32768 },
+  { "displayName": "Qwen4 langleak fix (UAP local)", "model": "Qwen4-35B-A3B-langleak-fix",
+    "baseUrl": "http://127.0.0.1:4000/v1", "apiKey": "stale",
+    "id": "custom:Qwen4-35B-A3B-langleak-fix-UAP-local-adapter-33", "index": 33,
+    "provider": "generic-chat-completion-api",
+    "maxContextLimit": 262144, "maxOutputTokens": 32768 },
+  { "displayName": "Qwen4 Strata upstream direct", "model": "Qwen4-35B-A3B",
+    "baseUrl": "http://127.0.0.1:8080/v1", "apiKey": "not-needed",
+    "apiKeyHelper": "/sandbox/fleet-arm-ensure-strata-qwen4-direct.sh", "apiKeyHelperTtlMs": 300000,
+    "provider": "generic-chat-completion-api",
+    "maxContextLimit": 245760, "maxOutputTokens": 65536,
+    "id": "custom:Qwen4-direct-helper-34", "index": 34 },
   { "displayName": "GPT-5.1 Codex (router)", "model": "gpt-5.1-codex",
     "baseUrl": "http://localhost:8317/v1", "apiKey": "router-key",
     "id": "custom:GPT-5.1-Codex-0" },
@@ -394,7 +455,10 @@ ctx_i, out_i = int(sys.argv[7]), int(sys.argv[8])
 p=d["provider"]["qwen-proxy"]
 # BOTH local families are listed: the Flash-Next default and the 27B family
 # (keyed by the registry family id, not the old default string — that
-# collision is what lets legacy pins repoint to the default exactly once)
+# collision is what lets legacy pins repoint to the default exactly once).
+# The LoRA is NOT here: qwen-proxy sends the qwen38 profile header and the
+# profile's model field is what the proxy puts ON THE WIRE, so an adapter
+# under qwen-proxy would be silently rerouted to the base id.
 assert set(p["models"]) == {"Qwen3.8-Flash-Next", "qwen3.8-27b"}, set(p["models"])
 fl = p["models"]["Qwen3.8-Flash-Next"]; m27 = p["models"]["qwen3.8-27b"]
 assert p["options"]["baseURL"]=="http://127.0.0.1:4000/v1"
@@ -404,6 +468,23 @@ for m in (fl, m27):
     assert m["reasoning"] is True and m["tool_call"] is True and m["attachment"] is True
 assert fl["name"]=="Qwen3.8 Flash-Next (UAP guardrail proxy)", fl.get("name")
 assert m27["name"]=="Qwen3.8 27B (UAP guardrail proxy)", m27.get("name")
+# The LoRA gets its OWN provider with NO profile header: the proxy's default
+# map resolves each adapter id per request — the same resolution droid
+# entries get — and the rule that catches this arm's ids (bf16-engram) names
+# a profile that carries no model field on purpose, so the requested id
+# survives to the engine. The listing's cap is that resolved profile's
+# context_window ($ADVCAP, derived above the same way the sync derives it).
+import os as _os
+ap = d["provider"]["uap-local-adapters"]
+ADV = "qwen3.8-flash-next-bf16-engram-basalt-multilingual"
+assert set(ap["models"]) == {ADV}, set(ap["models"])
+adv = ap["models"][ADV]
+assert adv["name"] == ADV + " (UAP local adapter)", adv.get("name")
+assert adv["limit"] == {"context": int(_os.environ["ADVCAP"]), "output": 32768}, adv["limit"]
+assert adv["reasoning"] is True and adv["tool_call"] is True and adv["attachment"] is True, adv
+assert ap["options"]["baseURL"]=="http://127.0.0.1:4000/v1"
+assert ap["options"]["apiKey"]==tok
+assert ap["options"]["headers"]=={"x-uap-proxy-token": tok}, ap["options"]["headers"]
 # The inkling2 family is its OWN provider with its OWN profile header: the
 # profile's model field is what the proxy puts ON THE WIRE, so an inkling2
 # listing under qwen-proxy would send the qwen38 profile and silently reroute
@@ -472,6 +553,43 @@ for m in chat:
     assert m["api_key"] == tok, "proxy-chat entry not on the scoped token"
     assert m["max_context_limit"] == ctx, "proxy entry not session-sized"
     assert m["model_display_name"] == "Qwen3.8 Flash-Next (UAP local)"
+# A RESERVED arm id (declared by the overlay's basalt-qwen4 family, local-named,
+# not a suffixed variant of another declared id) is a deliberate arm choice: the
+# fleet rule must NOT converge it onto the alias even though it points at this
+# box's :8080. Its caps still track the current geometry, and its suffixed LoRA
+# keeps its own id — the pair is the direct-route half of the adapter contract.
+q4 = [m for m in models if m.get("model") == "Qwen4-35B-A3B"]
+assert len(q4) == 1, f"reserved arm id converged away or duplicated: {len(q4)}"
+assert q4[0]["base_url"] == "http://127.0.0.1:8080/v1", q4[0]["base_url"]
+# The qwen4 arm's caps are ITS OWN geometry: no qwen4 profile rule exists in
+# _model-defaults, so the sync has no authority there — ctx_p/ctx_s are
+# qwen38 numbers and must not be stamped onto another family's arm.
+assert q4[0]["max_context_limit"] == 245760, "reserved arm's own caps were re-stamped"
+assert q4[0]["max_output_tokens"] == 65536, "reserved arm's own output cap was re-stamped"
+assert q4[0]["api_key"] == "own-key", "reserved arm lost its own key"
+assert q4[0]["model_display_name"] == "Qwen4 direct", q4[0]["model_display_name"]
+q4a = [m for m in models if m.get("model") == "Qwen4-35B-A3B-langleak-fix"]
+assert len(q4a) == 1, f"adapter entry converged away or duplicated: {len(q4a)}"
+assert q4a[0]["max_context_limit"] == 245760 and q4a[0]["max_output_tokens"] == 65536, \
+    "adapter entry not tracking its arm's caps"
+assert q4a[0]["api_key"] == "own-key", "adapter entry lost its own key"
+assert q4a[0]["id"] == "custom:Qwen4-35B-A3B-langleak-fix-UAP-local-adapter-9", q4a[0]["id"]
+# The alias family's LoRA is listed HERE too — the scan runs per file — and
+# the snake file gains snake-KEYED entries: camelCase literals here were the
+# re-run drift (run 2's snake-keyed maintenance then added api_key /
+# max_context_limit beside them and the file never converged). One line per
+# distinct anchor base, each with its route's geometry and key rule.
+ADV = "qwen3.8-flash-next-bf16-engram-basalt-multilingual"
+advs = [m for m in models if m.get("model") == ADV]
+assert len(advs) == 2, f"expected the adapter on BOTH anchor routes, got {len(advs)}"
+for a in advs:
+    assert "max_context_limit" in a and "api_key" in a, f"camel-keyed adapter entry in the snake file: {a}"
+    assert a["id"].startswith("custom:" + ADV + "-UAP-local-adapter-"), a["id"]
+    if ":8080" in a["base_url"]:
+        assert a["max_context_limit"] == pool and a["api_key"] == "**********", a
+    else:
+        assert a["base_url"] == "http://127.0.0.1:4000/v1", a["base_url"]
+        assert a["max_context_limit"] == ctx and a["api_key"] == tok, a
 # no duplicate picker line survives anywhere in the file
 sigs = [(m.get("model"), m.get("base_url"), m.get("model_display_name")) for m in models]
 assert len(sigs) == len(set(sigs)), "duplicate picker line survived dedupe"
@@ -524,6 +642,73 @@ assert g["noImageSupport"] is True, "gemma listing claims vision (arm has no mmp
 assert g["maxContextLimit"] == ctx_g, f"gemma listing ctx wrong: {g.get('maxContextLimit')}"
 assert g["maxOutputTokens"] == out_g, f"gemma listing output wrong: {g.get('maxOutputTokens')}"
 assert "baseModelId" not in g, "gemma listing gained a baseModelId — catalog has no Gemma built-in"
+# The LoRA the operator actually asked for: the overlay declares
+# qwen3.8-flash-next-bf16-engram-basalt-multilingual as a second wire id of the
+# basalt-fn arm, no fixture entry carries it, and the alias is listed on BOTH
+# routes — so the sync adds one line per route, each with that route's geometry
+# and the anchor's provider.
+ADV = "qwen3.8-flash-next-bf16-engram-basalt-multilingual"
+adv = [m for m in models if m.get("model") == ADV]
+assert len(adv) >= 1, f"no adapter listing added, got {len(adv)}"
+# One line per DISTINCT anchor base: the alias is listed on the anthropic
+# root (the converged qwen35-era pin), on the /v1 chat shape (the converged
+# retired pins, deduped to one), and on the direct route (the model-less
+# :8080 entry). Each listing rides its anchor's route SHAPE — root URL +
+# anthropic provider, /v1 + generic, :8080/v1 + pool-sized — and carries the
+# marker id the maintain rule keys on, or the next run would converge the
+# listing onto the alias and re-add it forever.
+for av in adv:
+    assert _re.match(r"^custom:" + _re.escape(ADV) + r"-UAP-local-adapter-\d+$", av["id"]), av["id"]
+    assert av["displayName"] == ADV + " (UAP local adapter)", av["displayName"]
+    assert av["maxOutputTokens"] == 32768, av["maxOutputTokens"]
+    if av["baseUrl"].endswith(":8080/v1"):
+        # the direct route inherits the anchor's own key (here "bare") —
+        # the direct route keeps the operator's key, like its anchor does
+        assert av["maxContextLimit"] == pool, av.get("maxContextLimit")
+    elif av["baseUrl"].endswith("/v1"):
+        assert av["baseUrl"] == "http://127.0.0.1:4000/v1", av["baseUrl"]
+        assert av["apiKey"] == tok, "proxy-chat adapter not on the scoped token"
+        assert av["maxContextLimit"] == ctx, av.get("maxContextLimit")
+        assert av["provider"] == "generic-chat-completion-api", av.get("provider")
+    else:
+        assert av["baseUrl"] == "http://127.0.0.1:4000", av["baseUrl"]
+        assert av["apiKey"] == tok, "anthropic-root adapter not on the scoped token"
+        assert av["maxContextLimit"] == ctx, av.get("maxContextLimit")
+        assert av["provider"] == "anthropic", av.get("provider")
+assert len({a["baseUrl"] for a in adv}) == len(adv), "adapter listed twice on one base"
+# The qwen4 reserved arm and its LoRA, on BOTH routes. The proxy-chat line is
+# the operator's plain entry: the stale token rides the sync's scoped token,
+# but the caps are the arm family's OWN geometry, preserved (the sync's
+# qwen38 session window must not shrink another family's arm). The direct
+# line is HELPER-managed, which anchors its LoRA too (the operator wants the
+# langleak line listed even though the arm is stopped) — but the adapter
+# must NOT inherit the helper: a helper boots its arm, and a picker line
+# must not resurrect an arm the operator stopped.
+q4 = [m for m in models if m.get("model") == "Qwen4-35B-A3B"]
+assert len(q4) == 2, f"expected the qwen4 arm on both routes, got {len(q4)}"
+q4p = next(m for m in q4 if m["baseUrl"] == "http://127.0.0.1:4000/v1")
+assert q4p["maxContextLimit"] == 262144, "qwen4 proxy caps not preserved"
+assert q4p["maxOutputTokens"] == 32768, "qwen4 proxy output cap not preserved"
+assert q4p["apiKey"] == tok, "qwen4 proxy line left on the stale token"
+q4d = next(m for m in q4 if m["baseUrl"] == "http://127.0.0.1:8080/v1")
+assert q4d.get("apiKeyHelper") == "/sandbox/fleet-arm-ensure-strata-qwen4-direct.sh", \
+    "helper-managed qwen4 line lost its helper"
+assert q4d["maxContextLimit"] == 245760, "helper line's caps were touched"
+assert q4d["apiKey"] == "not-needed", "helper line's key was touched"
+q4a = [m for m in models if m.get("model") == "Qwen4-35B-A3B-langleak-fix"]
+assert len(q4a) == 2, f"expected the LoRA on both routes, got {len(q4a)}"
+q4ap = next(m for m in q4a if m["baseUrl"] == "http://127.0.0.1:4000/v1")
+# The proxy-route LoRA's caps track its family's anchor at the same base
+# (the qwen4 arm's own 262144), not the qwen38 session window.
+assert q4ap["maxContextLimit"] == 262144, "qwen4 LoRA not tracking its arm's caps"
+assert q4ap["apiKey"] == tok, "qwen4 LoRA left on the stale token"
+assert q4ap["id"] == "custom:Qwen4-35B-A3B-langleak-fix-UAP-local-adapter-33", q4ap["id"]
+q4ad = next(m for m in q4a if m["baseUrl"] == "http://127.0.0.1:8080/v1")
+assert q4ad["maxContextLimit"] == 245760 and q4ad["maxOutputTokens"] == 65536, \
+    "helper-anchored LoRA did not inherit the arm's own caps"
+assert q4ad["apiKey"] == "not-needed", "helper-anchored LoRA lost the arm's key"
+assert not q4ad.get("apiKeyHelper"), "LoRA line must not boot the arm (no helper)"
+assert _re.search(r"-UAP-local-adapter-\d+$", q4ad.get("id", "")), q4ad.get("id")
 # The inkling2 family in THIS file is the operator's SELF-MANAGED entry
 # (apiKeyHelper set: the fleet-arm-ensure class, where the helper switches
 # the panel arm and prints the token). The sync treats such entries as
@@ -536,14 +721,15 @@ MI = _re.compile(r"^custom:Inkling-2-Mini-UAP-local-\d+$")
 imark = [m for m in models if isinstance(m.get("id"), str) and MI.match(m["id"])]
 assert len(imark) == 0, f"marker listing added although the family is already listed: {len(imark)}"
 ih = [m for m in models if m.get("apiKeyHelper")]
-# BOTH self-managed entries survive — including the one that shares its
-# (model, baseUrl, displayName) group with the other: the dedupe drop loop
-# skips helper members (a group's "keep" member would not carry the
-# helper's own model/route pairing). One helper + one non-helper in the
+# ALL THREE self-managed entries survive — including the ones that share
+# their (model, baseUrl, displayName) group with another entry: the dedupe
+# drop loop skips helper members (a group's "keep" member would not carry
+# the helper's own model/route pairing). One helper + one non-helper in the
 # same group would drop the helper without the guard; two helpers prove it
 # holds even when the group's keep preference lands on the other member.
-assert len(ih) == 2, f"expected the two self-managed entries, got {len(ih)}"
-assert {m["id"] for m in ih} == {"custom:Inkling-helper-0", "custom:Inkling-helper-1"}, \
+assert len(ih) == 3, f"expected the three self-managed entries, got {len(ih)}"
+assert {m["id"] for m in ih} == {"custom:Inkling-helper-0", "custom:Inkling-helper-1",
+                                 "custom:Qwen4-direct-helper-34"}, \
     f"a self-managed entry was deduped away: {[m.get('id') for m in ih]}"
 im = ih[0]
 assert im["model"] == pin_i, f"self-managed entry converged away: {im.get('model')}"
@@ -710,6 +896,10 @@ grep -q "^model_context_window = $CTX$"         "$c" && ok "codex: per-session c
 grep -q '^model = "some-cloud-model"'           "$c" && ok "codex: existing default untouched" || bad "codex: default model changed!"
 grep -q 'qwen38-gsq-rco-27b'                    "$c" && bad "codex: retired id still present" || ok "codex: retired id gone"
 [ "$(grep -c '^\[profiles.qwen38\]' "$c")" = "1" ] && ok "codex: single profile block (no duplicates)" || bad "codex: duplicated the block"
+grep -Fq "[profiles.qwen3-8-flash-next-bf16-engram-basalt-multilingual]" "$c" \
+  && ok "codex: alias-family LoRA profile section present" || bad "codex: LoRA profile missing"
+grep -Fq "model = \"qwen3.8-flash-next-bf16-engram-basalt-multilingual\"" "$c" \
+  && ok "codex: LoRA profile names the adapter wire id" || bad "codex: LoRA profile model wrong"
 
 # 5. claude-local: mode, no embedded secret, header — BOTH wrappers
 w="$SANDBOX/.local/bin/claude-local"
@@ -754,6 +944,8 @@ cmp -s "$SANDBOX/.sb-4.json" "$SANDBOX/.factory/settings.json" \
   && ok "families-off: settings byte-identical (markers maintained, nothing re-added)" \
   || bad "families-off: settings drifted (resurrection or convergence of family markers)"
 [ "$(grep -c '^\[profiles.qwen38\]' "$c")" = "1" ] && ok "codex: idempotent (no duplicate append)" || bad "codex: duplicated on re-run"
+[ "$(grep -c '^\[profiles.qwen3-8-flash-next-bf16-engram' "$c")" = "1" ] \
+  && ok "codex: LoRA profile idempotent" || bad "codex: LoRA profile duplicated on re-run"
 [ "$(grep -c '^PROXY_CONCURRENCY_LIMIT=' "$env_f")" = "1" ] && ok "proxy: idempotent" || bad "proxy: duplicated on re-run"
 tok2=$(python3 -c "
 import json;d=json.load(open('$SANDBOX/.config/opencode/opencode.json'))
@@ -819,13 +1011,30 @@ ug = [m for m in u if m.get("model") == pin_g]
 assert len(ug) == 0, f"families-off run re-added the gemma listing ({len(ug)})"
 ui = [m for m in u if m.get("model") == pin_i]
 assert len(ui) == 0, f"families-off run re-added the inkling2 listing ({len(ui)})"
+# Adapter listings are NOT family listings: they hang off the alias entry the
+# hook always converges, so the families-off prune gate must not suppress them.
+ADV = "qwen3.8-flash-next-bf16-engram-basalt-multilingual"
+adv = [m for m in u if m.get("model") == ADV]
+assert len(adv) == 1, f"families-off run failed to add the adapter listing ({len(adv)})"
+# The anchor is the CONVERGED qwen35-era pin — an ANTHROPIC-Messages entry at
+# the proxy root (the seeded switchable-arm pin's id is in no registry
+# family, so it anchors nothing) — and the adapter rides that shape: root
+# URL, the anchor's anthropic provider, session-sized, on the scoped token.
+assert adv[0]["baseUrl"] == "http://127.0.0.1:4000", adv[0]["baseUrl"]
+assert adv[0]["provider"] == "anthropic", adv[0].get("provider")
+assert adv[0]["maxContextLimit"] == ctx, "adapter not session-sized on the proxy route"
 p = json.load(open(sys.argv[2]))["customModels"]
 assert any(m.get("model") == alias for m in p), "project settings did not gain the canonical entry"
+assert len([m for m in p if m.get("model") == ADV]) == 1, \
+    "families-off run failed to add the adapter listing to project settings"
 p27 = [m for m in p if m.get("model") == pin27]
 pg = [m for m in p if m.get("model") == pin_g]
 pi = [m for m in p if m.get("model") == pin_i]
-assert len(p) == 1 and len(p27) == 0 and len(pg) == 0 and len(pi) == 0, \
-    f"families-off project settings must gain ONLY the canonical entry, got {len(p)} " \
+# Two entries, not one: the canonical alias line and the adapter that hangs off
+# it. Adapter listings are not family listings, so the prune gate does not
+# suppress them; no FAMILY entry may appear here.
+assert len(p) == 2 and len(p27) == 0 and len(pg) == 0 and len(pi) == 0, \
+    f"families-off project settings must gain the canonical entry + its adapter, got {len(p)} " \
     f"(27B={len(p27)} gemma={len(pg)} inkling2={len(pi)})"
 PY
 [ ! -e "$S3/.config/uap/anthropic-proxy.env" ] && ok "MODELS_ONLY: no proxy env created" || bad "MODELS_ONLY: created the proxy env"
@@ -906,6 +1115,11 @@ u = json.load(open(sys.argv[1]))["customModels"]
 hits = [m for m in u if m.get("model") == alias]
 assert hits, "entries not converged onto the alias the backend SERVES"
 assert not any(m.get("model") == "qwen35-a3b-iq4xs" for m in u), "retired id survived"
+# The stub's alias is not a registry id, so no declared adapter has an anchor
+# here and NOTHING is added: the adapter rule follows a listed family, it does
+# not list every adapter the registry mentions.
+assert not any(m.get("model") == "qwen3.8-flash-next-bf16-engram-basalt-multilingual"
+               for m in u), "adapter added with no anchor on this box"
 for m in hits:
     assert m["baseUrl"] == "http://127.0.0.1:4000", m["baseUrl"]
     assert m.get("baseModelId"), "anthropic entry missing baseModelId"
@@ -973,6 +1187,8 @@ u = json.load(open(sys.argv[1]))["customModels"]
 hits = [m for m in u if m.get("model") == alias]
 assert hits, "entries not converged onto the vLLM-served alias"
 assert not any(m.get("model") == "qwen35-a3b-iq4xs" for m in u), "retired id survived"
+assert not any(m.get("model") == "qwen3.8-flash-next-bf16-engram-basalt-multilingual"
+               for m in u), "adapter added with no anchor on this box"
 PY
 kill "$VSTUB_PID" 2>/dev/null || true
 rm -rf "$S5"
