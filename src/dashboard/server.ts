@@ -14,6 +14,7 @@ import { join, dirname, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { getDashboardData, probeDatabaseHealth } from './data-service.js';
 import { getPlacementState, getPlacementPending, getPlacementPreview, getPlacementAdmit } from './placement-routes.js';
+import { loadModelRegistry } from '../placement/registry.js';
 import { resolvePendingPlacement, dismissPendingPlacement, loadPlacement, unloadPlacement } from '../placement/enforce.js';
 import { autoPolicyPath, loadAutoPolicy, MIN_UNLOAD_IDLE_SECS, saveAutoPolicy, type AutoPolicy } from '../placement/auto.js';
 import { startIdleSweep } from '../placement/idle.js';
@@ -210,6 +211,23 @@ export function startDashboardServer(
   // Track SSE clients for live event streaming
   const sseClients = new Set<ServerResponse>();
   const cwd = options.projectDir ?? process.cwd();
+  // Fail LOUD at boot when this process cannot see the fleet registry: a
+  // dashboard launched from a directory without config/model-registry.json
+  // serves an empty fleet and parks every placement as registry_unavailable,
+  // with nothing else in its output saying why. One cheap read at startup;
+  // the admit path re-checks (and fail-closes) per request.
+  try {
+    const regLoad = loadModelRegistry(cwd);
+    if (regLoad.errors.length > 0 || Object.keys(regLoad.registry.models).length === 0) {
+      console.warn(
+        `[uap-dashboard] placement registry unavailable from ${regLoad.repoPath}` +
+          (regLoad.errors.length > 0 ? `: ${regLoad.errors.join(' | ')}` : ' (no models declared)') +
+          ' — every model request will park. Start `uap dashboard serve` from the project root that declares config/model-registry.json, or let the proxy spawn the dashboard.',
+      );
+    }
+  } catch {
+    /* the admit path fail-closes on registry problems already; boot must not */
+  }
   // In-flight /api/doctor run (probes block the loop; concurrent requests
   // coalesce onto one sweep instead of serializing N of them).
   let doctorInFlight: Promise<unknown> | null = null;

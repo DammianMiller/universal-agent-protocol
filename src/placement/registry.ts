@@ -287,6 +287,19 @@ export function loadModelRegistry(
   const repo = parseRegistryFile(repoPath, ModelRegistrySchema, errors);
   const local = parseRegistryFile(localPath, RegistryOverlaySchema, errors);
   if (!repo) {
+    // A MISSING repo file must be loud, not silent: parseRegistryFile treats
+    // absent as null with no error, and the fail-closed empty return below
+    // then parks every model with no diagnostic anywhere. That silence is
+    // how a dashboard launched from a directory without a registry served
+    // an empty fleet while the local overlay — which HAD the models — was
+    // discarded with it. The local file missing is normal (first run);
+    // the repo file missing means the serving process is not anchored at
+    // a project that declares the fleet shape at all.
+    if (!existsSync(repoPath)) {
+      errors.push(
+        `${repoPath}: missing — no config/model-registry.json declares the fleet shape here; an empty registry parks every model as registry_unavailable. Start the dashboard/proxy from the project root that declares the registry.`,
+      );
+    }
     return { registry: { version: REGISTRY_VERSION, devices: {}, models: {} }, repoPath, localPath, measuredFrom: new Map(), errors };
   }
   const merged = local

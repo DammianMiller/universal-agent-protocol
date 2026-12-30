@@ -2781,6 +2781,18 @@ _PLACEMENT_PARK_MESSAGES = {
         "arm must serve this image. resolve with `uap models pending` "
         "(placement {placement_id}) — text requests to {wire_model} still forward"
     ),
+    # The serving dashboard cannot see the fleet registry (loader errors or
+    # an empty merged registry — classically a dashboard launched from a
+    # directory without config/model-registry.json). NOT a model-identity
+    # fact: no id could resolve, so the message must not point at
+    # {wire_model}. The pending entry's detail names the path that was
+    # missing.
+    "registry_unavailable": (
+        "the placement registry is unavailable to the serving dashboard "
+        "(wrong project root or unreadable registry); every model parks until "
+        "the dashboard runs from the project root that declares "
+        "config/model-registry.json (placement {placement_id})"
+    ),
 }
 # resolve_with is display-only (no stability guarantee, spec §4.3), but it
 # must not offer an operator step that contradicts the message: for
@@ -2801,6 +2813,11 @@ _PLACEMENT_PARK_RESOLVE_WITH = {
     "vision_text_only_arm": (
         "uap models pending  |  switch to the family's image-capable arm"
         "  |  text requests are unaffected"
+    ),
+    "registry_unavailable": (
+        "restart the dashboard from the project root that declares"
+        " config/model-registry.json  |  uap models pending shows the path"
+        " the serving process looked for"
     ),
 }
 
