@@ -2219,7 +2219,11 @@ def _should_hard_strip_on_periodic_audit(monitor: "SessionMonitor") -> tuple[boo
         return True, f"review_cycles({monitor.tool_state_review_cycles})"
     if monitor.cycling_tool_names:
         return True, "cycling_tools"
-    if monitor.should_release_tool_choice():
+    # A pending LOOP BREAKER release only hard-escalates the periodic audit when
+    # it is backed by genuine stall evidence. release_is_stall_evidence() skips
+    # the streak-independent forced ceiling (pattern 2b) -- see its docstring
+    # for the live 2026-12-30 gambit misfire this prevents.
+    if monitor.should_release_tool_choice() and monitor.release_is_stall_evidence():
         return True, "loop_breaker_released"
     return False, "active_progress"
 
@@ -5359,6 +5363,57 @@ class SessionMonitor:
             self.forced_auto_cooldown_turns,
         )
         return True
+
+    def release_is_stall_evidence(self) -> bool:
+        """True when a pending tool_choice release is backed by genuine stall evidence.
+
+        Mirrors the patterns of should_release_tool_choice() WITHOUT its
+        side effects (warning log + loop_warnings_emitted), so a caller can
+        ask WHY a release is pending without counting it as a fire. The one
+        pattern it deliberately excludes is the streak-independent forced
+        ceiling (Fix D pattern 2b): consecutive_forced_count grows 1:1 with
+        turns in any loop the TOOL STATE MACHINE forces every turn, so it
+        crosses that ceiling on sessions that are plainly progressing.
+
+        Live 2026-12-30 (gambit voxel-pagoda build on the qwen3.8-fn lane):
+        the forced budget ran continuously, the ceiling is 30 while the audit
+        period is 40, so every periodic Holistic Outcome Audit saw
+        should_release_tool_choice()==True and hard-stripped tools at 34%
+        context on an actively progressing session -- two forced end_turns
+        that cut the build short. A periodic checkpoint must not be escalated
+        to a terminal strip on the strength of the proxy's own forcing.
+        """
+        if not PROXY_LOOP_BREAKER:
+            return False
+
+        is_looping, repeat_count = self.detect_tool_loop(window=PROXY_LOOP_WINDOW)
+        cycle_looping, cycle_repeat = self.detect_tool_cycle(
+            window=max(PROXY_LOOP_WINDOW, PROXY_TOOL_STATE_CYCLE_WINDOW)
+        )
+
+        if PROXY_FLOOD_RELEASE_TURNS > 0 and self.flood_capped_turns >= PROXY_FLOOD_RELEASE_TURNS:
+            return True
+        if (
+            is_looping
+            and repeat_count >= PROXY_LOOP_REPEAT_THRESHOLD
+            and self.no_progress_streak >= PROXY_NO_PROGRESS_THRESHOLD
+        ):
+            return True
+        if (
+            cycle_looping
+            and cycle_repeat >= PROXY_LOOP_REPEAT_THRESHOLD
+            and self.tool_state_stagnation_streak >= max(1, PROXY_NO_PROGRESS_THRESHOLD)
+        ):
+            return True
+        # Pattern 2 keeps its no_progress gate: that combination IS stall evidence.
+        if (
+            self.consecutive_forced_count >= PROXY_FORCED_THRESHOLD
+            and self.no_progress_streak >= PROXY_NO_PROGRESS_THRESHOLD
+        ):
+            return True
+        if max(self.get_utilization(), self.get_raw_utilization()) >= PROXY_CONTEXT_RELEASE_THRESHOLD:
+            return True
+        return False
 
     def should_release_tool_choice(self) -> bool:
         """Determine if tool_choice should be relaxed to 'auto' to break a loop.
@@ -12247,6 +12302,16 @@ def build_openai_request(
                     # the response-side extractor resurrect prose tool-calls (which
                     # would defeat the breaker and continue the loop).
                     monitor.suppress_text_tool_extraction = True
+                    # Mark the turn as a finalize turn so the response-side FINALIZE
+                    # CONTINUATION injection can revive the client's agentic loop
+                    # (synthetic no-op tool_use, bounded per cycle and per session)
+                    # instead of a terminal end_turn. Without this the directive's
+                    # promise "you will continue on the next turn" is a lie for
+                    # harnesses that end their loop on end_turn (live 2026-12-30:
+                    # gambit sessions stopped mid-build on these strips). It also
+                    # suppresses the unexpected_end_turn guardrail retry, which would
+                    # otherwise re-coerce the very loop the breaker is pausing.
+                    monitor.finalize_turn_active = True
                     logger.warning(
                         "TURN-COUNT FINALIZE BREAKER: %d agent tool turns >= ceiling %d "
                         "(%s) -- stripped tools to force holistic outcome audit (end_turn).",

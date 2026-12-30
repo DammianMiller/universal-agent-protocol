@@ -16,7 +16,7 @@
  * never catch this bug.
  */
 import { afterAll, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -125,6 +125,33 @@ describe('stop.sh — fresh-install loop regression', () => {
   it('STILL blocks (exit 2) on a genuine runtime failure (verify RC 1)', () => {
     // Safety property: dropping --strict must not weaken real-failure blocking.
     expect(runHook({ input: '{"stop_hook_active": false}', verifyRc: 1 })).toBe(2);
+  });
+
+  it('carries the block verdict on STDERR too (gambit reads exit-2 reasons there only)', () => {
+    // gambit contract: "2 says no and gives the reason on stderr" — a
+    // stdout-only block reaches its model as "The hook gave no reason.",
+    // the agent cannot act on the gate verdict, and the stop_hook_active
+    // guard lets the SECOND stop end the session mid-build (live 2026-12-30,
+    // voxel-pagoda gambit session). Claude Code reads stdout, so both.
+    const dir = mkdtempSync(join(tmpdir(), 'stophook-stderr-'));
+    tmpDirs.push(dir);
+    execFileSync('git', ['init', '-q'], { cwd: dir });
+    execFileSync('git', ['config', 'user.email', 't@t'], { cwd: dir });
+    execFileSync('git', ['config', 'user.name', 't'], { cwd: dir });
+    writeFileSync(join(dir, 'foo.js'), 'console.log(1)\n');
+    const bin = join(dir, '.bin');
+    mkdirSync(bin, { recursive: true });
+    writeStubUap(bin, { verifyRc: 1, strictAware: false });
+    const r = spawnSync('bash', [HOOK], {
+      input: '{"stop_hook_active": false}',
+      cwd: dir,
+      timeout: 25000,
+      encoding: 'utf-8',
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CLAUDE_PROJECT_DIR: dir, UAP_LP_DISABLED: '1' },
+    });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('RUNTIME/USER-PATH GATE FAILED');
+    expect(r.stdout).toContain('RUNTIME/USER-PATH GATE FAILED');
   });
 
   it('respects the UAP_VERIFY_ON_STOP=0 bypass', () => {

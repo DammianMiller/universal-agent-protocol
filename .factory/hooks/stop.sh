@@ -20,6 +20,15 @@ set -E
 # fires ERR, so the explicit exit-2 gate blocks propagate untouched.
 trap '[[ $- == *e* ]] && exit 0' ERR
 
+# Emit a block verdict on BOTH streams. Claude Code takes a Stop block reason
+# from stdout; gambit reads it from stderr ONLY ("2 says no and gives the
+# reason on stderr"), so a stdout-only block shows the model nothing but
+# "The hook gave no reason" and the agent cannot act on the verdict.
+_uap_block_reason() {
+  printf '%s\n' "$1"
+  printf '%s\n' "$1" >&2
+}
+
 # --- Re-entrancy guard (canonical Claude Code Stop-hook contract) ---
 # Claude Code sets `stop_hook_active: true` on the Stop payload when the session
 # is ALREADY continuing *because this hook blocked once*. Blocking again on that
@@ -416,11 +425,18 @@ if [ "$CODE_CHANGED" = "true" ] && [ "${UAP_VERIFY_ON_STOP:-1}" != "0" ] && comm
       exit 0
     fi
     printf '%s\n%s\n' "$((BLOCK_COUNT + 1))" "$NOW" > "$BLOCK_FILE" 2>/dev/null || true
-    echo ""
-    echo "## RUNTIME/USER-PATH GATE FAILED — the code does not run or does not work for a real user"
-    echo "$VERIFY_OUT"
-    echo ""
-    echo "Fix the runtime error above before finishing. (Set UAP_VERIFY_ON_STOP=0 to bypass.)"
+    # The block reason goes to BOTH streams. Claude Code reads a Stop block off
+    # stdout; gambit reads it ONLY off stderr ("2 says no and gives the reason on
+    # stderr") and otherwise shows the model the useless "The hook gave no
+    # reason." — live 2026-12-30, where the agent could not act on the verdict
+    # and gambit's stop_hook_active guard let the second stop end the session.
+    _uap_block_reason "$(
+      echo ""
+      echo "## RUNTIME/USER-PATH GATE FAILED — the code does not run or does not work for a real user"
+      echo "$VERIFY_OUT"
+      echo ""
+      echo "Fix the runtime error above before finishing. (Set UAP_VERIFY_ON_STOP=0 to bypass.)"
+    )"
     exit 2
   fi
 fi
@@ -451,11 +467,13 @@ if command -v uap >/dev/null 2>&1; then
     printf '%s\n' "$HF_OUT"
   fi
   if [ "$HF_RC" = "2" ]; then
-    echo ""
-    echo "## BUILD-COMPLETION GATE — the hands-free build is not done"
-    echo "$HF_OUT"
-    echo ""
-    echo "Finish the remaining ledger items before stopping. (Bounded: block caps + stagnation give-up; the hook relents rather than wedges.)"
+    _uap_block_reason "$(
+      echo ""
+      echo "## BUILD-COMPLETION GATE — the hands-free build is not done"
+      echo "$HF_OUT"
+      echo ""
+      echo "Finish the remaining ledger items before stopping. (Bounded: block caps + stagnation give-up; the hook relents rather than wedges.)"
+    )"
     exit 2
   fi
 fi
