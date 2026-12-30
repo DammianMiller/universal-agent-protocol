@@ -139,6 +139,50 @@ export function gpuComputeMiB(pids: number[]): number | null {
   }
 }
 
+/** Per-GPU compute MiB for the given PIDs, keyed by GPU index. A backend
+ * launched with CUDA_VISIBLE_DEVICES spanning several cards splits its
+ * footprint across them; attributing the whole sum to one card made the
+ * device reserve math clamp to 0 and the ledger report phantom free VRAM
+ * on the card that actually held part of the residency. Null-safe: an
+ * empty map means nothing attributed (the caller decides whether that is
+ * a refusal or a single-device fallback). */
+export function gpuComputeMiBByIndex(pids: number[]): Map<number, number> {
+  const out = new Map<number, number>();
+  try {
+    const uuidToIndex = new Map<string, number>();
+    const gout = execFileSync(
+      'nvidia-smi',
+      ['--query-gpu=index,uuid', '--format=csv,noheader,nounits'],
+      { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], timeout: PROBE_TIMEOUT_MS },
+    );
+    for (const line of gout.split('\n')) {
+      const [idx, uuid] = line.split(',').map((s) => s.trim());
+      if (!idx || !uuid) continue;
+      const i = Number(idx);
+      if (Number.isFinite(i)) uuidToIndex.set(uuid.replace(/^GPU-/, ''), i);
+    }
+    const aout = execFileSync(
+      'nvidia-smi',
+      ['--query-compute-apps=pid,used_memory,gpu_uuid', '--format=csv,noheader,nounits'],
+      { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], timeout: PROBE_TIMEOUT_MS },
+    );
+    const want = new Set(pids);
+    for (const line of aout.split('\n')) {
+      const [p, mem, uuid] = line.split(',').map((s) => s.trim());
+      if (!p) continue; // trailing newline must not parse as pid 0
+      if (!want.has(Number(p))) continue;
+      const mib = Number(mem);
+      if (!Number.isFinite(mib) || !uuid) continue;
+      const idx = uuidToIndex.get(uuid.replace(/^GPU-/, ''));
+      if (idx === undefined) continue; // uuid not on this box — skip, never misattribute
+      out.set(idx, (out.get(idx) ?? 0) + Math.round(mib));
+    }
+  } catch {
+    return out; // nvidia-smi missing/unhappy — whatever was parsed stands
+  }
+  return out;
+}
+
 /** Per-GPU stats keyed by index — one nvidia-smi call for every card.
  * (probeGpuFreeMiB() in src/capacity reads GPU 0 only; the multi-device
  * abstraction needs per-index readings. Spec §5 item 4.) */

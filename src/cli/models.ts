@@ -40,6 +40,7 @@ import {
 } from '../placement/registry.js';
 import {
   gpuComputeMiB,
+  gpuComputeMiBByIndex,
   gpuStatsByIndex,
   hostRssMiB,
   hostTotalMiB,
@@ -253,6 +254,7 @@ export async function modelsMeasureCommand(opts: ModelsMeasureOptions = {}): Pro
 
   const residentGpu = gpuComputeMiB(pids);
   if (residentGpu === null) fail(`nvidia-smi shows no GPU memory held by [${pids.join(', ')}] — refusing to record zero; is the backend on the GPU?`);
+  const gpuShares = gpuComputeMiBByIndex(pids);
   const rss = hostRssMiB(pids);
   if (rss === null) fail(`no /proc/<pid>/status readable for [${pids.join(', ')}] — refusing to guess host RSS`);
 
@@ -277,6 +279,13 @@ export async function modelsMeasureCommand(opts: ModelsMeasureOptions = {}): Pro
     vision: entry.vision,
     files: entry.files,
     resident_gpu_mib: residentGpu,
+    // Per-device split of the residency: a CUDA_VISIBLE_DEVICES=0,1 backend
+    // holds part of its footprint on each card, and the single measured_on
+    // attribution above sent the whole sum to one device — its reserve math
+    // clamped to 0 and the ledger reported phantom free VRAM there.
+    resident_by_device: gpuShares.size > 0
+      ? Object.fromEntries([...gpuShares.entries()].map(([i, v]) => [`gpu${i}`, v]))
+      : undefined,
     host_rss_mib: rss,
     context_pool_cells: engine.maxContext,
     kv_resident_cells: kvResidentCells,
@@ -287,27 +296,39 @@ export async function modelsMeasureCommand(opts: ModelsMeasureOptions = {}): Pro
 
   console.log(`${target.modelKey}/${target.configKey} (${pids.join(', ')}${unit ? `, unit ${unit}` : ''}):`);
   console.log(`  resident_gpu_mib: ${residentGpu}`);
+  if (gpuShares.size > 1) {
+    console.log(`  resident_by_device: ${[...gpuShares.entries()].sort((a, b) => a[0] - b[0]).map(([i, v]) => `gpu${i}=${v}`).join(', ')}`);
+  }
   console.log(`  host_rss_mib:     ${rss}`);
   console.log(`  context_pool:     ${engine.maxContext} cells, kv ${engine.kv ?? '?'} resident ${kvResidentCells}`);
 
   // Device facts (spec §4.1.1): the gpu reserve is DERIVED — capacity minus
-  // free minus the backend's own compute apps — so unattributed graphics
-  // memory lands in the reserve whether or not a PID owns it. The cpu
-  // reserve is the documented spec floor, not a measurement.
+  // free minus the backend's own compute apps ON THAT DEVICE — so
+  // unattributed graphics memory lands in the reserve whether or not a PID
+  // owns it. Every card the backend touches gets its facts, not just the
+  // selected measured_on device. The cpu reserve is the documented spec
+  // floor, not a measurement.
   const deviceFacts: Record<string, unknown> = {};
+  const gpuStats = gpuStatsByIndex();
+  const touched = new Set<number>(gpuShares.keys());
   const gpuIdx = /^gpu(\d+)$/.exec(device);
-  if (gpuIdx) {
-    const stats = gpuStatsByIndex().get(Number(gpuIdx[1]));
-    if (stats?.total_mib !== undefined && stats?.free_mib !== undefined) {
-      const reserved = Math.max(0, stats.total_mib - stats.free_mib - residentGpu);
-      deviceFacts[device] = {
-        kind: 'gpu',
-        total_mib: stats.total_mib,
-        reserved_mib: reserved,
-        reserve_reason: `derived: total ${stats.total_mib} − free ${stats.free_mib} − backend compute apps ${residentGpu}; captures desktop + unattributed graphics memory`,
-      };
-      console.log(`  ${device}: total ${stats.total_mib} MiB, derived reserve ${reserved} MiB (desktop + graphics)`);
-    }
+  if (gpuIdx) touched.add(Number(gpuIdx[1]));
+  for (const idx of [...touched].sort((a, b) => a - b)) {
+    const stats = gpuStats.get(idx);
+    if (stats?.total_mib === undefined || stats?.free_mib === undefined) continue;
+    // An empty share map (older stubs, single-call probes) keeps the old
+    // whole-sum-on-measured-device attribution instead of reading as zero.
+    const share = gpuShares.get(idx)
+      ?? (gpuShares.size === 0 && idx === Number(gpuIdx?.[1]) ? residentGpu : 0);
+    const key = `gpu${idx}`;
+    const reserved = Math.max(0, stats.total_mib - stats.free_mib - share);
+    deviceFacts[key] = {
+      kind: 'gpu',
+      total_mib: stats.total_mib,
+      reserved_mib: reserved,
+      reserve_reason: `derived: total ${stats.total_mib} − free ${stats.free_mib} − backend compute apps ${share} on this device; captures desktop + unattributed graphics memory`,
+    };
+    console.log(`  ${key}: total ${stats.total_mib} MiB, derived reserve ${reserved} MiB (desktop + graphics)`);
   }
   const hostTotal = hostTotalMiB();
   if (hostTotal !== null) {
