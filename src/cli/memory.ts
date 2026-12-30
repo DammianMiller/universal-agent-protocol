@@ -10,6 +10,7 @@ import { getQdrantClientClass } from '../utils/lazy-imports.js';
 import { loadUapConfig } from '../utils/config-loader.js';
 import { inspectQdrantContainer } from '../memory/qdrant-diagnostics.js';
 import { DEFAULT_EMBEDDING_ENDPOINT, generateEmbedding, generateEmbeddings } from '../memory/embeddings.js';
+import { ensureEmbeddingServer, stopEmbedServer, embedHealthEndpoint } from '../memory/embed-server.js';
 import { prepopulateMemory } from '../memory/prepopulate.js';
 import { SQLiteShortTermMemory } from '../memory/short-term/sqlite.js';
 import { ensureSessionSchema } from '../memory/short-term/schema.js';
@@ -430,6 +431,30 @@ export async function startServices(cwd: string): Promise<void> {
     console.error(chalk.red('Make sure Docker is installed and running'));
     console.error(error);
   }
+
+  // Qdrant alone is not "memory services": without the embedding server on
+  // :8081 every recall silently degrades to keyword search. Start the user
+  // unit when present and verify health before claiming it is up.
+  const embed = await ensureEmbeddingServer();
+  if (embed.healthy) {
+    console.log(
+      embed.started
+        ? chalk.green(`  ✓ Embedding server started and healthy at ${embedHealthEndpoint()}`)
+        : chalk.green(`  ✓ Embedding server already healthy at ${embedHealthEndpoint()}`)
+    );
+  } else if (!embed.unitPresent) {
+    console.log(
+      chalk.yellow(
+        '  ⚠ No uap-embed-server.service unit found — semantic recall stays degraded to keyword search until an embedding server is installed on :8081.'
+      )
+    );
+  } else {
+    console.log(
+      chalk.yellow(
+        `  ⚠ uap-embed-server.service did not answer ${embedHealthEndpoint()}/health — common cause: the model drive is not mounted yet. It will come up on its own; check: systemctl --user status uap-embed-server.service`
+      )
+    );
+  }
 }
 
 // isQdrantReachable moved to src/memory/recall-health.ts (shared with the
@@ -439,6 +464,13 @@ export { isQdrantReachable };
 
 async function stopServices(cwd: string): Promise<void> {
   const spinner = ora('Stopping memory services...').start();
+
+  // Mirror of the start path: stop the embedding unit too. It stays ENABLED,
+  // so it autostarts at next login; `systemctl --user disable` is the
+  // deliberate opt-out.
+  if (stopEmbedServer()) {
+    console.log(chalk.dim('  Embedding server stopped (unit stays enabled — autostarts next login).'));
+  }
 
   const composePaths = [
     join(cwd, 'agents/docker-compose.yml'),
