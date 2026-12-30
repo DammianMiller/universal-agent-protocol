@@ -86,6 +86,12 @@ export const LedgerPendingSchema = z.object({
    * the arm brought back. Absent on entries from before the directive or
    * when there was nothing to reload. */
   rolled_back_to: z.string().optional(),
+  /** Free-text diagnostic the park wants the operator to see next to the
+   * reason — e.g. registry_unavailable parks carry the repo registry path
+   * the serving process looked for plus its loader errors, so a mis-rooted
+   * dashboard is diagnosable from `uap models pending` alone. Absent on
+   * entries from before the field or when the reason is self-explanatory. */
+  detail: z.string().optional(),
 });
 export type LedgerPending = z.infer<typeof LedgerPendingSchema>;
 

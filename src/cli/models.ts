@@ -410,6 +410,7 @@ export async function modelsPendingCommand(opts: ModelsStatusOptions = {}): Prom
     console.log(`  client ${p.client ?? '?'}${p.session ? `, session ${p.session}` : ''}${p.pid ? `, pid ${p.pid}` : ''}`);
     console.log(`  parked ${p.created_at}, expires ${p.expires_at} (${expires > now ? `${Math.round((expires - now) / 1000)}s left` : 'EXPIRED'})`);
     console.log(`  reason: ${p.reason ?? 'parked'}${p.capability === 'vision' ? ' (capability: vision — resolves by switching to a vision-capable arm)' : p.capability === 'image' ? ' (capability: image — resolves within this family to its image-capable arm)' : ''}`);
+    if (p.detail) console.log(`  detail: ${p.detail}`);
     // Options are per-request (spec §4.4): recompute against the context the
     // parked request actually needs, when the proxy recorded it — the 32k
     // default would fail-closed-refuse a small-pool config that fits fine.

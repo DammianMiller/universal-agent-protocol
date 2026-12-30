@@ -464,8 +464,17 @@ export function getPlacementAdmit(
     // The resolution above guarantees `requested` is a registry key or an
     // unregistered charset-safe id — never a raw advertised alias — so
     // the direct lookup is the only one that can fire.
+    // An unhealthy registry is a DIFFERENT failure than an unknown id and
+    // must not wear its name: loader errors or an empty merged fleet mean
+    // the serving process cannot see the fleet (a mis-rooted dashboard, an
+    // unparseable file), so EVERY id parks unknown and the operator would
+    // chase model ids that were never the problem.
+    const registryUnhealthy =
+      loaded.errors.length > 0 || Object.keys(registry.models).length === 0;
     const modelEntry = registry.models[requested];
-    if (!modelEntry) {
+    if (registryUnhealthy) {
+      reason = 'registry_unavailable';
+    } else if (!modelEntry) {
       reason = 'unknown_model';
     } else if (!Object.values(modelEntry.configs).some(isPlaceable)) {
       reason = 'no_measured_config';
@@ -560,6 +569,13 @@ export function getPlacementAdmit(
     return { decision: 'park', placement_id: existing.id, reason: existing.reason ?? reason };
   }
 
+  // registry_unavailable parks carry WHERE the serving process looked and
+  // WHAT the loader said, so `uap models pending` alone diagnoses a
+  // mis-rooted dashboard — no shell archaeology required.
+  const registryDetail =
+    reason === 'registry_unavailable'
+      ? [loaded.repoPath, ...loaded.errors].join(' | ')
+      : undefined;
   const pending: LedgerPending = {
     id: `plc-${randomBytes(3).toString('hex')}`,
     // The registry key (wire ids resolved above): the operator's apply
@@ -571,6 +587,7 @@ export function getPlacementAdmit(
     expires_at: expiresAt,
     reason,
     cells,
+    ...(registryDetail ? { detail: registryDetail } : {}),
     // Both vision-class parks carry the structured capability — the CLI's
     // pending list recomputes a vision entry's SWITCH options, and the
     // proxy's image-burst dedupe keys on it. Image-bearing parks (text-only
