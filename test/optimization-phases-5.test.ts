@@ -261,6 +261,26 @@ describe('Phase 3: Architecture', () => {
       expect(verify).toContain('Create GitHub Release');
     });
 
+    it('npm publish is followed by a registry assertion, not npm exit code alone', () => {
+      // npm can exit 0 and leave the publish STAGED: the version then 404s and
+      // every retry is refused with 409 "Cannot publish over previously staged
+      // version" (2.109.1, run 52657741821). The workflow must therefore verify
+      // the version is actually live, and must do it AFTER publishing.
+      const source = readFileSync('.github/workflows/npm-publish-manual.yml', 'utf-8');
+      const publish = source.indexOf('npm publish --access public --provenance');
+      const verify = source.indexOf('Verify the version is live on the registry');
+      expect(verify).toBeGreaterThan(-1);
+      expect(publish).toBeGreaterThan(-1);
+      expect(verify).toBeGreaterThan(publish);
+      // It must poll the version endpoint AND check dist-tags.latest, and fail
+      // the job rather than warn.
+      expect(source).toContain('registry.npmjs.org/${PKG}/${VERSION}');
+      expect(source).toContain('dist-tags.latest');
+      const step = source.slice(verify);
+      expect(step).toContain('exit 1');
+      expect(step).toMatch(/if \[ "\$FOUND" != "1" \]/);
+    });
+
     it('uap-compliance.yml checks the CURRENT template contract (no stale v2.2-era greps)', () => {
       const source = readFileSync('.github/workflows/uap-compliance.yml', 'utf-8');
       // The workflow was chronically red since PR #935 because it grepped
