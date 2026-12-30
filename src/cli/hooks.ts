@@ -17,12 +17,16 @@ export type HooksTarget =
   | 'codex'
   | 'forgecode'
   | 'omp'
-  | 'hermes';
+  | 'hermes'
+  | 'gambit';
 type HooksAction = 'install' | 'status' | 'doctor';
 
 interface HooksOptions {
   projectDir?: string;
   target?: HooksTarget;
+  /** gambit only: write the GLOBAL hook set (~/.gambit) instead of the project
+   * one. Never implied by the default install loop — requires -t gambit. */
+  global?: boolean;
 }
 
 // Single source of truth for supported platforms.
@@ -36,11 +40,13 @@ export const ALL_TARGETS: HooksTarget[] = [
   'forgecode',
   'omp',
   'hermes',
+  'gambit',
 ];
 
 function normalizeTarget(target?: string): HooksTarget | undefined {
   if (!target) return undefined;
   if (target === 'claude-code') return 'claude';
+  if (target === 'gambit-agent') return 'gambit';
   return target as HooksTarget;
 }
 
@@ -62,12 +68,12 @@ export async function hooksCommand(action: HooksAction, options: HooksOptions = 
   switch (action) {
     case 'install':
       for (const target of targets) {
-        await installHooksForTarget(cwd, target);
+        await installHooksForTarget(cwd, target, options.global);
       }
       break;
     case 'status':
       for (const target of targets) {
-        await showHooksStatusForTarget(cwd, target);
+        await showHooksStatusForTarget(cwd, target, options.global);
       }
       break;
     case 'doctor':
@@ -1177,202 +1183,12 @@ export async function installOpencodeHooks(cwd: string): Promise<void> {
   console.log(chalk.dim('  Restart OpenCode to activate.\n'));
 }
 
-// --- Codex CLI (AGENTS.md + Skills + MCP) ---
-
-async function installCodexHooks(cwd: string): Promise<void> {
-  console.log(chalk.bold('\n  Installing UAP Hooks for Codex CLI\n'));
-  if (!ensureTemplateHooksExist()) return;
-
-  // Create .codex/hooks directory and copy hook scripts
-  const codexDir = join(cwd, '.codex');
-  const codexHooksDir = join(codexDir, 'hooks');
-  if (!existsSync(codexHooksDir)) {
-    mkdirSync(codexHooksDir, { recursive: true });
-    console.log(chalk.dim(`  Created ${codexHooksDir}`));
-  }
-  copyHookScripts(codexHooksDir);
-
-  // Generate AGENTS.md with UAP integration instructions
-  const agentsMdPath = join(cwd, 'AGENTS.md');
-  const agentsMdContent = [
-    '# AGENTS.md - UAP Integration for Codex CLI',
-    '',
-    '## Universal Agent Protocol (UAP)',
-    '',
-    'This project uses UAP for persistent memory, multi-agent coordination,',
-    'pattern libraries, and policy enforcement across sessions.',
-    '',
-    '## Dynamic Capability Routing (Reactor) — DO THIS FIRST',
-    '',
-    'Codex has no per-prompt hook, so UAP cannot auto-inject routing for you the',
-    'way it does for Claude/Cursor/OpenCode. At the START of every substantive',
-    'coding task, call the `react` MCP tool (UAP MCP server) with the task text:',
-    '',
-    '```',
-    'react { "promptText": "<the task>", "changedFiles": ["<files in play>"] }',
-    '```',
-    '',
-    'It returns recommended expert droids, skills, and enforcement patterns',
-    '(confidence-gated, with auto-spawn suggestions). Apply them before editing —',
-    'this is how Codex gets the dynamic auto-apply that hooked harnesses receive',
-    'automatically.',
-    '',
-    '## Session Lifecycle',
-    '',
-    'At the beginning of each session, load UAP context by running:',
-    '',
-    '```',
-    'bash .codex/hooks/session-start.sh',
-    '```',
-    '',
-    'Before context compaction, preserve state:',
-    '',
-    '```',
-    'bash .codex/hooks/pre-compact.sh',
-    '```',
-    '',
-    '## Enforcement Hooks',
-    '',
-    'The following enforcement hooks are installed and run automatically:',
-    '',
-    '- **uap-policy-gate.sh** - DB-driven policy gate (policies.db + .policy-tools/*.py)',
-    '- **pre-tool-use-edit-write.sh** - Blocks edits outside worktree directories',
-    '- **pre-tool-use-bash.sh** - Blocks dangerous commands (force push, terraform apply, etc)',
-    '- **post-tool-use-edit-write.sh** - Runs build gate + backup reminder after edits',
-    '- **post-compact.sh** - Re-injects policy awareness after context compaction',
-    '- **stop.sh** - Completion gate checklist + session cleanup',
-    '- **session-end.sh** - Agent deregistration + backup retention',
-    '',
-    '> **Gating note (Codex):** Codex CLI has no native pre-tool-use *hook event*,',
-    '> so it cannot auto-run these scripts before every tool the way Claude Code does.',
-    '> Policy gating is enforced two ways: (1) **hard** for tools routed through the',
-    '> UAP MCP server (`[mcp_servers.uap]` below) — `execute_tool` runs the PolicyGate;',
-    '> (2) **advisory** for Codex-native edit/bash — run `bash .codex/hooks/uap-policy-gate.sh`',
-    '> per the lifecycle above. `uap hooks doctor` reports Codex as MCP-gated.',
-    '',
-    '## Memory System',
-    '',
-    'UAP provides persistent memory across sessions. Use these commands:',
-    '',
-    '- **Query memory**: `uap memory query "<search terms>"` - Find relevant context',
-    '- **Store lesson**: `uap memory store "<content>" --importance <1-10>` - Save knowledge',
-    '- **Memory status**: `uap memory status` - Check memory system health',
-    '',
-    'Always query memory at the start of a task to check for prior context.',
-    '',
-    '## Worktree Workflow',
-    '',
-    'All code changes MUST use worktrees for safe git workflow:',
-    '',
-    '1. `uap worktree create <slug>` - Create isolated worktree',
-    '2. Work inside the `.worktrees/<id>-<slug>/` directory',
-    '3. `uap worktree cleanup <id>` - Clean up after merge',
-    '4. `uap worktree list` - List active worktrees',
-    '',
-    'Never edit files in the project root directory.',
-    '',
-    // Measured 2026-11-28 (voxel-pagoda-basalt-inkling-1, session 42fc66db):
-    // the client improvised `google-chrome --headless --screenshot
-    // --virtual-time-budget=N` to prove its three.js render — 7 consecutive
-    // failed captures (5 killed-with-no-file, 1 blank frame under
-    // --enable-unsafe-swiftshader, 1 fluke success) at 90s each, because that
-    // flag path hangs while a RAF loop is live. `uap verify` is the seam that
-    // works (playwright Chromium, WebGL2/SwiftShader, RAF-safe sampling).
-    '## Artifact Verification (rendered deliverables)',
-    '',
-    'When the deliverable is a web page, 3D scene, or any rendered artifact,',
-    'prove it renders with UAP\'s gate, not raw browser flags:',
-    '',
-    '- `uap verify` (run in the directory holding the artifact, e.g. the',
-    '  worktree) - renders entry pages headlessly via the bundled Chromium',
-    '  (WebGL2 through SwiftShader: no GPU, no flags), flags blank/static/',
-    '  error frames, and prints where screenshots are saved',
-    '',
-    'Never verify a render with `google-chrome --headless --screenshot',
-    '--virtual-time-budget=N`: it hangs while requestAnimationFrame is live',
-    '(three.js, React, any animation loop), so the timeout kill leaves no',
-    'file — which reads as "renderer broken" when the renderer is fine.',
-    '',
-    '## Pattern Library',
-    '',
-    'Query task-relevant patterns before starting work:',
-    '',
-    '- `uap patterns query "<task description>"` - Get relevant patterns',
-    '',
-    '## Task Management',
-    '',
-    '- `uap task create "<description>"` - Create a new task',
-    '- `uap task list` - List current tasks',
-    '- `uap task ready` - Check task readiness',
-    // The completion-ledger seam: TodoWrite is what auto-seeds the ledger the
-    // Stop gate enforces (stop.sh's hands-free completion gate). Clients that
-    // plan natively never call TodoWrite, so no ledger ever seeds and nothing
-    // stops them ending the session mid-build (measured 2026-11-28 on the
-    // voxel-pagoda arms). Telling every scaffolded client is the fix.
-    '- **Plan multi-step builds with the TodoWrite tool** - your todo list auto-creates the completion ledger, and the Stop gate keeps the session going (hands-free) until every step is done',
-    '',
-    '## Agent Coordination',
-    '',
-    '- `uap agent status` - Show agent coordination status',
-    '- `uap dashboard` - Show UAP session dashboard',
-    '',
-  ].join('\n');
-
-  if (!existsSync(agentsMdPath)) {
-    writeFileSync(agentsMdPath, agentsMdContent);
-    console.log(chalk.green('  + AGENTS.md (UAP integration instructions)'));
-  } else {
-    // Check if UAP section already exists
-    const existing = readFileSync(agentsMdPath, 'utf-8');
-    if (!existing.includes('Universal Agent Protocol')) {
-      writeFileSync(agentsMdPath, existing.trimEnd() + '\n\n' + agentsMdContent);
-      console.log(chalk.green('  + AGENTS.md (appended UAP section)'));
-    } else {
-      console.log(chalk.dim('  ~ AGENTS.md (UAP section already present)'));
-    }
-  }
-
-  // Generate .codex/config.toml with UAP MCP server
-  if (!existsSync(codexDir)) {
-    mkdirSync(codexDir, { recursive: true });
-  }
-  const configTomlPath = join(codexDir, 'config.toml');
-  if (!existsSync(configTomlPath)) {
-    const configToml = [
-      '# Codex CLI configuration with UAP integration',
-      '# Generated by: uap hooks install --target codex',
-      '',
-      '# UAP MCP Server - provides memory, worktree, pattern, and task tools',
-      '[mcp_servers.uap]',
-      'command = "uap"',
-      'args = ["mcp", "serve"]',
-      'startup_timeout_sec = 15',
-      'tool_timeout_sec = 120',
-      '',
-    ].join('\n');
-    writeFileSync(configTomlPath, configToml);
-    console.log(chalk.green('  + .codex/config.toml (MCP server configured)'));
-  } else {
-    // Check if UAP MCP server already configured
-    const existing = readFileSync(configTomlPath, 'utf-8');
-    if (!existing.includes('[mcp_servers.uap]')) {
-      const mcpSection = [
-        '',
-        '# UAP MCP Server - provides memory, worktree, pattern, and task tools',
-        '[mcp_servers.uap]',
-        'command = "uap"',
-        'args = ["mcp", "serve"]',
-        'startup_timeout_sec = 15',
-        'tool_timeout_sec = 120',
-        '',
-      ].join('\n');
-      writeFileSync(configTomlPath, existing.trimEnd() + '\n' + mcpSection);
-      console.log(chalk.green('  + .codex/config.toml (appended UAP MCP server)'));
-    } else {
-      console.log(chalk.dim('  ~ .codex/config.toml (UAP MCP server already configured)'));
-    }
-  }
-
+// --- Shared .agents/skills/ emitter ------------------------------------------
+// The five UAP capability skills, written where several harnesses read them:
+// Codex CLI and gambit both load .agents/skills/ from the repo, so one emitter
+// keeps their catalogs identical. Idempotent per skill: an existing folder is
+// left untouched.
+function writeUapAgentSkills(cwd: string): void {
   // Generate Codex skills for UAP capabilities
   const skillsDir = join(cwd, '.agents', 'skills');
   if (!existsSync(skillsDir)) {
@@ -1572,6 +1388,207 @@ async function installCodexHooks(cwd: string): Promise<void> {
     );
     console.log(chalk.green('  + .agents/skills/uap-coordination/SKILL.md'));
   }
+
+}
+
+// --- Codex CLI (AGENTS.md + Skills + MCP) ---
+
+async function installCodexHooks(cwd: string): Promise<void> {
+  console.log(chalk.bold('\n  Installing UAP Hooks for Codex CLI\n'));
+  if (!ensureTemplateHooksExist()) return;
+
+  // Create .codex/hooks directory and copy hook scripts
+  const codexDir = join(cwd, '.codex');
+  const codexHooksDir = join(codexDir, 'hooks');
+  if (!existsSync(codexHooksDir)) {
+    mkdirSync(codexHooksDir, { recursive: true });
+    console.log(chalk.dim(`  Created ${codexHooksDir}`));
+  }
+  copyHookScripts(codexHooksDir);
+
+  // Generate AGENTS.md with UAP integration instructions
+  const agentsMdPath = join(cwd, 'AGENTS.md');
+  const agentsMdContent = [
+    '# AGENTS.md - UAP Integration for Codex CLI',
+    '',
+    '## Universal Agent Protocol (UAP)',
+    '',
+    'This project uses UAP for persistent memory, multi-agent coordination,',
+    'pattern libraries, and policy enforcement across sessions.',
+    '',
+    '## Dynamic Capability Routing (Reactor) — DO THIS FIRST',
+    '',
+    'Codex has no per-prompt hook, so UAP cannot auto-inject routing for you the',
+    'way it does for Claude/Cursor/OpenCode. At the START of every substantive',
+    'coding task, call the `react` MCP tool (UAP MCP server) with the task text:',
+    '',
+    '```',
+    'react { "promptText": "<the task>", "changedFiles": ["<files in play>"] }',
+    '```',
+    '',
+    'It returns recommended expert droids, skills, and enforcement patterns',
+    '(confidence-gated, with auto-spawn suggestions). Apply them before editing —',
+    'this is how Codex gets the dynamic auto-apply that hooked harnesses receive',
+    'automatically.',
+    '',
+    '## Session Lifecycle',
+    '',
+    'At the beginning of each session, load UAP context by running:',
+    '',
+    '```',
+    'bash .codex/hooks/session-start.sh',
+    '```',
+    '',
+    'Before context compaction, preserve state:',
+    '',
+    '```',
+    'bash .codex/hooks/pre-compact.sh',
+    '```',
+    '',
+    '## Enforcement Hooks',
+    '',
+    'The following enforcement hooks are installed and run automatically:',
+    '',
+    '- **uap-policy-gate.sh** - DB-driven policy gate (policies.db + .policy-tools/*.py)',
+    '- **pre-tool-use-edit-write.sh** - Blocks edits outside worktree directories',
+    '- **pre-tool-use-bash.sh** - Blocks dangerous commands (force push, terraform apply, etc)',
+    '- **post-tool-use-edit-write.sh** - Runs build gate + backup reminder after edits',
+    '- **post-compact.sh** - Re-injects policy awareness after context compaction',
+    '- **stop.sh** - Completion gate checklist + session cleanup',
+    '- **session-end.sh** - Agent deregistration + backup retention',
+    '',
+    '> **Gating note (Codex):** Codex CLI has no native pre-tool-use *hook event*,',
+    '> so it cannot auto-run these scripts before every tool the way Claude Code does.',
+    '> Policy gating is enforced two ways: (1) **hard** for tools routed through the',
+    '> UAP MCP server (`[mcp_servers.uap]` below) — `execute_tool` runs the PolicyGate;',
+    '> (2) **advisory** for Codex-native edit/bash — run `bash .codex/hooks/uap-policy-gate.sh`',
+    '> per the lifecycle above. `uap hooks doctor` reports Codex as MCP-gated.',
+    '',
+    '## Memory System',
+    '',
+    'UAP provides persistent memory across sessions. Use these commands:',
+    '',
+    '- **Query memory**: `uap memory query "<search terms>"` - Find relevant context',
+    '- **Store lesson**: `uap memory store "<content>" --importance <1-10>` - Save knowledge',
+    '- **Memory status**: `uap memory status` - Check memory system health',
+    '',
+    'Always query memory at the start of a task to check for prior context.',
+    '',
+    '## Worktree Workflow',
+    '',
+    'All code changes MUST use worktrees for safe git workflow:',
+    '',
+    '1. `uap worktree create <slug>` - Create isolated worktree',
+    '2. Work inside the `.worktrees/<id>-<slug>/` directory',
+    '3. `uap worktree cleanup <id>` - Clean up after merge',
+    '4. `uap worktree list` - List active worktrees',
+    '',
+    'Never edit files in the project root directory.',
+    '',
+    // Measured 2026-11-28 (voxel-pagoda-basalt-inkling-1, session 42fc66db):
+    // the client improvised `google-chrome --headless --screenshot
+    // --virtual-time-budget=N` to prove its three.js render — 7 consecutive
+    // failed captures (5 killed-with-no-file, 1 blank frame under
+    // --enable-unsafe-swiftshader, 1 fluke success) at 90s each, because that
+    // flag path hangs while a RAF loop is live. `uap verify` is the seam that
+    // works (playwright Chromium, WebGL2/SwiftShader, RAF-safe sampling).
+    '## Artifact Verification (rendered deliverables)',
+    '',
+    'When the deliverable is a web page, 3D scene, or any rendered artifact,',
+    'prove it renders with UAP\'s gate, not raw browser flags:',
+    '',
+    '- `uap verify` (run in the directory holding the artifact, e.g. the',
+    '  worktree) - renders entry pages headlessly via the bundled Chromium',
+    '  (WebGL2 through SwiftShader: no GPU, no flags), flags blank/static/',
+    '  error frames, and prints where screenshots are saved',
+    '',
+    'Never verify a render with `google-chrome --headless --screenshot',
+    '--virtual-time-budget=N`: it hangs while requestAnimationFrame is live',
+    '(three.js, React, any animation loop), so the timeout kill leaves no',
+    'file — which reads as "renderer broken" when the renderer is fine.',
+    '',
+    '## Pattern Library',
+    '',
+    'Query task-relevant patterns before starting work:',
+    '',
+    '- `uap patterns query "<task description>"` - Get relevant patterns',
+    '',
+    '## Task Management',
+    '',
+    '- `uap task create "<description>"` - Create a new task',
+    '- `uap task list` - List current tasks',
+    '- `uap task ready` - Check task readiness',
+    // The completion-ledger seam: TodoWrite is what auto-seeds the ledger the
+    // Stop gate enforces (stop.sh's hands-free completion gate). Clients that
+    // plan natively never call TodoWrite, so no ledger ever seeds and nothing
+    // stops them ending the session mid-build (measured 2026-11-28 on the
+    // voxel-pagoda arms). Telling every scaffolded client is the fix.
+    '- **Plan multi-step builds with the TodoWrite tool** - your todo list auto-creates the completion ledger, and the Stop gate keeps the session going (hands-free) until every step is done',
+    '',
+    '## Agent Coordination',
+    '',
+    '- `uap agent status` - Show agent coordination status',
+    '- `uap dashboard` - Show UAP session dashboard',
+    '',
+  ].join('\n');
+
+  if (!existsSync(agentsMdPath)) {
+    writeFileSync(agentsMdPath, agentsMdContent);
+    console.log(chalk.green('  + AGENTS.md (UAP integration instructions)'));
+  } else {
+    // Check if UAP section already exists
+    const existing = readFileSync(agentsMdPath, 'utf-8');
+    if (!existing.includes('Universal Agent Protocol')) {
+      writeFileSync(agentsMdPath, existing.trimEnd() + '\n\n' + agentsMdContent);
+      console.log(chalk.green('  + AGENTS.md (appended UAP section)'));
+    } else {
+      console.log(chalk.dim('  ~ AGENTS.md (UAP section already present)'));
+    }
+  }
+
+  // Generate .codex/config.toml with UAP MCP server
+  if (!existsSync(codexDir)) {
+    mkdirSync(codexDir, { recursive: true });
+  }
+  const configTomlPath = join(codexDir, 'config.toml');
+  if (!existsSync(configTomlPath)) {
+    const configToml = [
+      '# Codex CLI configuration with UAP integration',
+      '# Generated by: uap hooks install --target codex',
+      '',
+      '# UAP MCP Server - provides memory, worktree, pattern, and task tools',
+      '[mcp_servers.uap]',
+      'command = "uap"',
+      'args = ["mcp", "serve"]',
+      'startup_timeout_sec = 15',
+      'tool_timeout_sec = 120',
+      '',
+    ].join('\n');
+    writeFileSync(configTomlPath, configToml);
+    console.log(chalk.green('  + .codex/config.toml (MCP server configured)'));
+  } else {
+    // Check if UAP MCP server already configured
+    const existing = readFileSync(configTomlPath, 'utf-8');
+    if (!existing.includes('[mcp_servers.uap]')) {
+      const mcpSection = [
+        '',
+        '# UAP MCP Server - provides memory, worktree, pattern, and task tools',
+        '[mcp_servers.uap]',
+        'command = "uap"',
+        'args = ["mcp", "serve"]',
+        'startup_timeout_sec = 15',
+        'tool_timeout_sec = 120',
+        '',
+      ].join('\n');
+      writeFileSync(configTomlPath, existing.trimEnd() + '\n' + mcpSection);
+      console.log(chalk.green('  + .codex/config.toml (appended UAP MCP server)'));
+    } else {
+      console.log(chalk.dim('  ~ .codex/config.toml (UAP MCP server already configured)'));
+    }
+  }
+
+  // The five shared UAP skills — the same emitter gambit uses.
+  writeUapAgentSkills(cwd);
 
   updateGitignore(cwd, ['.codex/config.toml']);
 
@@ -2054,7 +2071,7 @@ async function installHermesHooks(_cwd: string): Promise<void> {
   );
 }
 
-async function installHooksForTarget(cwd: string, target: HooksTarget): Promise<void> {
+async function installHooksForTarget(cwd: string, target: HooksTarget, global = false): Promise<void> {
   switch (target) {
     case 'claude':
       return installClaudeHooks(cwd);
@@ -2074,7 +2091,168 @@ async function installHooksForTarget(cwd: string, target: HooksTarget): Promise<
       return installOmpHooks(cwd);
     case 'hermes':
       return installHermesHooks(cwd);
+    case 'gambit':
+      return installGambitHooks(cwd, global);
   }
+}
+
+// --- Gambit (gambit-agent) -----------------------------------------------------
+// gambit's hook config is Claude Code's settings shape ("The format is that of
+// Claude Code's settings"), and its tool names are its own (edit/write/patchFile/
+// bash, spawnAgent/runAgents/activateSkill). Two scopes: the project's
+// .gambit/hooks.json — only honored in folders gambit has TRUSTED (gambit asks
+// once per folder) — and the global ~/.gambit/hooks.json for every project on
+// the machine, which --global writes the way -t hermes does.
+function gambitHome(): string {
+  return process.env.GAMBIT_DATA_HOME || join(homedir(), '.gambit');
+}
+
+/** gambit records trusted folders (where project .gambit configs count) in
+ * ~/.gambit/trusted-folders.json. Read-only; fail-soft to empty. */
+function gambitTrustedFolders(): string[] {
+  try {
+    const p = join(gambitHome(), 'trusted-folders.json');
+    const d = JSON.parse(readFileSync(p, 'utf-8')) as { folders?: unknown };
+    return Array.isArray(d.folders) ? (d.folders as unknown[]).filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function gambitFolderTrusted(cwd: string): boolean {
+  const realpath = (p: string): string => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return p;
+    }
+  };
+  return gambitTrustedFolders().some((f) => realpath(f) === realpath(cwd));
+}
+
+function gambitHooksConfig(hooksDir: string): Record<string, unknown[]> {
+  // Absolute paths baked at install time: gambit sets GAMBIT_PROJECT_DIR /
+  // CLAUDE_PROJECT_DIR for hook commands, but the plain absolute form is the
+  // one that resolves identically in every cwd (worktrees included).
+  const H = (name: string): string => `bash "${join(hooksDir, name)}"`;
+  return {
+    SessionStart: [{ matcher: '', hooks: [{ type: 'command', command: H('session-start.sh') }] }],
+    UserPromptSubmit: [{ matcher: '', hooks: [{ type: 'command', command: H('uap-reactor-prompt.sh') }] }],
+    PreToolUse: [
+      {
+        matcher: 'edit|write|patchFile',
+        hooks: [{ type: 'command', command: H('pre-tool-use-edit-write.sh') }, { type: 'command', command: H('uap-policy-gate.sh') }],
+      },
+      {
+        matcher: 'bash',
+        hooks: [{ type: 'command', command: H('pre-tool-use-bash.sh') }, { type: 'command', command: H('uap-policy-gate.sh') }],
+      },
+      {
+        matcher: 'spawnAgent|runAgents|activateSkill',
+        hooks: [{ type: 'command', command: H('uap-policy-gate.sh') }],
+      },
+    ],
+    PostToolUse: [
+      {
+        matcher: 'edit|write|patchFile',
+        hooks: [{ type: 'command', command: H('post-tool-use-edit-write.sh') }, { type: 'command', command: H('uap-schema-post.sh') }],
+      },
+      { matcher: 'read|grep|glob', hooks: [{ type: 'command', command: H('post-tool-use-read.sh') }] },
+    ],
+    PreCompact: [{ matcher: '', hooks: [{ type: 'command', command: H('pre-compact.sh') }] }],
+    PostCompact: [{ matcher: '', hooks: [{ type: 'command', command: H('post-compact.sh') }] }],
+    Stop: [{ matcher: '', hooks: [{ type: 'command', command: H('stop.sh') }] }],
+    SessionEnd: [{ matcher: '', hooks: [{ type: 'command', command: H('session-end.sh') }] }],
+  };
+}
+
+/**
+ * Merge gambit hook entries without clobbering the operator's own hooks.
+ *
+ * The other installers overwrite per event ({ ...existing, ...ours }), which
+ * silently deletes an operator hook whenever it sits on an event UAP also wires.
+ * gambit entries are keyed by matcher, so ownership is decided per entry against
+ * the exact command strings this installer writes: entries with nothing of ours
+ * survive untouched, an entry that is entirely ours is replaced only when its
+ * matcher matches the canonical one (an operator who re-pointed one of our hooks
+ * at another matcher keeps their wiring), and a mixed entry keeps its foreign
+ * commands while ours are re-added in canonical form.
+ */
+function mergeGambitHookEntries(
+  existing: Record<string, unknown[]>,
+  ours: Record<string, unknown[]>,
+): Record<string, unknown[]> {
+  const owned = new Set<string>();
+  for (const entries of Object.values(ours)) {
+    for (const entry of entries) {
+      for (const h of (entry as { hooks?: { command?: unknown }[] }).hooks ?? []) {
+        if (typeof h?.command === 'string') owned.add(h.command);
+      }
+    }
+  }
+  const isOurs = (h: unknown): boolean =>
+    typeof (h as { command?: unknown })?.command === 'string' && owned.has((h as { command: string }).command);
+
+  const merged: Record<string, unknown[]> = {};
+  for (const event of new Set([...Object.keys(existing), ...Object.keys(ours)])) {
+    const wanted = ours[event];
+    const ourMatchers = new Set((wanted ?? []).map((e) => (e as { matcher?: unknown }).matcher));
+    const keep: unknown[] = [];
+    for (const entry of existing[event] ?? []) {
+      const rec = entry as { matcher?: unknown; hooks?: unknown[] };
+      const hooks = Array.isArray(rec.hooks) ? rec.hooks : [];
+      const foreign = hooks.filter((h) => !isOurs(h));
+      if (foreign.length === hooks.length) {
+        keep.push(entry); // nothing of ours here
+      } else if (foreign.length === 0 && !ourMatchers.has(rec.matcher)) {
+        keep.push(entry); // ours, but on a matcher we do not ship: operator's wiring
+      } else if (foreign.length > 0) {
+        keep.push({ ...rec, hooks: foreign });
+      }
+    }
+    merged[event] = wanted ? [...keep, ...wanted] : keep;
+  }
+  return merged;
+}
+
+async function installGambitHooks(cwd: string, global = false): Promise<void> {
+  console.log(chalk.bold(global ? '\n  Installing UAP Hooks for Gambit (GLOBAL ~/.gambit)\n' : '\n  Installing UAP Hooks for Gambit\n'));
+  if (!ensureTemplateHooksExist()) return;
+
+  const scopeDir = global ? gambitHome() : join(cwd, '.gambit');
+  const hooksDir = join(scopeDir, 'hooks');
+  copyHookScripts(hooksDir);
+  // The five shared capability skills live repo-side regardless of hook scope —
+  // gambit reads .agents/skills/ from the project like Codex does.
+  if (!global) writeUapAgentSkills(cwd);
+
+  const hooksPath = join(scopeDir, 'hooks.json');
+  let settings: Record<string, unknown> = {};
+  if (existsSync(hooksPath)) {
+    try {
+      settings = JSON.parse(readFileSync(hooksPath, 'utf-8'));
+    } catch {
+      /* start fresh — a broken gambit config.json counts as empty; same for hooks.json */
+    }
+  }
+  const existing = normalizeExistingHooks(settings.hooks, hooksPath);
+  settings.hooks = mergeGambitHookEntries(existing, gambitHooksConfig(hooksDir));
+  writeFileSync(hooksPath, JSON.stringify(settings, null, 2) + '\n');
+  console.log(chalk.green(`  + ${hooksPath} (UAP hook events wired)`));
+
+  if (!global) {
+    updateGitignore(cwd, ['.gambit/hooks.json']);
+    if (!gambitFolderTrusted(cwd)) {
+      console.log(
+        chalk.yellow('  ⚠ gambit only runs project hooks in TRUSTED folders.') + '\n' +
+        chalk.dim('    Open gambit here once and approve the trust prompt, or run\n') +
+        chalk.dim('    `gambit -p --trust` in this project, then restart gambit.')
+      );
+    }
+  }
+  console.log(chalk.bold.green('\n  Gambit hooks installed successfully!'));
+  console.log(chalk.dim('  Changes apply after a gambit restart. /hooks inside gambit shows\n'));
+  console.log(chalk.dim('  which hooks are active and what is wrong with others.\n'));
 }
 
 // --- Status ---
@@ -2287,7 +2465,7 @@ async function showOmpStatus(cwd: string): Promise<void> {
   console.log('');
 }
 
-async function showHooksStatusForTarget(cwd: string, target: HooksTarget): Promise<void> {
+async function showHooksStatusForTarget(cwd: string, target: HooksTarget, global = false): Promise<void> {
   switch (target) {
     case 'claude':
       return showClaudeStatus(cwd);
@@ -2307,7 +2485,23 @@ async function showHooksStatusForTarget(cwd: string, target: HooksTarget): Promi
       return showOmpStatus(cwd);
     case 'hermes':
       return showHermesStatus(cwd);
+    case 'gambit':
+      return showGambitStatus(cwd, global);
   }
+}
+
+async function showGambitStatus(cwd: string, global = false): Promise<void> {
+  console.log(chalk.bold(global ? '\n  Gambit Hooks Status (GLOBAL)\n' : '\n  Gambit Hooks Status\n'));
+  const scopeDir = global ? gambitHome() : join(cwd, '.gambit');
+  showScriptStatus(join(scopeDir, 'hooks'));
+  showSettingsStatus(join(scopeDir, 'hooks.json'));
+  if (!global) {
+    const trusted = gambitFolderTrusted(cwd);
+    console.log(
+      `  ${trusted ? chalk.green('trusted') : chalk.yellow('not trusted')}  folder trust (project hooks ${trusted ? 'active' : 'inert until gambit trusts this folder'})`
+    );
+  }
+  console.log('');
 }
 
 // --- Doctor (gating-coverage validator) ---
@@ -2372,6 +2566,13 @@ export const HOOK_CONTRACTS: Record<HooksTarget, HookContract> = {
     hardGate: 'tool calls blocked at pre_tool_call (~/.hermes/config.yaml, global)',
     sessionStart: 'hook',
     advisoryOnly: ['global config: one install covers every hermes project on the machine'],
+  },
+  gambit: {
+    hardGate: 'edit/bash blocked at PreToolUse (hook exit 2)',
+    sessionStart: 'hook',
+    advisoryOnly: [
+      'project hooks only run in TRUSTED folders (gambit asks once per folder); the global install is unconditional',
+    ],
   },
   codex: {
     hardGate: 'MCP-gated only — no native pre-tool hook event for codex edit/bash; calls that bypass the MCP server are ungated',
@@ -2471,6 +2672,37 @@ export function auditPlatform(cwd: string, target: HooksTarget): DoctorRow {
         wired: fileIncludes(P('.codex/config.toml'), '[mcp_servers.uap]'),
         note: 'MCP-gated only — no native pre-tool hook event for codex edit/bash',
       };
+    case 'gambit': {
+      // Project scope first, then the global scope `-t gambit --global` writes
+      // — the same precedence gambit itself applies to its two hooks.json.
+      const projHooks = P('.gambit/hooks/' + gate);
+      const projWire = P('.gambit/hooks.json');
+      if (existsSync(projWire) || existsSync(projHooks)) {
+        return {
+          platform: target, tier: 'gateable',
+          scriptPresent: existsSync(projHooks),
+          wired: fileIncludes(projWire, gate),
+          note: gambitFolderTrusted(cwd)
+            ? 'PreToolUse in .gambit/hooks.json (folder trusted)'
+            : 'PreToolUse in .gambit/hooks.json — INERT: gambit has not trusted this folder yet',
+        };
+      }
+      const gHooks = join(gambitHome(), 'hooks/' + gate);
+      const gWire = join(gambitHome(), 'hooks.json');
+      if (existsSync(gWire)) {
+        return {
+          platform: target, tier: 'gateable',
+          scriptPresent: existsSync(gHooks),
+          wired: fileIncludes(gWire, gate),
+          note: 'PreToolUse in ~/.gambit/hooks.json (global install)',
+        };
+      }
+      return {
+        platform: target, tier: 'gateable',
+        scriptPresent: false, wired: false,
+        note: 'not installed (uap hooks install -t gambit)',
+      };
+    }
     case 'forgecode':
       return {
         platform: target, tier: 'advisory',

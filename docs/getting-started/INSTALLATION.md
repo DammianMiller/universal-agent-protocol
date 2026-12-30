@@ -167,11 +167,12 @@ uap hooks install
 
 Install for a single harness with `-t` / `--target` (or the `-p` / `--platform`
 alias). Valid targets are `claude`, `factory`, `cursor`, `vscode`, `opencode`,
-`codex`, `forgecode`, `omp`, and `hermes`:
+`codex`, `forgecode`, `omp`, `hermes`, and `gambit`:
 
 ```bash
 uap hooks install -t claude
 uap hooks install -t hermes   # Hermes is global, so it is opt-in
+uap hooks install -t gambit   # project hooks; add --global for ~/.gambit
 ```
 
 Check installation status and audit policy-gate coverage:
