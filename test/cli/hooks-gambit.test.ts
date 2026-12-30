@@ -83,18 +83,27 @@ describe('gambit hooks target', () => {
     expect(after.hooks.SessionStart.flatMap((e) => e.hooks.map((h) => h.command))).toContain('echo mine');
   });
 
-  it('reports the trust gap for an untrusted project folder', async () => {
-    const proj = fresh();
-    await hooksCommand('install', { target: 'gambit', projectDir: proj });
-    const row = auditPlatform(proj, 'gambit');
-    // Install succeeds everywhere, but an untrusted folder means the hooks are
-    // INERT — the note must say so instead of claiming enforcement.
-    expect(row.wired).toBe(true);
-    const trusted = JSON.parse(
-      readFileSync(join(process.env.GAMBIT_DATA_HOME || join(process.env.HOME || '', '.gambit'), 'trusted-folders.json'), 'utf-8'),
-    ) as { folders: string[] };
-    if (!trusted.folders.includes(proj)) {
+  it('reports the trust gap both ways: INERT when untrusted, trusted when listed', async () => {
+    const home = fresh('uap-gambit-trust-');
+    const proj = fresh('uap-gambit-untrusted-');
+    const prev = process.env.GAMBIT_DATA_HOME;
+    process.env.GAMBIT_DATA_HOME = home;
+    try {
+      await hooksCommand('install', { target: 'gambit', projectDir: proj });
+      const row = auditPlatform(proj, 'gambit');
+      // Install succeeds anywhere, but gambit runs project hooks ONLY in folders
+      // it has trusted: the note must say the wiring is INERT rather than claim
+      // enforcement the harness will not deliver.
+      expect(row.wired).toBe(true);
       expect(row.note).toContain('INERT');
+
+      // Same install, now listed in gambit's trusted folders: the gap closes.
+      mkdirSync(home, { recursive: true });
+      writeFileSync(join(home, 'trusted-folders.json'), JSON.stringify({ folders: [proj] }));
+      expect(auditPlatform(proj, 'gambit').note).toContain('folder trusted');
+    } finally {
+      if (prev === undefined) delete process.env.GAMBIT_DATA_HOME;
+      else process.env.GAMBIT_DATA_HOME = prev;
     }
   });
 
