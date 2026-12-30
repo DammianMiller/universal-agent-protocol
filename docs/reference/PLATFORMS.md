@@ -9,7 +9,7 @@
 > in one tool.
 
 You shouldn't have to rebuild the factory just because you switched agents. UAP
-integrates with 9 agent harnesses so the same enforcement layer follows you
+integrates with 10 agent harnesses so the same enforcement layer follows you
 across all of them. The canonical list is `ALL_TARGETS` in `src/cli/hooks.ts`.
 Every platform receives the UAP enforcement layer: lifecycle hooks, the
 DB-driven policy gate, and (where supported) the hierarchical MCP router.
@@ -32,10 +32,20 @@ hands-off; the CLI stays the operator surface for direct work.
 | `forgecode` | ForgeCode | `.forge/forgecode.plugin.sh` + `.forge/hooks/` | ZSH plugin |
 | `omp` | Oh-My-Pi | `.uap/omp/settings.json` + `.uap/omp/hooks/{pre,post}/` | omp pre/post hook dirs |
 | `hermes` | Hermes Agent (NousResearch) | `~/.hermes/config.yaml` + `~/.hermes/agent-hooks/` | **Global** YAML config + MCP |
+| `gambit` | Gambit | `.gambit/hooks.json` + `.gambit/hooks/`, or `~/.gambit/` with `--global` | Native hook events (Claude Code settings format) |
 
 > **Hermes is global.** Its config lives under `~/.hermes` (or `$HERMES_HOME`),
 > so it is excluded from the default project install loop (`PROJECT_TARGETS`).
 > Installing it requires an explicit `-t hermes`. `status`/`doctor` still report it.
+
+> **Gambit is trusted-folder gated.** It reads the same Claude Code hook shape
+> (`.gambit/hooks.json`, or `~/.gambit/hooks.json` under `$GAMBIT_DATA_HOME`) and
+> its matchers accept either its own tool names or Claude Code's, so UAP writes
+> Gambit's namespace (`edit|write|patchFile`, `bash`, `spawnAgent|runAgents`).
+> Gambit runs **project** hooks only in folders you have marked trusted
+> (`~/.gambit/trusted-folders.json`), so an install into an untrusted folder is
+> real but inert until you approve its trust prompt there. `uap hooks install -t
+> gambit --global` writes only under the Gambit data dir and applies everywhere.
 
 ## Support matrix
 
@@ -50,6 +60,7 @@ hands-off; the CLI stays the operator surface for direct work.
 | ForgeCode | ZSH plugin | Yes (scripts) | Via gate script | — |
 | Oh-My-Pi | pre/post dirs | Yes | Yes (`uap-policy-gate.sh`) | — |
 | Hermes | `pre_tool_call` / `on_session_start` | `pre_tool_call` matcher | Hard via `uap-policy-gate-hermes.sh` (emits block JSON) | Yes (`mcp_servers.uap`) |
+| Gambit | Native (Claude format) | Yes | Hard (`PreToolUse` → exit 2 blocks) | — |
 
 > **Gating notes.** Codex CLI has no native pre-tool-use hook event, so policy
 > gating is **hard** only for tools routed through the UAP MCP server
@@ -99,6 +110,7 @@ platform's lifecycle events:
 uap hooks install              # install for all PROJECT_TARGETS (excludes hermes)
 uap hooks install -t claude    # install for a single platform
 uap hooks install -t hermes    # required to install the global Hermes config
+uap hooks install -t gambit --global  # Gambit hooks in ~/.gambit instead of the project
 uap hooks status               # per-platform script + settings status (all targets)
 uap hooks doctor               # health check across all targets
 ```

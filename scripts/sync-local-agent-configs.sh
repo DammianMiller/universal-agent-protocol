@@ -1171,7 +1171,7 @@ except Exception:
 fi
 
 # ===========================================================================
-say "1/6  Proxy env — use both rails"
+say "1/7  Proxy env — use both rails"
 [ -f "$PROXY_ENV" ] || die "missing $PROXY_ENV — the whole point of this script is the concurrency change; refusing to continue and report success"
 backup "$PROXY_ENV"
 set_kv() { # <key> <value>
@@ -1214,7 +1214,7 @@ set_kv PROXY_SESSION_ADMISSION_LIMIT "4"
 set_kv PROXY_CONTEXT_WINDOW "$CTX_SESSION"
 
 # ===========================================================================
-say "2/6  opencode (global)"
+say "2/7  opencode (global)"
 backup "$OC_GLOBAL"
 if [ "$DRY_RUN" != "1" ]; then
   mkdir -p "$(dirname "$OC_GLOBAL")"
@@ -1512,7 +1512,7 @@ else
 fi
 
 # ===========================================================================
-say "3/6  factory / droid"
+say "3/7  factory / droid"
 # Three Droid targets: the legacy config.json, the user settings.json, and the
 # repo-level .factory/settings.json (every Droid instance opened on this
 # checkout reads that one too). All converge under the shared lock.
@@ -1529,7 +1529,7 @@ note "      session cap client-side instead. Keep factory to one local"
 note "      session at a time."
 
 # ===========================================================================
-say "4/6  codex — local profile (cloud default untouched)"
+say "4/7  codex — local profile (cloud default untouched)"
 if [ -f "$CODEX_CFG" ]; then
   backup "$CODEX_CFG"
   if [ "$DRY_RUN" = "1" ]; then
@@ -1657,7 +1657,7 @@ else
 fi
 
 # ===========================================================================
-say "5/6  claude-local wrappers"
+say "5/7  claude-local wrappers"
 # Two wrappers: the qwen default (claude-local) and the inkling2 family
 # (claude-local-inkling2). Both ride the guardrail proxy with their OWN
 # model profile — the profile header is what caps the session, and the
@@ -1723,7 +1723,223 @@ write_claude_local "$CLAUDE_LOCAL" "$MODEL_ALIAS" "$PROFILE_NAME" "$CTX_SESSION"
 write_claude_local "$CLAUDE_LOCAL-inkling2" "$DROID_LOCAL_INKLING2_PIN" "inkling2" "$INK_CTX" "$INK_OUT" "Inkling 2 Mini"
 
 # ===========================================================================
-say "6/6  restart proxy + verify"
+say "6/7  gambit — fleet lane into ~/.gambit (probe-and-pick)"
+# gambit (terminal coding agent) reads providers from ~/.gambit/config.json and
+# pins its model in ~/.gambit/model-selection.json. It CANNOT send custom
+# headers, so it has no profile-header seam: it rides the proxy's
+# _model-defaults.json contains-fallback — the requested model id selects the
+# profile and its cap, exactly like the Droid customModels. Two lanes are tried
+# IN ORDER against the live proxy with the real binary in a throwaway data
+# home: the keyless local provider first (OpenAI-compat; gambit lists the fleet
+# straight from /v1/models), then the Anthropic provider with the proxy token
+# (Messages). First lane that completes a real one-step prompt wins; neither
+# completing leaves the files untouched (fail-open, like the codex section).
+GAMBIT_HOME="${GAMBIT_DATA_HOME:-$HOME/.gambit}"
+GAMBIT_CFG="$GAMBIT_HOME/config.json"
+GAMBIT_SEL="$GAMBIT_HOME/model-selection.json"
+GAMBIT_PROMPT="$GAMBIT_HOME/prompts/uap-fleet.md"
+GAMBIT_BIN="${GAMBIT_BIN:-}"
+GAMBIT_PROBE_TIMEOUT="${GAMBIT_PROBE_TIMEOUT:-120}"
+
+# Adapter ids of the ALIAS FAMILY from the merged registry (the same read the
+# codex section does — repo file + machine overlay, field-level merge). Empty
+# list is fine (the fleet sheet then lists the base id only).
+GAMBIT_ADAPTERS_JSON=$(python3 - "$REPO_ROOT" "$MODEL_ALIAS" <<'PY'
+import json, os, re, sys
+root, alias = sys.argv[1], sys.argv[2]
+def mg(b, o):
+    d = dict(b)
+    for k, v in (o or {}).items():
+        d[k] = mg(d.get(k), v) if isinstance(v, dict) and isinstance(d.get(k), dict) else v
+    return d
+try:
+    reg = json.load(open(os.path.join(root, "config", "model-registry.json")))
+    ov = os.environ.get("UAP_MODEL_REGISTRY_LOCAL") or os.path.join(
+        os.path.expanduser("~"), ".uap", "model-registry.json")
+    if os.path.exists(ov):
+        reg = mg(reg, json.load(open(ov)))
+    tok = re.compile(r"(lora|adapter|-fix|-ft$|instruct|abliterat|uncensored|multilingual)", re.I)
+    ret = tuple(reg.get("retired_local_aliases") or ())
+    out = []
+    for fam in (reg.get("models") or {}).values():
+        adv = fam.get("advertises") or []
+        if alias in adv:
+            for a in adv:
+                if (isinstance(a, str) and a != alias and a not in ret
+                        and tok.search(a) and re.match(r"^[A-Za-z0-9._ -]+$", a)
+                        and a not in out):
+                    out.append(a)
+            break
+    print(json.dumps(out))
+except Exception:
+    print("[]")
+PY
+)
+
+gambit_probe() { # <slug> <model-id> — rc 0 only when gambit completes a prompt on this lane
+  local slug="$1" model="$2" dir _t=""
+  command -v timeout >/dev/null 2>&1 && _t="timeout ${GAMBIT_PROBE_TIMEOUT}"
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/uap-gambit-probe.XXXXXX")" || return 1
+  python3 - "$dir/config.json" "$PROXY_URL" "$PROXY_TOKEN" "$slug" <<'PY' || { rm -rf "$dir"; return 1; }
+import json, sys
+path, proxy, token, slug = sys.argv[1:5]
+key = None if token == "not-needed" else token
+prov = {"lmstudio": {}, "anthropic": {}}
+prov[slug] = {"apiKey": key, "baseURL": proxy + "/v1"}
+json.dump({"providers": prov}, open(path, "w"))
+PY
+  # cwd = the throwaway dir so no project .env joins the probe; Plan mode so a
+  # probe can never edit files; max-steps 1 bounds it to one model call.
+  ( cd "$dir" && env GAMBIT_DATA_HOME="$dir" $_t "$GAMBIT_BIN" \
+      -p "Reply with exactly: UAP-PROBE-OK" --output-format text \
+      --model "$model" --max-steps 1 --permission-mode Plan >/dev/null 2>&1 )
+  local rc=$?
+  rm -rf "$dir"
+  return $rc
+}
+
+if [ "${MODELS_ONLY:-0}" = "1" ]; then
+  note "MODELS_ONLY — gambit converges on a full sync run"
+elif [ -z "$GAMBIT_BIN" ] && [ ! -d "$GAMBIT_HOME" ]; then
+  note "no gambit here (no $GAMBIT_HOME and GAMBIT_BIN unset) — section skipped"
+else
+  if [ -z "$GAMBIT_BIN" ]; then
+    GAMBIT_BIN="$(command -v gambit || true)"
+  fi
+  if [ ! -x "$GAMBIT_BIN" ]; then
+    note "gambit data dir exists but no gambit binary found — skipped (nothing written)"
+  elif [ "$DRY_RUN" = "1" ]; then
+    note "DRY: would probe the gambit lanes against $PROXY_URL and converge $GAMBIT_CFG"
+  else
+    GAMBIT_LANE=""
+    if gambit_probe lmstudio "lmstudio:$MODEL_ALIAS"; then
+      GAMBIT_LANE="local"
+      note "local lane live (lmstudio -> $PROXY_URL/v1, model lmstudio:$MODEL_ALIAS)"
+    elif gambit_probe anthropic "anthropic:$MODEL_ALIAS"; then
+      GAMBIT_LANE="anthropic"
+      note "local lane dead — anthropic lane live (Messages -> $PROXY_URL/v1)"
+    else
+      note "NOTE: neither gambit lane completed against $PROXY_URL — config left untouched"
+    fi
+    if [ -n "$GAMBIT_LANE" ]; then
+      backup "$GAMBIT_CFG"
+      mkdir -p "$GAMBIT_HOME"
+      # Field-level merge: only providers.lmstudio / providers.anthropic and the
+      # selection are touched. Provenance is the baseURL shape: an anthropic
+      # entry pointing at OUR proxy came from an earlier run of THIS section, so
+      # switching back to the local lane restores the cloud default instead of
+      # leaving gambit hijacked. Foreign providers (openrouter, …) never move.
+      if UAP_GAMBIT_TOKEN="$PROXY_TOKEN" python3 - "$GAMBIT_CFG" "$GAMBIT_SEL" "$GAMBIT_LANE" \
+           "$PROXY_URL" "$MODEL_ALIAS" "$GAMBIT_ADAPTERS_JSON" "$GAMBIT_PROMPT" <<'PY'
+import json, os, sys, tempfile
+
+cfg_path, sel_path, lane, proxy, alias = sys.argv[1:6]
+adapters = json.loads(sys.argv[6])
+prompt_path = sys.argv[7]
+token = os.environ.get("UAP_GAMBIT_TOKEN", "")
+key = None if token in ("", "not-needed") else token
+base = proxy + "/v1"
+
+def read_json(p):
+    try:
+        with open(p) as fh:
+            return json.load(fh)
+    except Exception:
+        return None
+
+def write_json(p, data, mode=0o600):
+    # Atomic + tight mode BEFORE the rename: the file holds provider keys and
+    # the default umask would otherwise leave them group-readable.
+    d = os.path.dirname(p) or "."
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".uap-gambit-")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(data, fh, indent=2)
+            fh.write("\n")
+        os.chmod(tmp, mode)
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+cfg = read_json(cfg_path)
+if not isinstance(cfg, dict):
+    cfg = {}
+prov = cfg.get("providers")
+if not isinstance(prov, dict):
+    prov = {}
+
+def ours(entry):
+    return isinstance(entry, dict) and entry.get("baseURL") == base
+
+if lane == "local":
+    lm = dict(prov["lmstudio"]) if isinstance(prov.get("lmstudio"), dict) else {}
+    lm["baseURL"] = base
+    if key:
+        lm["apiKey"] = key
+    prov["lmstudio"] = lm
+    if ours(prov.get("anthropic")):
+        an = dict(prov["anthropic"]); an["baseURL"] = None
+        prov["anthropic"] = an
+        print("   reverted our earlier anthropic baseURL to the cloud default")
+else:
+    an = dict(prov["anthropic"]) if isinstance(prov.get("anthropic"), dict) else {}
+    an["baseURL"] = base
+    an["apiKey"] = key if key else "not-needed"
+    prov["anthropic"] = an
+    if ours(prov.get("lmstudio")):
+        lm = dict(prov["lmstudio"]); lm["baseURL"] = None
+        prov["lmstudio"] = lm
+cfg["providers"] = prov
+write_json(cfg_path, cfg)
+print("   wrote %s (lane: %s, key: %s)" % (cfg_path, lane, "(set)" if key else "(none)"))
+
+# Pin the model ONLY where the choice is ours: absent, unparseable, or already
+# naming a fleet id. An operator's /model choice is never clobbered.
+model_id = ("lmstudio:" if lane == "local" else "anthropic:") + alias
+fleet = {alias, "lmstudio:" + alias, "anthropic:" + alias}
+for a in adapters:
+    fleet |= {a, "lmstudio:" + a, "anthropic:" + a}
+sel = read_json(sel_path)
+cur = sel.get("modelId") if isinstance(sel, dict) else None
+if cur is None or cur in fleet:
+    sel_out = dict(sel) if isinstance(sel, dict) else {}
+    sel_out["modelId"] = model_id
+    write_json(sel_path, sel_out)
+    print("   pinned %s -> %s" % (sel_path, model_id))
+else:
+    print("   left %s (operator choice: %s)" % (sel_path, cur))
+
+# The fleet sheet as a prompt template (@uap-fleet in a gambit session): the
+# ids a request may name through the proxy, and what each one is. Derived text,
+# regenerated every run — never hand-edited.
+lines = [
+    "# UAP local fleet (generated by sync-local-agent-configs.sh - do not hand-edit)",
+    "",
+    "Name these ids with `/model <id>` in gambit. Requests ride the UAP proxy,",
+    "so a non-resident arm loads on demand (placement) instead of failing.",
+    "",
+    "- `%s%s` - the default local lane (profile cap applies per request)" % (("lmstudio:" if lane == "local" else "anthropic:"), alias),
+]
+for a in adapters:
+    lines.append("- LoRA/adapter: `%s` (same arm, adapter variant)" % a)
+lines += ["", "Health: `curl %s/health`   Models: `curl %s/v1/models`" % (proxy, proxy), ""]
+os.makedirs(os.path.dirname(prompt_path), exist_ok=True)
+with open(prompt_path, "w") as fh:
+    fh.write("\n".join(lines))
+print("   wrote %s" % prompt_path)
+PY
+      then : else note "NOTE: gambit config merge failed — nothing committed for this section"; fi
+    fi
+  fi
+fi
+
+# ===========================================================================
+say "7/7  restart proxy + verify"
 # SKIP_SERVICE_OPS=1 keeps the sandbox test from restarting the real proxy:
 # systemctl --user is per-USER, not per-$HOME, so a fake HOME does NOT isolate it.
 if [ "${SKIP_SERVICE_OPS:-0}" = "1" ]; then
