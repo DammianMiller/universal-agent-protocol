@@ -110,6 +110,7 @@ Each enforcer guards a specific station of the pipeline. The enforcers in
 |----------|---------------|
 | `mcp_router_first` | MCP tools must be loaded on demand |
 | `parallel_reads` | Nudge when serial read fan-out is detected |
+| `terminal_state_poll_guard` | Block a status query re-issued past its 3-poll budget (the 175-call dead-CI-run loop, 2026-12-29); `UAP_TERMINAL_POLL_OFF=1` |
 
 ### Infrastructure
 

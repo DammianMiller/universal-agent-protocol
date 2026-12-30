@@ -32,6 +32,10 @@ export const CORE: readonly PolicyRec[] = [
   { slug: 'test-gate', why: 'changed code must pass tests before "done"' },
   { slug: 'memory-before-plan', why: 'the agent recalls prior decisions before re-deriving them' },
   { slug: 'workdir-scope', why: 'writes are contained to the project directory' },
+  {
+    slug: 'terminal-state-poll-guard',
+    why: 'a status query that already answered cannot be re-asked into a different answer',
+  },
 ];
 
 export const SCENARIOS: readonly Scenario[] = [

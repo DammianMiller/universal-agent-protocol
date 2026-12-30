@@ -1174,10 +1174,17 @@
       ],
       "configs": {
         "bf16-engram-basalt": {
-          "status": "unmeasured",
           "engine": "basalt",
           "unit": "uap-basalt-fn-bf16ple-server",
-          "note": "The miller-tech-prime resident default arm: basalt engine serving NVFP4-DQ8 weights with the BF16 PLE n-gram engram table (95.37 GiB), int8 KV, 262144-cell context pool, 8 inference slots, on :8080. Unit uap-basalt-fn-bf16ple-server (drop-in ExecStart basalt-autotune-serve.sh basalt-fn-bf16ple). Wire id qwen3.8-flash-next-bf16-engram-basalt. Measurements live in the machine-local overlay (~/.uap/model-registry.json)."
+          "note": "The miller-tech-prime resident default arm: basalt engine serving NVFP4-DQ8 weights with the BF16 PLE n-gram engram table (95.37 GiB), int8 KV over ONE 262144-cell context pool shared by 8 rails (/props total_slots 8, eight /slots entries at n_ctx 262144, probed 2026-12-29), on :8080. Unit uap-basalt-fn-bf16ple-server (drop-in ExecStart basalt-autotune-serve.sh basalt-fn-bf16ple). Wire id qwen3.8-flash-next-bf16-engram-basalt. The footprint below is the same measurement the machine-local overlay carries (~/.uap/model-registry.json, measured 2026-12-28 on gpu0); it is recorded here too because the repo entry being status:unmeasured made the arm non-placeable (isPlaceable fails closed without a measurement), which is how every default-lane admit parked not_resident against the dark basalt-27b entry on 2026-12-29. per_session_cap_cells mirrors the profile's context_window; the pool is shared, so it is NOT pool/rails.",
+          "resident_gpu_mib": 31528,
+          "host_rss_mib": 86189,
+          "context_pool_cells": 262144,
+          "per_session_cap_cells": 114688,
+          "kv_resident_cells": 262144,
+          "kv_kind": "int8",
+          "measured_at": "2026-12-28T04:05:59.000Z",
+          "measured_on": "gpu0"
         }
       }
     }

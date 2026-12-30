@@ -40,10 +40,15 @@ export const QWEN38_PROFILE: FlagConfig = {
   'handsfree.enabled': true,
   'handsfree.intensity': 'aggressive',
   UAP_HANDSFREE_STAGNATION_LIMIT: 6,
-  // Concurrency: ONE rail (see the header) — matches the strata server's
-  // single slot and the proxy's concurrency/admission limits. Adaptive stays
+  // Concurrency: EIGHT rails — the serving basalt arm reports 8 slots on
+  // /props and 8 entries on /slots, and the profile's
+  // server_optimization.parallel_rails carries the same number (asserted
+  // equal by test/local-backend-claims.test.ts). The 1 here was the strata
+  // and HyperQwen-vLLM era's single slot; declaring fewer rails than the
+  // engine runs leaves throughput on the table. Session ADMISSION is a
+  // separate knob and stays 4 (operator decision 2026-11-18). Adaptive stays
   // on so a genuinely overloaded server still backs off.
-  'modelConcurrency.slots': 1,
+  'modelConcurrency.slots': 8,
   'modelConcurrency.adaptive': true,
   // Memory: bigger short-term window + pattern RAG compensate for weak planning.
   'memory.shortTerm.maxEntries': 80,
