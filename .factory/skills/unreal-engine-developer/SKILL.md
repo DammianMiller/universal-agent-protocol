@@ -1,6 +1,6 @@
 ---
 name: unreal-engine-developer
-description: Expert Unreal Engine 5 developer and technical artist for complete game development via agentic coding. Enables AI-driven control of Unreal Editor through MCP, Python scripting, Blueprints, and C++ for level design, asset management, gameplay programming, and visual development.
+description: Expert Unreal Engine 5 developer and technical artist for complete game development via agentic coding. Enables AI-driven control of Unreal Editor through MCP (EngineWire, runreal, chongdashu bridges), Python scripting, Blueprints, and C++ for level design, asset management, gameplay programming, and visual development.
 ------
 name: unreal-engine-developer
 version: "2.0.0"
@@ -123,6 +123,77 @@ Provides deeper Blueprint and node graph control via C++ plugin.
 - Add variables with types and defaults
 
 ---
+
+### Option 3: EngineWire (ChiR24/Unreal_mcp) - Native MCP Server Plugin
+
+The most capable option for UE 5.0-5.9: a plugin that runs an MCP server inside the editor itself, so
+there is no Python Remote Execution indirection and no separate bridge process. Blueprint-only
+projects work via the Fab build (nothing to compile).
+
+**Install (Fab route, no C++ required):**
+
+1. Get [EngineWire on Fab](https://www.fab.com/listings/9407137f-14b3-44a8-af0e-e9c6a9c9f6fc).
+2. Epic Games Launcher: **Unreal Engine > Library > Fab Library > EngineWire > Install to Engine**.
+3. In your project: **Edit > Plugins**, enable **EngineWire**, restart the editor.
+4. The status bar should read `MCP :3000 (0)`. If it reads `MCP off` (as the 0.6.0 Fab build does
+   initially), tick **Enable Native MCP Server** in **Edit > Project Settings > Plugins > EngineWire**
+   and restart once more.
+
+**Install (GitHub release route, needs a C++ project):** take `EngineWire-plugin-<version>.zip` from
+the [releases](https://github.com/ChiR24/Unreal_mcp/releases) and copy its folders into
+`MyGame/Plugins/EngineWire/` plus the sibling `EngineWire*` bridge folders, then accept the rebuild.
+`EngineWire` alone is enough to start; the bridges stay off until needed.
+
+**Connect your agent.** The plugin writes a per-project token to
+`<YourProject>/Saved/MCP/capability-token` - treat it as a password, never commit it.
+
+```bash
+# Claude Code, run once from the project folder
+claude mcp add -t http unreal-engine http://127.0.0.1:3000/mcp \
+  -H "X-MCP-Capability-Token: <token>"
+```
+
+```json
+// Cursor and other HTTP clients
+{
+  "mcpServers": {
+    "unreal-engine": {
+      "url": "http://127.0.0.1:3000/mcp",
+      "headers": { "X-MCP-Capability-Token": "<token>" }
+    }
+  }
+}
+```
+
+Clients that can only spawn processes use the stdio proxy instead (Node.js 20.19+):
+
+```json
+{
+  "mcpServers": {
+    "unreal-engine": {
+      "command": "npx",
+      "args": ["-y", "unreal-engine-mcp-server"],
+      "env": { "UE_PROJECT_PATH": "/Path/To/YourProject" }
+    }
+  }
+}
+```
+
+The proxy reads the project token and (from 0.6.1-beta-c) discovers the port from
+`Saved/MCP/endpoint.json`. Set `UNREAL_MCP_URL` to the full address including `/mcp` to override.
+While the editor is closed, tool calls answer `NOT_CONNECTED` and reconnect when it reopens - that
+response means the editor is not running, not that the wiring is broken. On Windows, a client that
+cannot start `npx` needs `"command": "cmd"` with `"args": ["/c", "npx", "-y", "unreal-engine-mcp-server"]`.
+
+The status-bar counter rising is the connection confirmation.
+
+**Choosing between the three options:**
+
+| Option | Requires | Best for |
+|--------|----------|----------|
+| EngineWire | plugin install; C++ project only for the GitHub route | deepest editor control, broadest version range, in-editor server |
+| runreal/unreal-mcp | Python plugin + Remote Execution, no plugin install | quick start, full Python API access |
+| chongdashu/unreal-mcp | C++ plugin build | Blueprint node-graph manipulation |
 
 ## Python Scripting Reference
 
@@ -392,6 +463,9 @@ Before completing any task:
 3. Try bind address `0.0.0.0` instead of `127.0.0.1`
 4. Restart Unreal Editor completely
 5. Kill any zombie Node.js processes
+6. EngineWire only: check the status bar reads `MCP :3000 (n)`, not `MCP off` (enable Native MCP
+   Server in Project Settings), and that the token sent matches `Saved/MCP/capability-token` for
+   *this* project. `NOT_CONNECTED` means the editor is closed.
 
 ### Python Script Errors
 
@@ -415,6 +489,8 @@ Before completing any task:
 - [Editor Scripting with Python](https://dev.epicgames.com/documentation/en-us/unreal-engine/scripting-the-unreal-editor-using-python)
 - [runreal/unreal-mcp GitHub](https://github.com/runreal/unreal-mcp)
 - [chongdashu/unreal-mcp GitHub](https://github.com/chongdashu/unreal-mcp)
+- [ChiR24/Unreal_mcp (EngineWire)](https://github.com/ChiR24/Unreal_mcp) - native MCP server plugin for UE 5.0-5.9
+- Deeper catalog: `vendor/gamedev-agent-skills/skills/unreal/` (Blueprints, C++ gameplay, Behavior Trees, Enhanced Input, Niagara, packaging)
 - [Editor Utility Widgets](https://dev.epicgames.com/documentation/en-us/unreal-engine/editor-utility-widgets-in-unreal-engine)
 
 

@@ -156,7 +156,7 @@ A skill is a reusable workflow. Skills live in directories under
 [`.factory/skills/`](../../.factory/skills/), each containing a `SKILL.md` file
 with frontmatter (`name`, `version`, `compatibility`) and the workflow body.
 
-UAP ships **37 skills** in `.factory/skills/`, including:
+UAP ships **54 skills** in `.factory/skills/`, including:
 
 - **Coordination & workflow**, `uap-coordination`, `uap-tasks`,
   `uap-worktree`, `worktree-workflow`, `parallel-expert-review`, `batch-review`
@@ -170,6 +170,19 @@ UAP ships **37 skills** in `.factory/skills/`, including:
   `adversarial`, `terminal-bench`, `terminal-bench-strategies`
 - **Product & demos**, `record-walkthroughs`, `design-system`
 - **Hooks**, `hooks-session-start`, `hooks-pre-compact`, `scripts-tool-router`
+- **Game development**, `game-director`, `game-design`, `unity-mcp`,
+  `unreal-engine-developer`, `playtest-qa`, `blender-mcp`, `image-to-3d`,
+  `auto-rigging`, `motion-generation`, `procedural-textures`,
+  `music-generation`, `retro-sfx`, `voice-overs`
+- **Frontend craft**, `ui-critique`, `design-direction`, `dashboard-ui`,
+  `landing-pages`, `motion-polish`, `agent-ui-components`
+- **Integrations**, `printing-press` (discover agent-native CLIs and register
+  their MCP servers with `uap mcp-router`)
+
+The game-development skills link a vendored 82-entry catalogue at
+[`vendor/gamedev-agent-skills/`](../../vendor/gamedev-agent-skills/) for depth on
+engines UAP has no first-party skill for. That tree is reference material: it
+lives outside `.factory/skills/` so it is never routed or counted as a skill.
 
 ### `uap skill` CLI
 

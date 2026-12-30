@@ -122,6 +122,7 @@
     "config",
     "templates",
     ".factory/patterns",
+    ".factory/skills",
     "src/policies/schemas/policies",
     "src/policies/enforcers",
     "tools/agents",
