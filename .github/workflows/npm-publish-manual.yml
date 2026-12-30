@@ -113,6 +113,41 @@ jobs:
             npm publish --access public --provenance --ignore-scripts
           fi
 
+      # npm can exit 0 while the registry never receives the version: it can
+      # leave the publish STAGED, so the version 404s and every retry is
+      # refused with 409 "Cannot publish over previously staged version"
+      # (observed 2026-12-30 for 2.109.1 — run 52657741821 printed
+      # "+ @miller-tech/uap@2.109.1" and reported success, and the version was
+      # still absent ~20 min later; force=true does NOT clear a staged
+      # version, only `npm unpublish <pkg>@<version> --force` does). So npm's
+      # exit code is not evidence of publication: poll the registry and fail
+      # the job if the version never lands.
+      - name: Verify the version is live on the registry
+        run: |
+          PKG=$(node -p "require('./package.json').name" | sed 's|/|%2f|')
+          VERSION=$(node -p "require('./package.json').version")
+          URL="https://registry.npmjs.org/${PKG}/${VERSION}"
+          echo "Polling ${URL}"
+          FOUND=0
+          for attempt in $(seq 1 12); do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' "$URL")
+            echo "attempt ${attempt}: HTTP ${CODE}"
+            if [ "$CODE" = "200" ]; then FOUND=1; break; fi
+            sleep 15
+          done
+          if [ "$FOUND" != "1" ]; then
+            echo "::error::npm exited 0 but ${VERSION} is not on the registry after 3 minutes — the publish was left staged. Clear it with 'npm unpublish <pkg>@${VERSION} --force' before re-running, and check whether an earlier run already published it."
+            exit 1
+          fi
+          # The version existing is not enough: latest must point at it, or
+          # `npm i <pkg>` still installs the previous release.
+          LATEST=$(curl -s "https://registry.npmjs.org/${PKG}" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const p=JSON.parse(s);console.log((p["dist-tags"]||{}).latest||"");})')
+          echo "registry dist-tags.latest: ${LATEST} (expected ${VERSION})"
+          if [ "$LATEST" != "$VERSION" ]; then
+            echo "::error::${VERSION} is published but dist-tags.latest is ${LATEST} — the release is not what a plain install gets."
+            exit 1
+          fi
+          echo "Published and live: ${VERSION}"
       # On failure, ENEEDAUTH is ambiguous: it appears both when npm never
       # attempts the OIDC exchange and when the registry rejects it. The npm
       # debug log records which. Dump the auth/oidc-relevant lines so the
