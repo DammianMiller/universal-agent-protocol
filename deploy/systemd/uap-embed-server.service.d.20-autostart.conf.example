@@ -1,0 +1,19 @@
+# Drop-in for an externally-managed uap-embed-server.service (llama.cpp
+# embedding server on :8081, model weights on a data drive). Copy to
+# ~/.config/systemd/user/uap-embed-server.service.d/20-autostart.conf.
+#
+# Rationale (2026-12-30 incident): the GGUF lives on an external LUKS drive
+# that udisks mounts AFTER login, so early service starts exit 1 on a missing
+# file. The default start-limit budget expired the unit after ~180 retries and
+# left semantic memory degraded to keyword recall until someone noticed.
+#
+# EDIT the model path below to match this machine's mount point.
+[Unit]
+StartLimitIntervalSec=0
+StartLimitBurst=0
+
+[Service]
+ExecStartPre=/bin/test -f /run/media/USER/DISK/models/embeddings/nomic-embed-text-v2-moe.Q4_K_M.gguf
+# always, not on-failure: llama-server also exits 0 on some early deaths.
+Restart=always
+RestartSec=20

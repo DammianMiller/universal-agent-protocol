@@ -1,0 +1,18 @@
+# Companion trigger for uap-embed-server.service. Install next to the service
+# as uap-embed-server.path, then:
+#   systemctl --user daemon-reload && systemctl --user enable --now uap-embed-server.path
+#
+# At a cold login the service can lose the race against the external drive
+# mounting. This unit starts it the instant the model file appears, so the
+# semantic-memory substrate comes up without anyone touching systemctl.
+#
+# EDIT the PathExists= path to match the service's --model argument.
+[Unit]
+Description=Start the embed server when the embedding model file appears
+
+[Path]
+PathExists=/run/media/USER/DISK/models/embeddings/nomic-embed-text-v2-moe.Q4_K_M.gguf
+Unit=uap-embed-server.service
+
+[Install]
+WantedBy=default.target
