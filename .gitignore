@@ -161,6 +161,7 @@ dist
 .cursor/hooks/*
 .forge/hooks/*
 .opencode/hooks/*
+.gambit/hooks/*
 
 # Generated platform configs written by the same installer (.codex/config.toml
 # is already ignored above for the same reason).

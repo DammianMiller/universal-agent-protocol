@@ -1216,7 +1216,7 @@ uap mcp-router stats --json
 ## `hooks`
 
 Manage session hooks for Claude Code, Factory.AI, Cursor, VSCode, OpenCode,
-Codex, ForgeCode, Oh-My-Pi, and Hermes.
+Codex, ForgeCode, Oh-My-Pi, Hermes, and Gambit.
 
 | Subcommand | Key flags | Purpose |
 |------------|-----------|---------|
@@ -1225,7 +1225,9 @@ Codex, ForgeCode, Oh-My-Pi, and Hermes.
 | `doctor` | `-t, --target` / `-p, --platform` | Audit policy-gate coverage across platforms (non-zero exit on gaps) |
 
 Targets: `claude`, `factory`, `cursor`, `vscode`, `opencode`, `codex`,
-`forgecode`, `omp`, `hermes` (default: all).
+`forgecode`, `omp`, `hermes`, `gambit` (default: all). Pass `--global` with a
+`gambit` install or status to use `~/.gambit` instead of the project's
+`.gambit/`.
 
 ```bash
 uap hooks install -t claude

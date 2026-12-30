@@ -9,7 +9,7 @@
 [![Tests](https://img.shields.io/badge/tests-500%2B_suites-brightgreen)](#testing)
 [![License](https://img.shields.io/badge/license-MIT-black)](LICENSE)
 
-513 TypeScript modules across 35 subsystems · 669 vitest suites plus a 1,755-test Python enforcer and proxy suite · 9 agent harnesses
+513 TypeScript modules across 35 subsystems · 669 vitest suites plus a 1,755-test Python enforcer and proxy suite · 10 agent harnesses
 
 [Quickstart](#quickstart) · [Why UAP?](#why-uap) · [Overview](docs/OVERVIEW.md) · [The delivery pipeline](docs/guides/DELIVERY_PIPELINE.md) · [The management map](docs/reference/ENGINEERING_MANAGEMENT_MAP.md) · [`uap deliver`](#the-deliver-harness) · [Docs](docs/INDEX.md)
 

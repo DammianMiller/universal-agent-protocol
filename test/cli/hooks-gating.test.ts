@@ -55,7 +55,7 @@ describe('policy-gate parity', () => {
   });
 
   it('publishes a degradation contract for every supported target', () => {
-    for (const t of ['claude', 'vscode', 'cursor', 'factory', 'opencode', 'omp', 'hermes', 'codex', 'forgecode'] as const) {
+    for (const t of ['claude', 'vscode', 'cursor', 'factory', 'opencode', 'omp', 'hermes', 'codex', 'forgecode', 'gambit'] as const) {
       const c = HOOK_CONTRACTS[t];
       expect(c.hardGate.length, t).toBeGreaterThan(0);
       expect(['hook', 'plugin', 'manual', 'none'], t).toContain(c.sessionStart);

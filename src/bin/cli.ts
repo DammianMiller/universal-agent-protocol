@@ -90,7 +90,8 @@ type HooksTarget =
   | 'codex'
   | 'forgecode'
   | 'omp'
-  | 'hermes';
+  | 'hermes'
+  | 'gambit';
 
 // Read version from package.json
 const __filename = fileURLToPath(import.meta.url);
@@ -2693,18 +2694,22 @@ program
 program
   .command('hooks')
   .description(
-    'Manage session hooks for Claude Code, Factory.AI, Cursor, VSCode, OpenCode, Codex, ForgeCode, Oh-My-Pi, Hermes'
+    'Manage session hooks for Claude Code, Factory.AI, Cursor, VSCode, OpenCode, Codex, ForgeCode, Oh-My-Pi, Hermes, Gambit'
   )
   .addCommand(
     new Command('install')
       .description('Install UAP session hooks')
       .option(
         '-t, --target <target>',
-        'Target platform: claude, factory, cursor, vscode, opencode, codex, forgecode, omp, hermes (default: all)'
+        'Target platform: claude, factory, cursor, vscode, opencode, codex, forgecode, omp, hermes, gambit (default: all)'
       )
       .option(
         '-p, --platform <platform>',
-        'Alias for --target (claude, factory, cursor, vscode, opencode, codex, forgecode, omp, hermes)'
+        'Alias for --target (claude, factory, cursor, vscode, opencode, codex, forgecode, omp, hermes, gambit)'
+      )
+      .option(
+        '-g, --global',
+        'gambit only: write the global hook set (~/.gambit) instead of the project one'
       )
       .action((options) =>
         lazy
@@ -2712,6 +2717,7 @@ program
           .then((m) =>
             m.hooksCommand('install', {
               target: (options.target ?? options.platform) as HooksTarget | undefined,
+              global: !!options.global,
             })
           )
       )
@@ -2721,11 +2727,11 @@ program
       .description('Show hooks installation status')
       .option(
         '-t, --target <target>',
-        'Target platform: claude, factory, cursor, vscode, opencode, codex, forgecode, omp, hermes (default: all)'
+        'Target platform: claude, factory, cursor, vscode, opencode, codex, forgecode, omp, hermes, gambit (default: all)'
       )
       .option(
         '-p, --platform <platform>',
-        'Alias for --target (claude, factory, cursor, vscode, opencode, codex, forgecode, omp, hermes)'
+        'Alias for --target (claude, factory, cursor, vscode, opencode, codex, forgecode, omp, hermes, gambit)'
       )
       .action((options) =>
         lazy
@@ -2733,6 +2739,7 @@ program
           .then((m) =>
             m.hooksCommand('status', {
               target: (options.target ?? options.platform) as HooksTarget | undefined,
+              global: !!options.global,
             })
           )
       )

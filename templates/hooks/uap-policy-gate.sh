@@ -334,7 +334,7 @@ print("1" if (hit or bypass) else "0")
 # and self/infra-protect gate bash, not these edits. UAP_DELIVER_FASTPATH=off
 # disables; UAP_DELIVER_TRIVIAL_EDIT_CHARS tunes the trivial threshold.
 if [[ "${UAP_DELIVER_FASTPATH:-on}" != "off" && "$SEC_SENSITIVE" != "1" ]]; then
-  case " Edit Write MultiEdit edit write multiedit " in
+  case " Edit Write MultiEdit edit write multiedit patchFile patchfile " in
     *" $TOOL "*)
       # Prefer the cumulative-aware decider (fastpath_gate.py): it bounds how
       # much un-routed trivial change can accumulate per file (CUM_CHARS/

@@ -41,7 +41,7 @@ describe('harness-drift watcher — every supported target installs and stays wi
   };
 
   it('installs and audits every target in ALL_TARGETS without drift', async () => {
-    expect(ALL_TARGETS).toHaveLength(9);
+    expect(ALL_TARGETS).toHaveLength(10);
     const proj = freshProject();
     for (const target of ALL_TARGETS) {
       // Each target must still install cleanly against the current template

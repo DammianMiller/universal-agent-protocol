@@ -109,6 +109,11 @@ PY
 )
 [ -n "$ADVCAP" ] || { echo "sandbox: cannot resolve the adapter profile cap"; exit 1; }
 export ADVCAP
+# The synthetic adapter id the fleet-sheet assertions look for — read from the
+# overlay above rather than transcribed (one-contract rule).
+ADVID=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); ids=[a for f in d['models'].values() for a in f['advertises'] if a.endswith('-multilingual')]; print(ids[0])" "$UAP_MODEL_REGISTRY_LOCAL")
+[ -n "$ADVID" ] || { echo "sandbox: cannot derive the synthetic adapter id"; exit 1; }
+export ADVID
 # Sourcing is side-effect free — snapshot it HERE, before the installer
 # run below legitimately creates the (sandbox-redirected) lock file.
 CONTRACT_CLEAN=$([ ! -e "$DROID_SYNC_LOCK" ] && echo clean || echo dirty)
@@ -1201,6 +1206,139 @@ else
   ok "missing proxy env: fails loudly instead of reporting success"
 fi
 rm -rf "$S2"
+
+# 9. gambit — probe-and-pick lane convergence (stubbed binary, real writer)
+# The sync must NOT reach the operator's real ~/.gambit or the real binary: each
+# scenario gets its own $HOME, a GAMBIT_BIN stub that records the probe order and
+# fails the lanes the scenario names, and the dead proxy URL for speed.
+GH=$(TMPDIR=/tmp mktemp -d)
+cat > "$GH/gambit-stub" <<'STUBEOF'
+#!/usr/bin/env bash
+# Fake gambit: records the probed model id, fails the lane the scenario kills.
+model="" prev=""
+for a in "$@"; do
+  [ "$prev" = "--model" ] && model="$a"
+  prev="$a"
+done
+[ -n "${GAMBIT_STUB_LOG:-}" ] && printf '%s\n' "$model" >> "$GAMBIT_STUB_LOG"
+case "${GAMBIT_STUB_FAIL:-}" in
+  local)     case "$model" in lmstudio:*) exit 1 ;; esac ;;
+  anthropic) case "$model" in anthropic:*) exit 1 ;; esac ;;
+  both)      exit 1 ;;
+esac
+echo "UAP-PROBE-OK"
+exit 0
+STUBEOF
+chmod +x "$GH/gambit-stub"
+mkdir -p "$GH/.config/uap" "$GH/.config/opencode" "$GH/.gambit"
+cat > "$GH/.config/uap/anthropic-proxy.env" <<'EOF'
+PROXY_PORT=4000
+PROXY_CONCURRENCY_LIMIT=1
+UAP_MODEL_SLOTS=1
+PROXY_SESSION_ADMISSION_LIMIT=2
+PROXY_CONTEXT_WINDOW=131072
+EOF
+cat > "$GH/.config/opencode/opencode.json" <<EOF
+{ "provider": { "qwen-proxy": { "options": { "apiKey": "$FAKE_TOKEN" } } } }
+EOF
+# A foreign provider and an operator's own model choice, both of which the sync
+# must leave exactly as found.
+cat > "$GH/.gambit/config.json" <<EOF
+{ "theme": "dark", "providers": { "openrouter": { "apiKey": "sk-or-SANDBOX-KEEP", "baseURL": null } } }
+EOF
+cat > "$GH/.gambit/model-selection.json" <<'EOF'
+{ "modelId": "openrouter/anthropic/keep-me", "reasoningEffort": "high" }
+EOF
+GLOG="$GH/probes.log"
+SKIP_SERVICE_OPS=1 HOME="$GH" GAMBIT_BIN="$GH/gambit-stub" GAMBIT_STUB_LOG="$GLOG" \
+  PROXY_URL=http://127.0.0.1:9 DIRECT_URL=http://127.0.0.1:9 \
+  DROID_SYNC_LOCK="$GH/droid-sync.lock" \
+  bash "$HERE/sync-local-agent-configs.sh" >/dev/null 2>&1 \
+  && ok "gambit: run exited 0 with the stub binary" || bad "gambit: run failed"
+
+head -1 "$GLOG" 2>/dev/null | grep -q "^lmstudio:" \
+  && ok "gambit: the keyless local lane is probed FIRST" || bad "gambit: local lane not probed first (log: $(head -1 "$GLOG" 2>/dev/null))"
+python3 - "$GH/.gambit/config.json" "$GH/.gambit/model-selection.json" "$GH/.gambit/prompts/uap-fleet.md" \
+    "$ALIAS" "$ADVID" "$FAKE_TOKEN" <<'PY' && ok "gambit: local lane converged (provider, pin, fleet sheet, foreign config preserved)" \
+  || bad "gambit: local-lane assertions failed"
+import json, sys
+cfg_p, sel_p, prompt_p, alias, adv, token = sys.argv[1:7]
+cfg = json.load(open(cfg_p))
+lm = cfg["providers"]["lmstudio"]
+assert lm["baseURL"] == "http://127.0.0.1:9/v1", lm
+assert lm["apiKey"] == token, "proxy token not carried"
+assert cfg.get("theme") == "dark", "unrelated settings lost"
+orout = cfg["providers"].get("openrouter") or {}
+assert orout.get("apiKey") == "sk-or-SANDBOX-KEEP", "foreign provider key clobbered"
+assert orout.get("baseURL") is None, "foreign provider baseURL clobbered"
+# operator's /model choice is never clobbered
+assert json.load(open(sel_p))["modelId"] == "openrouter/anthropic/keep-me", "operator model choice overwritten"
+sheet = open(prompt_p).read()
+assert alias in sheet, "fleet sheet missing the default lane id"
+assert adv in sheet, "fleet sheet missing the registry adapter id"
+PY
+CFG1=$(cat "$GH/.gambit/config.json")
+SKIP_SERVICE_OPS=1 HOME="$GH" GAMBIT_BIN="$GH/gambit-stub" GAMBIT_STUB_LOG="$GLOG" \
+  PROXY_URL=http://127.0.0.1:9 DIRECT_URL=http://127.0.0.1:9 \
+  DROID_SYNC_LOCK="$GH/droid-sync.lock" \
+  bash "$HERE/sync-local-agent-configs.sh" >/dev/null 2>&1 || true
+[ "$CFG1" = "$(cat "$GH/.gambit/config.json")" ] \
+  && ok "gambit: second run is idempotent (config byte-identical)" || bad "gambit: config drifted on the second run"
+
+# anthropic fallback: the local lane is dead, and the operator owns an lmstudio
+# provider of their own — it must survive untouched while the Messages lane lands.
+GH2=$(TMPDIR=/tmp mktemp -d)
+mkdir -p "$GH2/.config/uap" "$GH2/.config/opencode" "$GH2/.gambit"
+cp "$GH/gambit-stub" "$GH2/gambit-stub"
+cp "$GH/.config/uap/anthropic-proxy.env" "$GH2/.config/uap/"
+cp "$GH/.config/opencode/opencode.json" "$GH2/.config/opencode/"
+cat > "$GH2/.gambit/config.json" <<'EOF'
+{ "providers": { "lmstudio": { "apiKey": null, "baseURL": "http://127.0.0.1:1234/v1" } } }
+EOF
+GLOG2="$GH2/probes.log"
+SKIP_SERVICE_OPS=1 HOME="$GH2" GAMBIT_BIN="$GH2/gambit-stub" GAMBIT_STUB_LOG="$GLOG2" GAMBIT_STUB_FAIL=local \
+  PROXY_URL=http://127.0.0.1:9 DIRECT_URL=http://127.0.0.1:9 \
+  DROID_SYNC_LOCK="$GH2/droid-sync.lock" \
+  bash "$HERE/sync-local-agent-configs.sh" >/dev/null 2>&1 || true
+python3 - "$GH2/.gambit/config.json" "$GH2/.gambit/model-selection.json" "$ALIAS" "$FAKE_TOKEN" <<'PY' \
+  && ok "gambit: anthropic lane fallback (own lmstudio untouched, pin + token correct)" \
+  || bad "gambit: anthropic-fallback assertions failed"
+import json, sys
+cfg_p, sel_p, alias, token = sys.argv[1:5]
+prov = json.load(open(cfg_p))["providers"]
+an = prov["anthropic"]
+assert an["baseURL"] == "http://127.0.0.1:9/v1", an
+assert an["apiKey"] == token, "anthropic lane lost the proxy token"
+assert prov["lmstudio"]["baseURL"] == "http://127.0.0.1:1234/v1", "operator's own lmstudio provider was modified"
+assert json.load(open(sel_p))["modelId"] == "anthropic:" + alias
+PY
+[ "$(head -1 "$GLOG2")" = "lmstudio:$ALIAS" ] && [ "$(sed -n 2p "$GLOG2")" = "anthropic:$ALIAS" ] \
+  && ok "gambit: probe order local -> anthropic on the fallback path" || bad "gambit: probe order wrong ($(tr '\n' ',' < "$GLOG2"))"
+
+# both lanes dead: fail-open, nothing written
+GH3=$(TMPDIR=/tmp mktemp -d)
+mkdir -p "$GH3/.config/uap" "$GH3/.config/opencode" "$GH3/.gambit"
+cp "$GH/gambit-stub" "$GH3/gambit-stub"; cp "$GH/.config/uap/anthropic-proxy.env" "$GH3/.config/uap/"
+cp "$GH/.config/opencode/opencode.json" "$GH3/.config/opencode/"
+printf '{ "providers": {} }\n' > "$GH3/.gambit/config.json"
+before=$(cat "$GH3/.gambit/config.json")
+SKIP_SERVICE_OPS=1 HOME="$GH3" GAMBIT_BIN="$GH3/gambit-stub" GAMBIT_STUB_LOG="$GH3/probes.log" GAMBIT_STUB_FAIL=both \
+  PROXY_URL=http://127.0.0.1:9 DIRECT_URL=http://127.0.0.1:9 \
+  DROID_SYNC_LOCK="$GH3/droid-sync.lock" \
+  bash "$HERE/sync-local-agent-configs.sh" >/dev/null 2>&1 || true
+[ "$before" = "$(cat "$GH3/.gambit/config.json")" ] && [ ! -e "$GH3/.gambit/model-selection.json" ] \
+  && [ ! -e "$GH3/.gambit/prompts/uap-fleet.md" ] \
+  && ok "gambit: both lanes dead leaves every gambit file untouched" || bad "gambit: wrote config despite both lanes failing"
+
+# no gambit on the box: section skips with nothing written
+GH4=$(TMPDIR=/tmp mktemp -d)
+mkdir -p "$GH4/.config/uap" "$GH4/.config/opencode"
+cp "$GH/.config/uap/anthropic-proxy.env" "$GH4/.config/uap/"; cp "$GH/.config/opencode/opencode.json" "$GH4/.config/opencode/"
+SKIP_SERVICE_OPS=1 HOME="$GH4" GAMBIT_BIN="" PROXY_URL=http://127.0.0.1:9 DIRECT_URL=http://127.0.0.1:9 \
+  DROID_SYNC_LOCK="$GH4/droid-sync.lock" \
+  bash "$HERE/sync-local-agent-configs.sh" >/dev/null 2>&1 || true
+[ ! -e "$GH4/.gambit" ] && ok "gambit: absent binary leaves the section fully skipped" || bad "gambit: created .gambit without a binary"
+rm -rf "$GH" "$GH2" "$GH3" "$GH4"
 
 echo
 [ "$fail" = "0" ] && echo "ALL ASSERTIONS PASSED" || { echo "SOME ASSERTIONS FAILED"; exit 1; }
