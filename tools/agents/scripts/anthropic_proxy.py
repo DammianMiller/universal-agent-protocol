@@ -3597,6 +3597,15 @@ PROXY_ATTRACTOR_DETECT = os.environ.get(
 PROXY_ATTRACTOR_TEMP_OVERRIDE = float(
     os.environ.get("PROXY_ATTRACTOR_TEMP_OVERRIDE", "1.20")
 )
+# Sample a stuck-break turn at the attractor override instead of the tool-turn
+# clamp. Live 2026-12-31 on the venus-125B BF16-engram arm: a session re-emitted
+# the IDENTICAL 539-token tool call turn after turn (ngram/MTP replay acc 97-99%
+# at the deterministic clamp) — the advisory cycle hints were ignored and the
+# harness's own loop detector then stopped the session. The cycle path only
+# injected hints and stripped tools; nothing ever raised the sampler temperature.
+PROXY_STUCK_BREAK_TEMP_ESCAPE = os.environ.get(
+    "PROXY_STUCK_BREAK_TEMP_ESCAPE", "on"
+).lower() not in {"0", "false", "off", "no"}
 PROXY_ATTRACTOR_FINALIZE_THRESHOLD = max(1, int(
     os.environ.get("PROXY_ATTRACTOR_FINALIZE_THRESHOLD", "2")
 ))
@@ -10565,6 +10574,28 @@ def _seed_tool_history_from_request(monitor: "SessionMonitor", messages: list) -
         monitor.tool_call_history = rebuilt[-30:]
 
 
+def _stuck_break_escape_active(monitor, attractor_active: bool) -> bool:
+    """True when THIS tool turn should sample at the attractor override temperature.
+
+    Deterministic-loop escape (live 2026-12-31, venus-125B BF16-engram arm): a
+    session re-emitted the IDENTICAL 539-token tool call turn after turn
+    (ngram/MTP replay acc 97-99% at the deterministic clamp) — the advisory
+    cycle hints were ignored and the harness's own loop detector then stopped
+    the session. When a stuck-break condition is already true for this turn,
+    the turn must sample at the attractor override so the trajectory can
+    diverge instead of replaying; the stuck-break directive still fires
+    downstream in the same builder, and the garble validators cover the rarer
+    bad-JSON risk of a hot sample. Fail-open: any monitor error keeps the
+    existing temperature behavior.
+    """
+    if attractor_active or not PROXY_STUCK_BREAK_TEMP_ESCAPE:
+        return attractor_active
+    try:
+        return bool(monitor.should_force_stuck_break()[0])
+    except Exception:
+        return False
+
+
 def _maybe_inject_stuck_break(openai_body: dict, monitor: "SessionMonitor") -> None:
     """Force a terminal turn when the model is looping self-awarely or hammering
     a rate-limited API. Unlike the cycle-breaker (which narrows tools), this
@@ -12110,7 +12141,9 @@ def build_openai_request(
     if has_tools:
         client_temp = openai_body.get("temperature")
         target_temp = PROXY_TOOL_TURN_TEMPERATURE
-        attractor_active = getattr(monitor, "attractor_correction_active", False)
+        attractor_active = _stuck_break_escape_active(
+            monitor, getattr(monitor, "attractor_correction_active", False)
+        )
         if attractor_active:
             target_temp = max(target_temp, PROXY_ATTRACTOR_TEMP_OVERRIDE)
             openai_body["temperature"] = target_temp
