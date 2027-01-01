@@ -9,6 +9,7 @@
 import { createServer, IncomingMessage, ServerResponse } from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { randomBytes } from 'crypto';
+import { isIP } from 'net';
 import { readFileSync, existsSync } from 'fs';
 import { join, dirname, sep } from 'path';
 import { fileURLToPath } from 'url';
@@ -24,6 +25,11 @@ import { heuristicOrder, buildOrderPrompt, parseOrderResponse, type OrderablePol
 import { readEventsSince, readRecentEvents } from '../utils/telemetry-store.js';
 import { loadPolicy, runDoctor, worstHealth } from '../capacity/probe.js';
 import { getClientSummaries, ensureClientDashboard, stopClientDashboard } from './client-registry.js';
+
+/** Hand the mutation token to a loopback peer only (IPv4, ::1, IPv4-mapped IPv4). */
+export function isLoopbackPeer(peer: string | undefined | null): boolean {
+  return /^(127\.|::1$|::ffff:127\.)/.test(peer ?? '');
+}
 
 /** First prose sentence of a policy's markdown (its description), fail-soft. */
 function policyPromptDescription(md: string): string {
@@ -270,6 +276,37 @@ export function startDashboardServer(
 
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = req.url || '/';
+
+    // Host-header guard (CWE-350). Accept localhost, the configured bind name
+    // and IP literals only; anything else is the DNS-rebinding vector: a
+    // public page resolves its own name to 127.0.0.1 and the browser sends
+    // that name in Host, which address-based checks cannot tell apart from a
+    // real local visit. Requests with no Host header (HTTP/1.0, curl) keep
+    // working; a header that IS present but names a foreign host gets 403
+    // before any routing, including the token-bearing page below.
+    const rawHost = typeof req.headers.host === 'string' ? req.headers.host : undefined;
+    if (rawHost !== undefined) {
+      let hostName = rawHost;
+      if (hostName.startsWith('[')) {
+        // Bracketed IPv6 literal ("[::1]:3847") — take what is between the
+        // brackets; anything else inside is not a literal.
+        const end = hostName.indexOf(']');
+        hostName = end === -1 ? '' : hostName.slice(1, end);
+      } else {
+        // Cut a trailing :port (digits only); an unbracketed IPv6 Host is
+        // malformed, and mangling it only lands it in the reject path.
+        const colon = hostName.lastIndexOf(':');
+        if (colon !== -1 && /^\d+$/.test(hostName.slice(colon + 1))) {
+          hostName = hostName.slice(0, colon);
+        }
+      }
+      hostName = hostName.toLowerCase();
+      if (hostName !== 'localhost' && hostName !== host.toLowerCase() && !isIP(hostName)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'unrecognized Host header' }));
+        return;
+      }
+    }
 
     // CORS. API reads stay open (localhost dashboard, read-only data); mutations
     // are gated by the token header below.
@@ -783,8 +820,16 @@ export function startDashboardServer(
           // Inject the per-session mutation token so the SAME-ORIGIN UI can send
           // it on policy mutations. A cross-origin page cannot read this HTML
           // (CORS blocks the cross-origin read), so it never sees the token.
+          // And only a LOOPBACK peer is handed the token at all (CWE-306,
+          // private report GHSA-7rhh-ghp5-fr8q): a page opened through a
+          // non-loopback address (--host 0.0.0.0, a LAN name, a published
+          // Docker port) is read-only — it renders, but mutations 401. Remote
+          // operators tunnel over SSH (ssh -L 3847:localhost:3847), which
+          // arrives as a loopback peer, or scripts can present a shared
+          // secret via UAP_DASHBOARD_TOKEN themselves.
+          const peer = req.socket.remoteAddress;
           const html = readFileSync(DASHBOARD_HTML_PATH, 'utf-8')
-            .replace(/__UAP_DASHBOARD_TOKEN__/g, mutationToken)
+            .replace(/__UAP_DASHBOARD_TOKEN__/g, isLoopbackPeer(peer) ? mutationToken : '')
             // The client's fallback poll should tick at the same cadence the
             // server pushes; injected so one --refresh flag governs both.
             .replace(/__UAP_DASH_REFRESH_MS__/g, String(updateInterval));
