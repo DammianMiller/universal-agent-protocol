@@ -32,11 +32,13 @@ import { fileURLToPath } from 'url';
 import { dirname, join, resolve } from 'path';
 import {
   REGISTRY_VERSION,
+  advertisedServeFindings,
   configCostMiB,
   isMeasuredConfig,
   loadModelRegistry,
   validateRegistry,
   type ModelRegistry,
+  type RegistryFinding,
 } from '../placement/registry.js';
 import {
   gpuComputeMiB,
@@ -102,6 +104,54 @@ async function fetchMetrics(endpoint: string): Promise<unknown> {
   }
 }
 
+/** Ids the backend answers to at /v1/models, or null when the endpoint is
+ * unreachable, times out, or answers malformed — a cannot-check, never a
+ * violation (validate is a diagnostic and fails soft like every probe). */
+async function fetchServedModelIds(endpoint: string): Promise<string[] | null> {
+  const url = `${endpoint.replace(/\/+$/, '')}/v1/models`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { data?: Array<{ id?: string | number }> };
+    const data = Array.isArray(body.data) ? body.data : [];
+    const ids: string[] = [];
+    for (const m of data) {
+      if (m && typeof m.id === 'string') ids.push(m.id);
+    }
+    return ids;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Probe each model's live wire and cross-check its advertised ids against
+ * what the backend actually serves (advertisedServeFindings). Best effort by
+ * construction: parked units, arms without an endpoint, and unreachable
+ * backends simply contribute no findings — validate must stay a diagnostic
+ * that runs anywhere (CI has no units at all). */
+async function advertisedServeLiveFindings(registry: ModelRegistry): Promise<RegistryFinding[]> {
+  const findings: RegistryFinding[] = [];
+  for (const [mKey, model] of Object.entries(registry.models)) {
+    const advertises = model.advertises ?? [];
+    if (advertises.length === 0 || !model.unit || !model.endpoint) continue;
+    const unitActive = isUnitActive(model.unit);
+    const served = unitActive ? await fetchServedModelIds(model.endpoint) : null;
+    findings.push(...advertisedServeFindings({
+      modelKey: mKey,
+      unit: model.unit,
+      endpoint: model.endpoint,
+      advertises,
+      unitActive,
+      served,
+    }));
+  }
+  return findings;
+}
+
 function endpointPort(endpoint: string): number | null {
   try {
     return new URL(endpoint).port ? Number(new URL(endpoint).port) : null;
@@ -131,6 +181,12 @@ export async function modelsValidateCommand(opts: ModelsValidateOptions = {}): P
   } catch (err) {
     console.error(`capacity policy unavailable: ${(err as Error).message}`);
   }
+  // Live cross-check: advertised ids vs what each active unit's backend
+  // actually serves at /v1/models — the phantom-adapter drift class (silent
+  // base weights over HTTP 200 on the direct route, unroutable_target via the
+  // proxy). Runs after the policy cross-check so a policy load failure does
+  // not suppress it.
+  findings = findings.concat(await advertisedServeLiveFindings(loaded.registry));
 
   console.log(`repo registry:   ${loaded.repoPath}${existsSync(loaded.repoPath) ? '' : '  (missing)'}`);
   console.log(`local registry:  ${loaded.localPath}${existsSync(loaded.localPath) ? '' : '  (missing — no measured footprints on this machine)'}`);
