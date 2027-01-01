@@ -15,15 +15,16 @@
  *    it via the normal spawn path (mirrors how deploy-dev is a special rung).
  */
 
-import { spawnSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import { createServer, type Server } from 'http';
 import { createReadStream, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'fs';
-import { extname, join, relative, resolve, sep } from 'path';
+import { basename, dirname, extname, join, relative, resolve, sep } from 'path';
 import { fileURLToPath } from 'url';
 import { randomBytes } from 'crypto';
 import vm from 'vm';
 import type { GateRung } from './verifier-ladder.js';
 import { sanitizedEnv } from './sanitized-env.js';
+import { loadUapConfigRaw } from '../utils/config-loader.js';
 import { loadPlaywrightDriver } from './playwright-driver.js';
 import {
   CDN_MIRROR_PREFIX,
@@ -469,7 +470,150 @@ function entryPageOf(dir: string): string | null {
 }
 
 /**
- * Find the web entry page within depth 2 (root + subdirs).
+ * Top-level directories git considers ignored, as a set of names.
+ *
+ * A directory the repository ignores holds scratch, not the deliverable. The
+ * one-shot `git status --porcelain --ignored --directory -uall` costs a fork
+ * per resolution (memoised per root) and stays exact for the common case. A
+ * repo that ignores anything at all is asked for its rule set too, so the
+ * exclusion survives the cases the status query cannot see: a directory that
+ * is ignored AND populated, and nested rules deeper in the tree.
+ *
+ * Not a full gitignore implementation — `!` re-inclusion is not modelled, so a
+ * path re-included after a broad ignore can be excluded anyway. That can only
+ * hide an app the author left inside an ignored tree, which the declared
+ * `delivery.webEntry` overrides and the legacy fallback still finds.
+ */
+interface IgnoredView {
+  /** null = git unavailable; nothing can be proven ignored. */
+  top: Set<string> | null;
+  /** Directory prefixes (relative, '/'-separated, no trailing slash) ignored by a rule. */
+  ignoredDirs: Set<string>;
+}
+const ignoredCache = new Map<string, IgnoredView>();
+
+function gitIgnoreView(root: string): IgnoredView {
+  const hit = ignoredCache.get(root);
+  if (hit) return hit;
+  const view: IgnoredView = { top: null, ignoredDirs: new Set<string>() };
+  try {
+    const out = execFileSync(
+      'git',
+      ['-C', root, 'status', '--porcelain', '--ignored', '--directory', '-uall'],
+      { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000 }
+    );
+    const top = new Set<string>();
+    for (const line of out.split('\n')) {
+      if (!line.startsWith('!! ')) continue;
+      const rel = line.slice(3).trim().replace(/\/+$/, '');
+      if (!rel) continue;
+      const first = rel.split('/')[0];
+      if (first) top.add(first);
+      // A collapsed entry IS a directory; a file ('!! a/b.txt') or a negation
+      // ('!! a/!b') is not, so only plain trailing-slash entries and dotless
+      // paths are recorded as prefixes.
+      const base = rel.split('/').pop() ?? '';
+      if (line.endsWith('/') || !base.includes('.')) view.ignoredDirs.add(rel);
+    }
+    view.top = top;
+    // Nothing ignored at all: the rule scan would be a fork for no gain.
+    if (top.size === 0) {
+      ignoredCache.set(root, view);
+      return view;
+    }
+    try {
+      const check = execFileSync('git', ['-C', root, 'check-ignore', '--stdin', '-z'], {
+        input: ['apps/', 'apps/scratch/', 'packages/', 'public/', 'dist-static/'].join('\0') + '\0',
+        encoding: 'utf-8',
+        stdio: ['pipe', 'pipe', 'ignore'],
+        timeout: 8000,
+      });
+      for (const rel of check.split('\0')) {
+        const clean = rel.replace(/\/+$/, '');
+        if (clean) view.ignoredDirs.add(clean);
+      }
+    } catch {
+      /* rules unreadable — the status-derived set above still applies */
+    }
+  } catch {
+    /* not a git repo, or git missing: fall back to trusting the filesystem */
+  }
+  ignoredCache.set(root, view);
+  return view;
+}
+
+/** True when `rel` (or an ancestor) is gitignored. Exact within `top`/`ignoredDirs`. */
+function isGitIgnored(view: IgnoredView, rel: string): boolean {
+  if (!view.top) return false;
+  const parts = rel.split('/');
+  if (view.top.has(parts[0])) return true;
+  for (let i = 1; i <= parts.length; i++) {
+    if (view.ignoredDirs.has(parts.slice(0, i).join('/'))) return true;
+  }
+  return false;
+}
+
+/** A dir that declares itself a project: the strongest "this is the app" signal. */
+function isProjectDir(dir: string): boolean {
+  return (
+    existsSync(join(dir, 'package.json')) ||
+    existsSync(join(dir, 'pyproject.toml')) ||
+    existsSync(join(dir, 'Cargo.toml')) ||
+    existsSync(join(dir, 'go.mod'))
+  );
+}
+
+/**
+ * The web entry DECLARED in .uap.json (`delivery.webEntry`), if any.
+ *
+ * Detection cannot know which of several HTML trees a repo actually ships, and
+ * guessing wrong is not benign: the stop-gate then demands probes against a
+ * page nobody meant to deliver. A monorepo's only depth-1 HTML page was a
+ * gitignored UAP scratch dashboard while the app lived in `apps/web`, so every
+ * probe of an unrelated task's requirements was demanded against the dashboard.
+ * Declaration is the only signal that settles that deterministically.
+ */
+function declaredWebEntry(root: string): { dir: string; entry: string } | null {
+  let raw: Record<string, unknown> | null = null;
+  try {
+    raw = loadUapConfigRaw(root);
+  } catch {
+    return null;
+  }
+  const delivery = raw?.delivery as { webEntry?: unknown } | undefined;
+  const decl = typeof delivery?.webEntry === 'string' ? delivery.webEntry.trim() : '';
+  if (!decl) return null;
+  const abs = resolve(root, decl);
+  // A declared path outside the project is a misconfiguration, not a licence to
+  // serve and screenshot someone else's tree.
+  if (abs !== root && !abs.startsWith(root + sep)) return null;
+  try {
+    if (statSync(abs).isDirectory()) {
+      const entry = entryPageOf(abs);
+      return entry ? { dir: abs, entry } : null;
+    }
+  } catch {
+    return null;
+  }
+  if (extname(abs).toLowerCase() !== '.html') return null;
+  return { dir: dirname(abs), entry: basename(abs) };
+}
+/**
+ * Find the web entry page.
+ *
+ * Resolution order:
+ *   1. `delivery.webEntry` declared in .uap.json — a repo knows which HTML tree
+ *      it ships better than a depth-first scan does.
+ *   2. an entry page at the project root (the plain single-page case).
+ *   3. a gitignore-aware walk, sub-project directories preferred. Scratch that
+ *      the repository ignores cannot shadow the deliverable, and depth must
+ *      reach `apps/<name>/`: a monorepo's app sits at depth 2, which the old
+ *      depth-1 walk could never see.
+ *   4. the legacy depth-1 walk, gitignore ignored. Last, so a repo whose whole
+ *      artifact is gitignored still resolves: returning null reads as "no web
+ *      artifact", which makes detectArtifactType null too and SKIPS the gates —
+ *      a confident pass with nothing measured. Losing coverage silently is
+ *      worse than driving a scratch page, which is at least loud.
  *
  * ANY .html counts, not just index.html: the visual gate's discoverEntryPages
  * already accepts e.g. `rubiks-cube.html`, so keying execution off index.html
@@ -480,6 +624,8 @@ function entryPageOf(dir: string): string | null {
  */
 export function findWebEntry(projectRoot: string): { dir: string; entry: string } | null {
   const root = resolve(projectRoot);
+  const declared = declaredWebEntry(root);
+  if (declared) return declared;
   const rootEntry = entryPageOf(root);
   if (rootEntry) return { dir: root, entry: rootEntry };
   let entries: string[];
@@ -488,6 +634,59 @@ export function findWebEntry(projectRoot: string): { dir: string; entry: string 
   } catch {
     return null;
   }
+
+  const view = gitIgnoreView(root);
+  // Collect every candidate entry page, then rank — a first-match walk picks
+  // whatever wins the alphabetical race, and in a monorepo a marketing page
+  // (`apps/marketing`) sorts ahead of the app (`apps/web`). The app declares
+  // itself with a manifest, so rank self-declared project dirs first, then
+  // shallowest, then alphabetical. Bounded like discoverEntryPages: depth 3,
+  // one entry per subtree, a hard candidate cap.
+  const candidates: Array<{ dir: string; entry: string; depth: number; project: boolean; rel: string }> = [];
+  const collect = (dir: string, rel: string, depth: number): void => {
+    if (depth > 3 || candidates.length >= 40) return;
+    const subEntry = entryPageOf(dir);
+    if (subEntry) {
+      candidates.push({ dir, entry: subEntry, depth, project: isProjectDir(dir), rel });
+      return; // one entry per subtree
+    }
+    let names: string[];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const e of names.sort()) {
+      if (SKIP_DIRS.has(e) || e.startsWith('.')) continue;
+      const sub = join(dir, e);
+      try {
+        if (!statSync(sub).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      const childRel = rel ? `${rel}/${e}` : e;
+      if (isGitIgnored(view, childRel)) continue;
+      collect(sub, childRel, depth + 1);
+    }
+  };
+  for (const e of entries.sort()) {
+    if (SKIP_DIRS.has(e) || e.startsWith('.')) continue;
+    const sub = join(root, e);
+    try {
+      if (!statSync(sub).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    if (isGitIgnored(view, e)) continue;
+    collect(sub, e, 1);
+  }
+  const best = candidates.slice().sort(
+    (a, b) =>
+      Number(b.project) - Number(a.project) || a.depth - b.depth || a.rel.localeCompare(b.rel)
+  )[0];
+  if (best) return { dir: best.dir, entry: best.entry };
+
+  // Legacy behaviour, gitignore ignored: resolve rather than report "no artifact".
   for (const e of entries.sort()) {
     if (SKIP_DIRS.has(e) || e.startsWith('.')) continue;
     const sub = join(root, e);

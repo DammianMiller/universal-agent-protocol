@@ -296,8 +296,19 @@ export function manifestNeedsRemine(dir: string, specText: string | undefined): 
   if (!existsSync(manifestPath(dir))) return true;
   try {
     const manifest = loadManifest(dir);
-    return manifest ? manifestIsStale(manifest, specText) : false;
+    if (!manifest) return false; // invalid manifests are reported by the gate itself
+    if (manifestIsStale(manifest, specText)) return true;
+    // Spec is unchanged, but the served ENTRY may no longer exist: the web root
+    // moved (a mis-detected scratch page corrected to the real app), so the
+    // mined entry would 404 against the new root and every probe would fail —
+    // reading as an artifact defect rather than a stale pointer. Same rule the
+    // spec hash uses: if the thing the manifest points at is gone, re-mine.
+    const web = findWebEntry(dir);
+    if (web && manifest.kind === 'web' && !/^https?:\/\//i.test(manifest.entry)) {
+      if (!existsSync(join(web.dir, manifest.entry))) return true;
+    }
+    return false;
   } catch {
-    return false; // invalid manifests are reported by the gate itself, not re-mined here
+    return false;
   }
 }
