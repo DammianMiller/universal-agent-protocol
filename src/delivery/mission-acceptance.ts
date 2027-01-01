@@ -410,6 +410,9 @@ export function buildMissionAcceptanceGate(deps: MissionAcceptanceDeps): Accepta
     const tierGateResult = tierGateRunner({
       projectRoot: root,
       captures: tierCaptures,
+      // Scope: the tier gate assesses visual/creative artifacts only; a code or
+      // documentation mission must not gate on visual PNG tiers.
+      artifactKind: loadOutcomeBlueprint(root)?.sceneContract ? 'visual' : 'unknown',
       mode: resolveTierGateMode(process.env),
       maxFidelity: resolveFidelity(root).max,
     });

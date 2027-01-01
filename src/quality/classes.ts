@@ -62,6 +62,13 @@ export interface ClassSpec {
   /** Human phrase for what one artifact of this class is. */
   artifact: string;
   /**
+   * Coarse artifact family. The tier gate assesses visual and creative
+   * outputs only: a code or documentation artifact is never graded against
+   * quality tiers, because its capture would otherwise decode through the
+   * PNG extractor and be judged on scene axes that cannot carry its verdict.
+   */
+  kind: 'visual' | 'creative' | 'code' | 'documentation';
+  /**
    * The class's sampling profile (Wave 1.3): precision classes run cold
    * (a transcript must carry exact fields), generative classes run warm
    * (a scene must explore palette vocabulary). Omitted = executor default.
@@ -75,7 +82,7 @@ const VISUAL_AXES: Record<string, AxisSpec> = {
   colors12: {
     direction: 'min',
     directives: {
-      low: 'palette vocabulary: per-material tone ramps and wider per-voxel jitter (aging, moss, grain), hue-shifted shadow tinting, multi-stop sky gradient',
+      low: 'palette vocabulary: per-material tone ramps and wider per-element variation (aging, wear, grain), hue-shifted shadow tinting, multi-stop sky gradient',
     },
   },
   edgeFrac: {
@@ -88,7 +95,7 @@ const VISUAL_AXES: Record<string, AxisSpec> = {
       // GEOMETRY (distinct silhouettes, prop/detail density) and is
       // actively blurred by strong bloom. Camera framing only re-slices the
       // same geometry and can even lower the count.
-      low: 'structure density, in lever order: (1) add DISTINCT geometric structures and foreground silhouettes near the camera — individually readable pagoda tiers, railing posts, torii slats, rock/roof edges (instancing is fine, silhouette VARIETY is what registers); (2) REDUCE bloom strength — a strong UnrealBloomPass blurs edge pixels (SOTA builds run subtle bloom; GTAO over SAO for crispness); (3) sharpen material contrast at silhouette boundaries (dark rims against bright sky read as edges); (4) only then tune framing (fill 60-85% of the frame from 35-55 degrees)',
+      low: 'structure density, in lever order: (1) add DISTINCT geometric structures and foreground silhouettes near the camera — individually readable structural tiers, railing posts, lattice and rock/roof edges (instancing is fine, silhouette VARIETY is what registers); (2) REDUCE bloom strength — a strong bloom pass blurs edge pixels (strong builds run subtle bloom, and sharper ambient-occlusion settings keep edges crisp); (3) sharpen material contrast at silhouette boundaries (dark rims against bright sky read as edges); (4) only then tune framing (fill 60-85% of the frame from 35-55 degrees)',
     },
   },
   glowFrac: {
@@ -102,7 +109,7 @@ const VISUAL_AXES: Record<string, AxisSpec> = {
     // re-derive to pick up the band.
     direction: 'band',
     directives: {
-      low: 'emissive coverage: expand the glow voxel set and brighten emissives (windows, lantern fire, water sparkle), then lower the bloom threshold or raise strength',
+      low: 'emissive coverage: expand the glow surface set and brighten emissive highlights (lit windows, flame and water sparkle), then lower the bloom threshold or raise strength',
       high: 'glow register: the frame is a luminous wash, not a lit scene — mute the bright saturated masses (sky, fog, hot palette) toward the anchor band before touching emissives; coverage past the band measured the wash, not the lights',
     },
   },
@@ -140,6 +147,7 @@ const VISUAL_SPEC: ClassSpec = {
   extract: extractTierVector,
   axes: VISUAL_AXES,
   artifact: 'PNG capture',
+  kind: 'visual',
   // generative class: palette vocabulary comes from exploration, not precision
   sampling: { temperature: 0.8, topP: 0.95 },
   degenerate: (v) => {
@@ -276,6 +284,7 @@ const REGISTRY: Record<string, ClassSpec> = {
     extract: (p) => extractApiVector(p),
     axes: API_AXES,
     artifact: 'API transcript (JSON)',
+    kind: 'code',
     // precision class: a transcript must carry exact fields and values
     sampling: { temperature: 0.2 },
     degenerate: (v) =>
@@ -288,6 +297,7 @@ const REGISTRY: Record<string, ClassSpec> = {
     extract: (p) => extractBenchVector(p),
     axes: BENCH_AXES,
     artifact: 'bench results (JSON)',
+    kind: 'code',
     // precision class: outcomes are deterministic or they are noise
     sampling: { temperature: 0.2 },
     degenerate: (v) =>
@@ -300,6 +310,7 @@ const REGISTRY: Record<string, ClassSpec> = {
     extract: (p) => extractDocVector(p),
     axes: DOC_AXES,
     artifact: 'documentation (Markdown)',
+    kind: 'documentation',
     // writing class: moderate exploration — more than a transcript, less than a scene
     sampling: { temperature: 0.4 },
     degenerate: (v) =>
@@ -312,6 +323,7 @@ const REGISTRY: Record<string, ClassSpec> = {
     extract: (p) => extractIdeationVector(p),
     axes: IDEATION_AXES,
     artifact: 'ideation document (Markdown, one ## section per candidate)',
+    kind: 'creative',
     // generative class: exploration IS the outcome — novelty is a gated axis,
     // so the sampling profile runs at least as warm as visual-scene
     sampling: { temperature: 0.9, topP: 0.95 },

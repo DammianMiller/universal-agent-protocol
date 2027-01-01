@@ -477,6 +477,11 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
         captures: selectTemporalEvidence(visual.pages.map((pg) => pg.screenshots)),
         mode: resolveTierGateMode(process.env),
         maxFidelity: fidelity.max,
+        // Scope: the tier gate grades visual/creative outputs only. The
+        // outcome blueprint's scene contract declares the task visual;
+        // without one the artifact is code or documentation and the gate
+        // stands down instead of grading a doc page against scene axes.
+        artifactKind: loadOutcomeBlueprint(dir)?.sceneContract ? 'visual' : 'unknown',
       });
       // Silence the non-events (same doctrine as mission-acceptance): an
       // operator who turned the gate off, and tier-less projects, must not see
