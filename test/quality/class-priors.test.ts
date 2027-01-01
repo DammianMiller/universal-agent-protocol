@@ -206,6 +206,7 @@ describe('max-fidelity prior escalation (the enforcement seam)', () => {
       captures: [black],
       mode: 'shadow',
       maxFidelity: true,
+      artifactKind: 'visual',
       load: sandboxLoad,
     });
     expect(gate.pass).toBe(false);
@@ -221,6 +222,7 @@ describe('max-fidelity prior escalation (the enforcement seam)', () => {
       projectRoot: tmp,
       captures: [black],
       mode: 'shadow',
+      artifactKind: 'visual',
       load: sandboxLoad,
     });
     expect(gate.pass).toBe(true);
@@ -235,6 +237,7 @@ describe('max-fidelity prior escalation (the enforcement seam)', () => {
       captures: [black],
       mode: 'shadow',
       maxFidelity: true,
+      artifactKind: 'visual',
       load: () => ({
         version: 1,
         tiers: { 'visual-scene/local': storedTier('visual-scene/local', { colors12: { min: 4000 } }) },
@@ -251,6 +254,7 @@ describe('max-fidelity prior escalation (the enforcement seam)', () => {
       projectRoot: tmp,
       captures: [grey],
       mode: 'shadow',
+      artifactKind: 'visual',
       load: sandboxLoad,
     });
     expect(gate.skipped).toBeUndefined();

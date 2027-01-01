@@ -16,6 +16,22 @@ import { compileGap, deriveTier, gapReport } from '../../src/quality/tiers.js';
 import { qualityCommand } from '../../src/cli/quality.js';
 import { pngPath } from './png-fixture.js';
 
+describe('scene directives stay domain-neutral', () => {
+  it('visual-scene fix directives carry no artifact-specific lore', () => {
+    const spec = resolveClass('visual-scene');
+    const texts = Object.values(spec.axes)
+      .flatMap((axis) => Object.values(axis.directives))
+      .filter((t): t is string => typeof t === 'string');
+    expect(texts.length).toBeGreaterThan(0);
+    for (const text of texts) {
+      const lowered = text.toLowerCase();
+      for (const banned of ['pagoda', 'torii', 'lantern', 'voxel', 'unrealbloompass', 'gtao']) {
+        expect(lowered, `directive leaked lore ("${banned}"): ${text}`).not.toContain(banned);
+      }
+    }
+  });
+});
+
 let tmp: string;
 
 beforeEach(() => {

@@ -18,6 +18,9 @@ import { compileGap, GapReport, resolveTiers } from './tiers.js';
 
 export type TierGateMode = 'off' | 'shadow' | 'block';
 
+/** Coarse artifact family, resolved by the caller from what it verified. */
+export type ArtifactKind = 'visual' | 'creative' | 'code' | 'documentation' | 'unknown';
+
 /** UAP_TIER_GATE: off | shadow | block. Anything else (or unset) → shadow. */
 export function resolveTierGateMode(env: NodeJS.ProcessEnv): TierGateMode {
   const v = env.UAP_TIER_GATE;
@@ -115,9 +118,31 @@ export function runTierGate(opts: {
    * tiers keep pure shadow semantics at every fidelity.
    */
   maxFidelity?: boolean;
+  /**
+   * The verified artifact's coarse family. The tier gate measures visual
+   * and creative outputs only — a code or documentation artifact is never
+   * graded against quality tiers, because its capture decodes through the
+   * visual-scene extractor and would fail a scene prior on axes that cannot
+   * carry its verdict. Omitted counts as 'unknown' and skips: the gate
+   * refuses to grade what the caller could not classify.
+   */
+  artifactKind?: ArtifactKind;
   load?: typeof resolveTiers;
 }): TierGateResult {
   if (opts.mode === 'off') return { mode: 'off', skipped: 'gate off (UAP_TIER_GATE=off)', reports: [], pass: true };
+  // Scope rule: visual and creative artifacts only. Unknown is out of scope
+  // by design — a rendered documentation page's capture otherwise decodes
+  // through the scene extractor and escalates a prior on axes that cannot
+  // carry a document's verdict.
+  const kind = opts.artifactKind ?? 'unknown';
+  if (kind !== 'visual' && kind !== 'creative') {
+    return {
+      mode: opts.mode,
+      skipped: `not a visual/creative artifact (kind: ${kind}) — the tier gate assesses visual and creative outputs only`,
+      reports: [],
+      pass: true,
+    };
+  }
   // resolveTiers: project tiers over the fleet-global store (auto-apply) —
   // a published global tier reaches projects that never derived one.
   const store = (opts.load ?? resolveTiers)(opts.projectRoot);

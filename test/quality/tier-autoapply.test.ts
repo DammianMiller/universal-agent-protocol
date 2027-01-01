@@ -197,6 +197,7 @@ describe('fleet-global tier store (auto-apply)', () => {
         projectRoot: tmp,
         captures: [red('gate-capture.png')],
         mode: 'shadow',
+        artifactKind: 'visual',
       });
       expect(gate.skipped).toBeUndefined();
       expect(gate.reports.length).toBeGreaterThan(0);
