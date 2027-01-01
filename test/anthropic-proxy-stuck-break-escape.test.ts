@@ -98,3 +98,73 @@ print(_stuck_break_escape_active(FakeMonitor(raises=True), False))
     expect(source).toContain('PROXY_STUCK_BREAK_TEMP_ESCAPE = os.environ.get(');
   });
 });
+
+describe.skipIf(!havePython)('attractor repeat pressure (_attractor_sampling_overrides)', () => {
+  // Live 2027-01-01, two rounds of field evidence:
+  // (1) 16:32: temp escape alone fired and the session still re-emitted the
+  //     identical Script call x13 through the FULL ladder.
+  // (2) 16:49 with repeat_penalty 1.15 live on every escape turn (master
+  //     54a2eee8): the count still climbed x17->x19.
+  // Root cause measured on the live backend (temp 0, forced repetition):
+  // frequency_penalty 1.5 BREAKS the repetition while repeat_penalty 2.0 and
+  // presence_penalty 1.5 leave the output byte-identical — dividing penalties
+  // scale every token in the window equally, so a fully-replayed sequence
+  // keeps its relative order; frequency_penalty subtracts per occurrence, so
+  // pressure accumulates with each repetition and the replay actually loses.
+  const env = [
+    'PROXY_ATTRACTOR_REPEAT_PENALTY = 1.15',
+    'PROXY_ATTRACTOR_FREQUENCY_PENALTY = 1.5',
+    '',
+    '',
+  ].join('\n');
+  const fn = sliceFunction(source, '_attractor_sampling_overrides');
+
+  function runOverrides(bodyLiteral: string): { out: string; status: number | null } {
+    const py = `${fn}\n${env}print(_attractor_sampling_overrides(${bodyLiteral}, 1.2))\n`;
+    const r = spawnSync('python3', ['-'], { input: py, encoding: 'utf-8', timeout: 30_000 });
+    return { out: (r.stdout ?? '') + (r.stderr ?? ''), status: r.status ?? -1 };
+  }
+
+  function parse(out: string): Record<string, number> {
+    return JSON.parse(out.trim().replace(/'/g, '"'));
+  }
+
+  it('sets both penalties alongside the hot temperature on a breaker turn', () => {
+    const r = runOverrides('{}');
+    expect(r.status).toBe(0);
+    expect(parse(r.out)).toEqual({
+      temperature: 1.2,
+      repeat_penalty: 1.15,
+      frequency_penalty: 1.5,
+    });
+  });
+
+  it('overrides weaker client values but respects stronger ones per field', () => {
+    const weakerRepeat = parse(runOverrides('{"repeat_penalty": 1.0}').out);
+    expect(weakerRepeat.repeat_penalty).toBe(1.15);
+    expect(weakerRepeat.frequency_penalty).toBe(1.5);
+
+    const strongerRepeat = parse(runOverrides('{"repeat_penalty": 1.3}').out);
+    expect(strongerRepeat).toEqual({ temperature: 1.2, frequency_penalty: 1.5 });
+
+    const strongerFreq = parse(runOverrides('{"frequency_penalty": 2.0}').out);
+    expect(strongerFreq).toEqual({ temperature: 1.2, repeat_penalty: 1.15 });
+  });
+
+  it('fails open to the configured defaults on unparseable client values', () => {
+    const r = runOverrides('{"repeat_penalty": "abc", "frequency_penalty": None}');
+    expect(r.status).toBe(0);
+    expect(parse(r.out)).toEqual({
+      temperature: 1.2,
+      repeat_penalty: 1.15,
+      frequency_penalty: 1.5,
+    });
+  });
+
+  it('is wired into the attractor branch of the request builder', () => {
+    expect(source).toContain('_attractor_sampling_overrides(openai_body, target_temp)');
+    expect(source).toContain('PROXY_ATTRACTOR_REPEAT_PENALTY = float(');
+    expect(source).toContain('PROXY_ATTRACTOR_FREQUENCY_PENALTY = float(');
+    expect(source).toContain('frequency_penalty=%s');
+  });
+});
