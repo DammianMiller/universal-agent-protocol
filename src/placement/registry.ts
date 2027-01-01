@@ -385,3 +385,72 @@ export function validateRegistry(registry: ModelRegistry, policy: CapacityPolicy
   }
   return findings;
 }
+
+// ---------------------------------------------------------------------------
+// Validation: advertised ids ↔ the live serving wire
+// ---------------------------------------------------------------------------
+
+/** Vocabulary that marks an advertised id as an adapter/variant listing — the
+ * same id class scripts/sync-local-agent-configs.sh turns into selectable
+ * client picker entries (its adapter_variants/is_variant_of suffix scan).
+ * Segment-delimited so a token must be a whole part of the id ('langleak-fix'
+ * matches via 'fix', 'prefix' does not). */
+const ADAPTER_TOKEN_RE = /(?:^|[-_.])(lora|adapter|fix|instruct|abliterat|uncensored|multilingual)(?:[-_.]|$)|-ft$/i;
+
+export interface AdvertisedServeInputs {
+  modelKey: string;
+  unit?: string;
+  endpoint?: string;
+  advertises: readonly string[];
+  /** Whether the model's unit is active on this machine (probes.isUnitActive). */
+  unitActive: boolean;
+  /** Ids the live backend answers to at /v1/models. null = the caller could
+   * not ask (fetch failed or timed out) — a cannot-check, never a violation. */
+  served: readonly string[] | null;
+}
+
+/** Cross-check what a registry model advertises against what its live backend
+ * actually serves. Pure and deterministic: the caller probes the unit and the
+ * wire and passes both in, so tests inject fixtures. An inactive unit is
+ * skipped without findings — a parked arm legitimately serves nothing (that
+ * is how a switched-off A/B arm sits). The ERROR class is an advertised
+ * adapter/variant id the backend does not serve: client pickers are derived
+ * from exactly these ids, and the engine answers unknown names with base
+ * weights over HTTP 200 while the proxy parks them unroutable_target — the
+ * silent quality cliff this check exists to catch. Other unserved advertised
+ * ids (proxy-served contract ids, display names) are warnings: placement
+ * vouches for every advertised id, so a request naming one still parks at the
+ * proxy, but fleets legitimately advertise ids the engine never lists. */
+export function advertisedServeFindings(inputs: AdvertisedServeInputs): RegistryFinding[] {
+  const { modelKey, unit, endpoint, advertises, unitActive, served } = inputs;
+  if (advertises.length === 0) return [];
+  if (!unit || !endpoint) return []; // no wire to be wrong about
+  if (!unitActive) return [];
+  const scope = `model:${modelKey}`;
+  if (served === null) {
+    return [{
+      severity: 'warning',
+      scope,
+      message: `unit ${unit} is active but ${endpoint}/v1/models was unreachable — cannot cross-check ${advertises.length} advertised id(s)`,
+    }];
+  }
+  const servedSet = new Set(served);
+  const findings: RegistryFinding[] = [];
+  for (const id of advertises) {
+    if (servedSet.has(id)) continue;
+    if (ADAPTER_TOKEN_RE.test(id)) {
+      findings.push({
+        severity: 'error',
+        scope,
+        message: `advertises '${id}' but unit ${unit}'s live backend at ${endpoint} does not serve it (serves: ${served.join(', ') || 'nothing'}) — client adapter pickers derive from advertised ids, and the engine answers unknown names with base weights (HTTP 200) while the proxy parks them unroutable_target; prune the id or re-serve the adapter`,
+      });
+    } else {
+      findings.push({
+        severity: 'warning',
+        scope,
+        message: `advertises '${id}' but unit ${unit}'s live backend at ${endpoint} does not serve it — placement vouches for advertised ids, so a request naming it parks unroutable_target at the proxy`,
+      });
+    }
+  }
+  return findings;
+}
