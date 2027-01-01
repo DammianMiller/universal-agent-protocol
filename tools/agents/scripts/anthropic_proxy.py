@@ -3606,6 +3606,18 @@ PROXY_ATTRACTOR_TEMP_OVERRIDE = float(
 PROXY_STUCK_BREAK_TEMP_ESCAPE = os.environ.get(
     "PROXY_STUCK_BREAK_TEMP_ESCAPE", "on"
 ).lower() not in {"0", "false", "off", "no"}
+# Replay pressure on attractor turns. Temperature alone did not break the
+# venus-125B attractor: live 2027-01-01 16:32, after the temp escape shipped,
+# a session still re-emitted the identical Script call x13 while the ladder
+# fired in order (temp 1.20 -> cycle hint -> HARD tool strip -> suppressed
+# structured calls). The ngram/MTP draft replays the prior turn and the
+# target accepts it at 97-99% regardless of sampler temperature. repeat_penalty
+# makes tokens already present in the penalty window expensive, so the drafted
+# replay loses target agreement and the turn must diverge. The basalt backend
+# accepts the field (live /v1/chat/completions probe 2027-01-01, HTTP 200).
+PROXY_ATTRACTOR_REPEAT_PENALTY = float(
+    os.environ.get("PROXY_ATTRACTOR_REPEAT_PENALTY", "1.15")
+)
 PROXY_ATTRACTOR_FINALIZE_THRESHOLD = max(1, int(
     os.environ.get("PROXY_ATTRACTOR_FINALIZE_THRESHOLD", "2")
 ))
@@ -11825,6 +11837,30 @@ def _maybe_inject_recon_convergence(
     )
 
 
+def _attractor_sampling_overrides(openai_body: dict, target_temp: float) -> dict:
+    """Sampling overrides for one attractor-escape (breaker) turn.
+
+    Returns the fields to set on the OpenAI wire body: the hot temperature
+    override, plus repeat_penalty replay pressure. Temperature alone could not
+    break the venus-125B ngram/MTP replay (live 2027-01-01: temp 1.20 fired
+    and the session still re-emitted the identical Script call — the draft
+    replays the prior turn and the target accepts it at 97-99%). Penalizing
+    tokens already present in the window makes the replayed continuation lose
+    target agreement, which is what actually forces divergence.
+
+    A client-supplied repeat_penalty is respected when it is already at least
+    as strong; unparseable values fail open to the configured default.
+    """
+    overrides: dict = {"temperature": target_temp}
+    try:
+        current = float(openai_body.get("repeat_penalty") or 0.0)
+    except (TypeError, ValueError):
+        current = 0.0
+    if current < PROXY_ATTRACTOR_REPEAT_PENALTY:
+        overrides["repeat_penalty"] = PROXY_ATTRACTOR_REPEAT_PENALTY
+    return overrides
+
+
 def build_openai_request(
     anthropic_body: dict,
     monitor: SessionMonitor,
@@ -12146,11 +12182,15 @@ def build_openai_request(
         )
         if attractor_active:
             target_temp = max(target_temp, PROXY_ATTRACTOR_TEMP_OVERRIDE)
-            openai_body["temperature"] = target_temp
+            openai_body.update(
+                _attractor_sampling_overrides(openai_body, target_temp)
+            )
             logger.info(
-                "TOOL TURN TEMP: ATTRACTOR ESCAPE temperature=%.2f (was %s)",
+                "TOOL TURN TEMP: ATTRACTOR ESCAPE temperature=%.2f (was %s)"
+                " repeat_penalty=%s",
                 target_temp,
                 client_temp,
+                openai_body.get("repeat_penalty"),
             )
         else:
             # Cycle 15 Option 2: lower temperature after contamination resets —
