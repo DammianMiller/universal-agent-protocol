@@ -397,15 +397,25 @@ export async function runVerify(opts: VerifyOptions = {}): Promise<VerifyResult>
     });
   }
   // Standard: a missing manifest / unavailable driver fails OPEN (advisory).
-  // Max: an artifact whose promised behaviour was never exercised is NOT
-  // verified, so the skip fails CLOSED.
+  // Max: a skip fails CLOSED — but only where behaviour was actually DECLARED.
+  // "Promised behaviour under real input" needs a promise: with no requirements
+  // anywhere in the graded tree (no spec, nothing to mine) the skip is a
+  // vacuum, not a defect. Measured 2027-01-01: a session that wrote zero repo
+  // files was hard-blocked at its stop because the worktree sweep graded a
+  // stale, manifest-less checkout whose only unmerged change was a docs
+  // illustration — the skip blocked over promises that did not exist. A spec
+  // plus a missing manifest still fails closed: that is the inkling-2 case
+  // this gate exists for (declared requirements, interaction never exercised).
   //
   // Tested on `skipped` DIRECTLY rather than on `!passed`: skipped verdicts
   // carry passed:true, so the obvious `!passed && (max || !skipped)` spelling
   // makes the max-fidelity clause unreachable and the gate silently fails open
-  // at exactly the fidelity where it is meant to be strictest.
+  // at exactly the fidelity where it is meant to be strictest. A FAILED
+  // verdict (probes ran, behaviour misbehaved) blocks regardless of spec:
+  // observed misbehaviour is evidence, a skip is policy.
   const interactionBlocks = Boolean(
-    interaction && (interaction.skipped ? fidelity.max : !interaction.passed)
+    interaction &&
+      (interaction.skipped ? fidelity.max && Boolean(verifySpec) : !interaction.passed)
   );
   const interactionReport = interaction
     ? `\n${interaction.passed && !interaction.skipped ? interactionSummary(interaction) : interaction.feedback}`
