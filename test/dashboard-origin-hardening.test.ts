@@ -19,7 +19,9 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import WebSocket from 'ws';
-import { startDashboardServer } from '../src/dashboard/server.js';
+import http from 'node:http';
+import os from 'node:os';
+import { startDashboardServer, isLoopbackPeer } from '../src/dashboard/server.js';
 
 const HOST = '127.0.0.1';
 
@@ -86,5 +88,110 @@ describe('dashboard origin hardening', () => {
     expect(await connect(`http://${HOST}:${port}`)).toBe('open');
     // Non-browser clients (CLI, curl, tests) send no Origin and keep working.
     expect(await connect()).toBe('open');
+  });
+});
+
+/**
+ * Host-header guard and loopback-only token handout (CWE-306/CWE-350,
+ * private report GHSA-7rhh-ghp5-fr8q — F1Security Team HLML).
+ *
+ * The mutation token used to be embedded in the served page for EVERY GET /
+ * regardless of who connected. Two checks close it: a foreign DNS name in
+ * Host (the DNS-rebinding vector) is refused outright, and only a loopback
+ * peer is handed the token at all.
+ */
+describe('dashboard host-header guard', () => {
+  // Deterministic token so the loopback-handout assertions can match it.
+  process.env.UAP_DASHBOARD_TOKEN = 'test-dashboard-token-fixed';
+
+  /** Raw HTTP request with a hand-set Host header (fetch cannot set Host). */
+  function get(
+    port: number,
+    path: string,
+    host?: string
+  ): Promise<{ status?: number; body: string }> {
+    return new Promise((resolve, reject) => {
+      const req = http.request(
+        { host: HOST, port, path, headers: host ? { host } : {} },
+        (res) => {
+          let body = '';
+          res.on('data', (c: Buffer) => (body += c));
+          res.on('end', () => resolve({ status: res.statusCode, body }));
+        }
+      );
+      req.on('error', reject);
+      req.end();
+    });
+  }
+
+  it('accepts localhost, the bind address, other IP literals', async () => {
+    const port = await serve();
+    for (const host of ['localhost', 'LOCALHOST', `${HOST}`, '[::1]', '[::1]:3847', '192.0.2.10', '192.0.2.10:3847']) {
+      const { status } = await get(port, '/', host);
+      expect(status, `Host: ${host}`).toBe(200);
+    }
+  });
+
+  it('refuses a foreign DNS name in Host with 403 (DNS rebinding)', async () => {
+    const port = await serve();
+    for (const host of ['rebind.example', 'localhost.rebind.example', 'localhost.', 'myhost', '[not-an-ip]']) {
+      const { status } = await get(port, '/', host);
+      expect(status, `Host: ${host}`).toBe(403);
+    }
+  });
+
+  it('hands the mutation token to a loopback peer only', async () => {
+    const port = await serve();
+    // Loopback visitor (the operator's own browser): page carries the token.
+    const { body } = await get(port, '/', 'localhost');
+    expect(body).toContain('test-dashboard-token-fixed');
+    // Unit-level: the predicate decides the handout, covering the peers a
+    // single machine cannot easily produce (a real LAN visitor).
+    expect(isLoopbackPeer('127.0.0.1')).toBe(true);
+    expect(isLoopbackPeer('::1')).toBe(true);
+    expect(isLoopbackPeer('::ffff:127.0.0.1')).toBe(true);
+    expect(isLoopbackPeer('192.0.2.20')).toBe(false);
+    expect(isLoopbackPeer('::ffff:192.0.2.20')).toBe(false);
+    expect(isLoopbackPeer(undefined)).toBe(false);
+  });
+
+  it('serves the page token-less to a non-loopback peer (real second address)', async () => {
+    // Connect via this machine's own non-loopback interface: same machine,
+    // but the server sees a non-loopback peer, exactly as a LAN visitor would.
+    const nic = Object.values(os.networkInterfaces())
+      .flat()
+      .find((a) => a && a.family === 'IPv4' && !a.internal);
+    if (!nic) return; // no non-loopback interface in this environment
+    await new Promise<void>((resolve, reject) => {
+      const h = startDashboardServer({
+        port: 0,
+        host: nic.address,
+        updateIntervalMs: 3_600_000,
+        onListening: ({ port }) => {
+          const req = http.request({ host: nic.address, port, path: '/' }, (res) => {
+            let body = '';
+            res.on('data', (c: Buffer) => (body += c));
+            res.on('end', () => {
+              try {
+                // No token in the page for a non-loopback peer...
+                expect(body).not.toContain('test-dashboard-token-fixed');
+                // ...and no raw placeholder left behind.
+                expect(body).not.toContain('__UAP_DASHBOARD_TOKEN__');
+                resolve();
+              } catch (e) {
+                reject(e);
+              } finally {
+                h.close();
+              }
+            });
+          });
+          req.on('error', () => {
+            h.close();
+            reject(new Error('request to non-loopback address failed'));
+          });
+          req.end();
+        },
+      });
+    });
   });
 });
