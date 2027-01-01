@@ -3618,6 +3618,16 @@ PROXY_STUCK_BREAK_TEMP_ESCAPE = os.environ.get(
 PROXY_ATTRACTOR_REPEAT_PENALTY = float(
     os.environ.get("PROXY_ATTRACTOR_REPEAT_PENALTY", "1.15")
 )
+# Additive replay pressure: the one that actually reorders. Live probe on the
+# venus-125B backend (2027-01-01, temp 0, forced repetition): frequency_penalty
+# 1.5 breaks the repetition while repeat_penalty 2.0 and presence_penalty 1.5
+# leave the output byte-identical — dividing penalties scale every token in
+# the window equally, so a fully-replayed sequence keeps its relative order.
+# Field evidence: the 16:49 recurrence climbed x17->x19 with repeat_penalty
+# 1.15 live on every escape turn.
+PROXY_ATTRACTOR_FREQUENCY_PENALTY = float(
+    os.environ.get("PROXY_ATTRACTOR_FREQUENCY_PENALTY", "1.5")
+)
 PROXY_ATTRACTOR_FINALIZE_THRESHOLD = max(1, int(
     os.environ.get("PROXY_ATTRACTOR_FINALIZE_THRESHOLD", "2")
 ))
@@ -11841,23 +11851,32 @@ def _attractor_sampling_overrides(openai_body: dict, target_temp: float) -> dict
     """Sampling overrides for one attractor-escape (breaker) turn.
 
     Returns the fields to set on the OpenAI wire body: the hot temperature
-    override, plus repeat_penalty replay pressure. Temperature alone could not
-    break the venus-125B ngram/MTP replay (live 2027-01-01: temp 1.20 fired
-    and the session still re-emitted the identical Script call — the draft
-    replays the prior turn and the target accepts it at 97-99%). Penalizing
-    tokens already present in the window makes the replayed continuation lose
-    target agreement, which is what actually forces divergence.
+    override, repeat_penalty, and frequency_penalty replay pressure.
 
-    A client-supplied repeat_penalty is respected when it is already at least
-    as strong; unparseable values fail open to the configured default.
+    Measured on the live venus-125B backend (2027-01-01, temp 0, forced
+    repetition): frequency_penalty 1.5 BREAKS the repetition while
+    repeat_penalty 2.0 and presence_penalty 1.5 leave it byte-identical.
+    Dividing penalties scale every token already in the window equally, so a
+    fully-replayed sequence keeps its relative order and survives;
+    frequency_penalty subtracts per occurrence, so pressure accumulates with
+    each repetition and the replay actually loses. Field evidence: the 16:49
+    recurrence climbed x17->x19 with repeat_penalty 1.15 live on every escape
+    turn (master 54a2eee8).
+
+    A client-supplied value is respected when it is already at least as
+    strong; unparseable values fail open to the configured default.
     """
     overrides: dict = {"temperature": target_temp}
-    try:
-        current = float(openai_body.get("repeat_penalty") or 0.0)
-    except (TypeError, ValueError):
-        current = 0.0
-    if current < PROXY_ATTRACTOR_REPEAT_PENALTY:
-        overrides["repeat_penalty"] = PROXY_ATTRACTOR_REPEAT_PENALTY
+    for field, configured in (
+        ("repeat_penalty", PROXY_ATTRACTOR_REPEAT_PENALTY),
+        ("frequency_penalty", PROXY_ATTRACTOR_FREQUENCY_PENALTY),
+    ):
+        try:
+            current = float(openai_body.get(field) or 0.0)
+        except (TypeError, ValueError):
+            current = 0.0
+        if current < configured:
+            overrides[field] = configured
     return overrides
 
 
@@ -12187,10 +12206,11 @@ def build_openai_request(
             )
             logger.info(
                 "TOOL TURN TEMP: ATTRACTOR ESCAPE temperature=%.2f (was %s)"
-                " repeat_penalty=%s",
+                " repeat_penalty=%s frequency_penalty=%s",
                 target_temp,
                 client_temp,
                 openai_body.get("repeat_penalty"),
+                openai_body.get("frequency_penalty"),
             )
         else:
             # Cycle 15 Option 2: lower temperature after contamination resets —
