@@ -109,7 +109,7 @@ describe('Codex Integration - Hooks', () => {
       expect(existsSync(agentsMdPath)).toBe(true);
 
       const agentsMd = readFileSync(agentsMdPath, 'utf-8');
-      expect(agentsMd).toContain('Universal Agent Protocol');
+      expect(agentsMd).toContain('Universal Agent Policy');
       expect(agentsMd).toContain('uap memory query');
       expect(agentsMd).toContain('uap worktree create');
       expect(agentsMd).toContain('uap patterns query');
@@ -168,7 +168,7 @@ describe('Codex Integration - Hooks', () => {
       expect(agentsMd).toContain('My Project');
       expect(agentsMd).toContain('Existing instructions here');
       // Should append UAP section
-      expect(agentsMd).toContain('Universal Agent Protocol');
+      expect(agentsMd).toContain('Universal Agent Policy');
     } finally {
       rmSync(testDir, { recursive: true, force: true });
     }
@@ -195,6 +195,34 @@ describe('Codex Integration - Hooks', () => {
 
       // Content should not be duplicated
       expect(secondContent).toBe(firstContent);
+    } finally {
+      rmSync(testDir, { recursive: true, force: true });
+    }
+  });
+
+  it('installCodexHooks does not re-append onto an AGENTS.md from before the name rename', async () => {
+    const testDir = join(tmpdir(), `uap-codex-test-legacy-${Date.now()}`);
+    mkdirSync(testDir, { recursive: true });
+
+    const templateHooksDir = join(testDir, 'templates', 'hooks');
+    mkdirSync(templateHooksDir, { recursive: true });
+    writeFileSync(join(templateHooksDir, 'session-start.sh'), '#!/usr/bin/env bash\nexit 0\n');
+    writeFileSync(join(templateHooksDir, 'pre-compact.sh'), '#!/usr/bin/env bash\nexit 0\n');
+
+    // Scaffolded by an older release, so it carries the pre-rename expansion.
+    writeFileSync(
+      join(testDir, 'AGENTS.md'),
+      '# My Project\n\n## Universal Agent Protocol (UAP)\n\nLegacy section body.\n'
+    );
+
+    try {
+      const { hooksCommand } = await import('../src/cli/hooks.js');
+      await hooksCommand('install', { projectDir: testDir, target: 'codex' });
+
+      const content = readFileSync(join(testDir, 'AGENTS.md'), 'utf-8');
+      const sections = (content.match(/## Universal Agent (Policy|Protocol) \(UAP\)/g) || []).length;
+      expect(sections).toBe(1);
+      expect(content).toContain('Legacy section body.');
     } finally {
       rmSync(testDir, { recursive: true, force: true });
     }

@@ -1,5 +1,5 @@
 /**
- * Type definitions for the Universal Agent Protocol.
+ * Type definitions for the Universal Agent Policy.
  *
  * This module exports all type definitions used throughout the UAP codebase,
  * including configuration schemas, analysis interfaces, and coordination types.

@@ -19,7 +19,7 @@
 
 ## Goal
 
-Find a replacement name for "UAP (Universal Agent Protocol)" that is catchy,
+Find a replacement name for "UAP (Universal Agent Policy)" that is catchy,
 easy to remember, implies the product's purpose (supervising AI coding agents:
 gates, verification, coordination, memory, routing), and is actually
 securable (npm + domain + no competitor squatting the positioning).

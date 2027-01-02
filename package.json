@@ -1,7 +1,7 @@
 {
   "name": "@miller-tech/uap",
   "version": "2.112.7",
-  "description": "Autonomous AI agent memory system with CLAUDE.md protocol enforcement",
+  "description": "Cross-harness governance for coding agents: policy gates, shared memory, and verification installed under your harness",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

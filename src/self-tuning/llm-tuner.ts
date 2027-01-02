@@ -120,7 +120,7 @@ function historyForPrompt(observations: Observation[], limit = 8): string {
 export function buildTunerPrompt(ctx: TuningContext, opts: TunerOptions): string {
   const maxChanges = opts.maxChanges ?? 4;
   return [
-    'You are a configuration optimizer for the Universal Agent Protocol (UAP).',
+    'You are a configuration optimizer for the Universal Agent Policy (UAP).',
     `Your goal: raise the composite quality (0-100) of the executor model by tuning UAP flags.`,
     '',
     `EXECUTOR MODEL: ${ctx.model}`,

@@ -1,6 +1,6 @@
 # UAP CLI Reference
 
-> Complete command reference for the Universal Agent Protocol command-line interface (`uap`).
+> Complete command reference for the Universal Agent Policy command-line interface (`uap`).
 
 > **🏭 Where this fits:** Every station, this is the control panel for the whole
 > line. **What it delivers:** one binary that drives each stage of your

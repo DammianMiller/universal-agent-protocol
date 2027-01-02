@@ -356,7 +356,7 @@ export function sessionStart(totalSteps: number = 0): void {
   console.log(`\n${CYAN}${BOX.tl}${line}${BOX.tr}${RESET}`);
   console.log(
     boxLine(
-      `${BOLD}${WHITE}${BG_BLUE} UAP ${RESET} ${BOLD}Universal Agent Protocol${RESET}  ${DIM}v1.0.0${RESET}`,
+      `${BOLD}${WHITE}${BG_BLUE} UAP ${RESET} ${BOLD}Universal Agent Policy${RESET}  ${DIM}v1.0.0${RESET}`,
       w
     )
   );

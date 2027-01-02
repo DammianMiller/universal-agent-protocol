@@ -2,7 +2,7 @@
 
 > **🏭 Where this fits:** Setting up the floor, before any station can run, UAP has to be installed and wired into your agent harness. **What it delivers:** one `npm install` + one `uap setup` and every station on the [delivery pipeline](../guides/DELIVERY_PIPELINE.md) is live in your project.
 
-Welcome. The Universal Agent Protocol (UAP) is the discipline layer that turns
+Welcome. The Universal Agent Policy (UAP) is the discipline layer that turns
 your AI agent into a reliable member of your software delivery line. Left to its
 own devices an agent forgets what it learned yesterday, picks the wrong approach,
 edits your main branch, writes plausible-but-wrong code, and cheerfully declares
