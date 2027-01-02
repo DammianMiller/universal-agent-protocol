@@ -1,6 +1,6 @@
 {
   "name": "@miller-tech/uap",
-  "version": "2.112.7",
+  "version": "2.112.8",
   "description": "Cross-harness governance for coding agents: policy gates, shared memory, and verification installed under your harness",
   "type": "module",
   "main": "dist/index.js",
