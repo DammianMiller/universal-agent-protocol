@@ -1,4 +1,4 @@
-# The UAP Protocol
+# The Harness Contract
 
 `v2.105.2`
 
@@ -9,7 +9,7 @@
 > [delivery pipeline](../guides/DELIVERY_PIPELINE.md) enforceable and portable,
 > the same rules apply whichever harness runs the line.
 
-This document specifies the **Universal Agent Protocol** itself: the contract
+This document specifies the **Universal Agent Policy** itself: the contract
 between an AI agent harness and the UAP layer beneath it. It is normative,
 where it says *MUST* / *SHOULD* / *MAY*, those carry their usual meaning. For an
 architectural tour of the components that implement this contract, see

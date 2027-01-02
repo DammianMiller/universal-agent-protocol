@@ -1,6 +1,6 @@
 # UAP Benchmarks
 
-Performance and accuracy results for the Universal Agent Protocol.
+Performance and accuracy results for the Universal Agent Policy.
 
 ## How to read these numbers (the rationale)
 

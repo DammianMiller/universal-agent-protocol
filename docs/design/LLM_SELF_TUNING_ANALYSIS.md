@@ -274,7 +274,7 @@ Applies tuning proposals to the UAP configuration:
 
 **LLM prompt design** (critical):
 ```
-You are a configuration optimizer for the Universal Agent Protocol (UAP).
+You are a configuration optimizer for the Universal Agent Policy (UAP).
 
 EXECUTOR MODEL: qwen3.6-35b
 CURRENT CONFIG: {json of current flags}

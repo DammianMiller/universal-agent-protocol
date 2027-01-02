@@ -23,7 +23,7 @@ Read and write here so every agent compounds the same knowledge instead of siloe
 
 # AGENTS.md - UAP Integration for Codex CLI
 
-## Universal Agent Protocol (UAP)
+## Universal Agent Policy (UAP)
 
 This project uses UAP for persistent memory, multi-agent coordination,
 pattern libraries, and policy enforcement across sessions.

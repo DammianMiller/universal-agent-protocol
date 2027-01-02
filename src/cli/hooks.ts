@@ -56,6 +56,17 @@ function normalizeTarget(target?: string): HooksTarget | undefined {
 // writes the user's global Hermes config. status/doctor still report all.
 const PROJECT_TARGETS: HooksTarget[] = ALL_TARGETS.filter((t) => t !== 'hermes');
 
+/**
+ * True when a generated instruction file already carries the UAP section. The
+ * project's name expansion changed from "Universal Agent Protocol" to
+ * "Universal Agent Policy", and files written under the old expansion are still
+ * on disk in user projects, so both strings must count as present. Otherwise
+ * the next install appends a second copy of the section to a file that has it.
+ */
+export function hasUapSection(content: string): boolean {
+  return content.includes('Universal Agent Policy') || content.includes('Universal Agent Protocol');
+}
+
 export async function hooksCommand(action: HooksAction, options: HooksOptions = {}): Promise<void> {
   const cwd = options.projectDir || process.cwd();
   const normalized = normalizeTarget(options.target);
@@ -1411,7 +1422,7 @@ async function installCodexHooks(cwd: string): Promise<void> {
   const agentsMdContent = [
     '# AGENTS.md - UAP Integration for Codex CLI',
     '',
-    '## Universal Agent Protocol (UAP)',
+    '## Universal Agent Policy (UAP)',
     '',
     'This project uses UAP for persistent memory, multi-agent coordination,',
     'pattern libraries, and policy enforcement across sessions.',
@@ -1536,9 +1547,11 @@ async function installCodexHooks(cwd: string): Promise<void> {
     writeFileSync(agentsMdPath, agentsMdContent);
     console.log(chalk.green('  + AGENTS.md (UAP integration instructions)'));
   } else {
-    // Check if UAP section already exists
+    // Check if UAP section already exists. Match the pre-rename expansion too:
+    // files written before the Universal Agent Policy rename must not get a
+    // second copy of the section appended on the next install.
     const existing = readFileSync(agentsMdPath, 'utf-8');
-    if (!existing.includes('Universal Agent Protocol')) {
+    if (!hasUapSection(existing)) {
       writeFileSync(agentsMdPath, existing.trimEnd() + '\n\n' + agentsMdContent);
       console.log(chalk.green('  + AGENTS.md (appended UAP section)'));
     } else {
@@ -2374,7 +2387,7 @@ async function showCodexStatus(cwd: string): Promise<void> {
   const agentsMdExists = existsSync(agentsMdPath);
   if (agentsMdExists) {
     const content = readFileSync(agentsMdPath, 'utf-8');
-    const hasUap = content.includes('Universal Agent Protocol');
+    const hasUap = hasUapSection(content);
     const status = hasUap ? chalk.green('configured') : chalk.yellow('present (no UAP section)');
     console.log(`  ${status}  AGENTS.md`);
   } else {

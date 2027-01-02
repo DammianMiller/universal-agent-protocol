@@ -223,7 +223,7 @@ fi
 
 W=62
 output+="╭$(printf '─%.0s' $(seq 1 $W))╮"$'\n'
-output+="│ UAP  Universal Agent Protocol  v${PKG_VERSION}$(printf ' %.0s' $(seq 1 $((W - 40 - ${#PKG_VERSION}))))│"$'\n'
+output+="│ UAP  Universal Agent Policy  v${PKG_VERSION}$(printf ' %.0s' $(seq 1 $((W - 40 - ${#PKG_VERSION}))))│"$'\n'
 output+="│ Session: ${SESSION_ID}  $(date '+%Y-%m-%d %H:%M:%S')  Branch: ${GIT_BRANCH}$(printf ' %.0s' $(seq 1 $((W - 42 - ${#GIT_BRANCH}))))│"$'\n'
 output+="├$(printf '─%.0s' $(seq 1 $W))┤"$'\n'
 

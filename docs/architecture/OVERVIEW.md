@@ -26,7 +26,7 @@ This document is the floor plan: what each station is, and which break it
 prevents. For the end-to-end walkthrough, see the
 [delivery pipeline guide](../guides/DELIVERY_PIPELINE.md).
 
-The Universal Agent Protocol (UAP) is a layer that sits **underneath** an AI
+The Universal Agent Policy (UAP) is a layer that sits **underneath** an AI
 coding agent's harness, Claude Code, Factory, Cursor, OpenCode, Codex, and
 others. It does not replace the model or the harness. Instead it installs
 **hooks** that intercept the harness's tool calls, then mediates each call

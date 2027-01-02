@@ -4,7 +4,7 @@
 
 > **🏭 Where this fits:** INTAKE + FEEDBACK, the front and back doors of the [delivery pipeline](./DELIVERY_PIPELINE.md). At intake, a fresh agent forgets everything the last session learned and re-hallucinates scope; at feedback, nobody records the lesson, so the same mistake ships again next week. **What it delivers:** a persistent, searchable memory that hands each new agent the relevant past learnings on the way in, and captures durable lessons on the way out, so your team of agents gets smarter every run instead of starting from zero.
 
-The Universal Agent Protocol gives agents a persistent, multi-tier memory so
+The Universal Agent Policy gives agents a persistent, multi-tier memory so
 that learnings survive across sessions, compactions, and even harness switches.
 The system is implemented as 27 modules under [`src/memory/`](../../src/memory/)
 and is driven from the `uap memory` CLI.

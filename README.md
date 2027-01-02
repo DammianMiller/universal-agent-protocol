@@ -1,6 +1,6 @@
 <div align="center">
 
-# Universal Agent Protocol (UAP)
+# Universal Agent Policy (UAP)
 
 **The engineering management discipline layer for teams of coding agents.** When you direct coding agents, you are an engineering manager. UAP is the discipline that role needs: onboarding, delegation, standards, review, verification, measurement, and improvement, each compiled into an executable gate the agent cannot route around.
 
@@ -143,7 +143,7 @@ UAP installs hooks into your agent harness, then mediates every tool call throug
 ```
 
 - 72 top-level CLI commands plus subcommands, across 35 source subsystems and 513 TypeScript modules.
-- Deep dive: [docs/architecture/OVERVIEW.md](docs/architecture/OVERVIEW.md) · protocol spec: [docs/architecture/PROTOCOL.md](docs/architecture/PROTOCOL.md).
+- Deep dive: [docs/architecture/OVERVIEW.md](docs/architecture/OVERVIEW.md) · the harness↔UAP contract: [docs/architecture/PROTOCOL.md](docs/architecture/PROTOCOL.md).
 
 ---
 
@@ -203,7 +203,7 @@ Install into every detected harness with `uap hooks install`. Audit coverage wit
 | **[ATTRIBUTION](docs/ATTRIBUTION.md)** | Prior art, inspirations, and credits |
 | **[Getting Started](docs/getting-started/)** | Installation, quickstart, configuration |
 | **[Guides](docs/guides/)** | deliver, memory, MCP router, worktrees, policies, multi-model, local models |
-| **[Architecture](docs/architecture/)** | System overview and the UAP protocol |
+| **[Architecture](docs/architecture/)** | System overview and the harness↔UAP contract |
 | **[Reference](docs/reference/)** | CLI, API, patterns, database schema, platforms |
 | **[Benchmarks](docs/benchmarks/)** | Methodology and results |
 | **[Contributing](CONTRIBUTING.md)** | Dev setup, gates, conventions |
