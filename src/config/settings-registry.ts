@@ -121,6 +121,11 @@ export const SETTINGS: readonly SettingDef[] = [
     recommendation: 'Leave at 10 — generous enough for honest iteration, low enough to stop a model that is patching the same file line by line.',
   },
   {
+    key: 'delivery.webEntry', kind: 'json', type: 'string', default: null, category: 'delivery',
+    description: 'The web artifact the delivery gates must drive, relative to the project root — a directory holding the entry page, or the page itself. Without it, `findWebEntry` detects by walking for HTML: root page first, then a gitignore-aware walk. Detection cannot know which HTML tree a repo SHIPS, so a monorepo whose only shallow page is a gitignored scratch dashboard gates that dashboard instead of `apps/web`, and every probe then reports failures about a page nobody meant to deliver.',
+    recommendation: 'Set it in any repo with more than one HTML tree, or where the real app is not the shallowest page (monorepos: `apps/web`). One line removes the guess: `uap config set delivery.webEntry apps/web`.',
+  },
+  {
     key: 'delivery.complexEditChars', kind: 'json', type: 'number', default: 6000, category: 'delivery',
     description: 'Escalate mode: a single edit or whole-file write above this many characters (or a write that guts a substantial file) is treated as complex work and routed through `uap deliver` so it is verified rather than trusted blind. 0 disables this trigger.',
     recommendation: '6000 characters is roughly a whole module; anything that size deserves the convergence loop. Raise it for generated/vendored code, lower it for a weak executor.',

@@ -500,6 +500,13 @@ export const DeliverySchema = z.object({
   // ones (same id replaces). `scope` is metadata for mission-scoped gate
   // relevance; `cwd` runs the gate in a sub-directory. `cmd` is split on
   // whitespace with quote handling — use `bash -lc '…'` for pipes/redirects.
+  // The web artifact the delivery gates must drive, relative to the project
+  // root — a directory holding the entry page, or the page itself. Declared
+  // because detection cannot know which of several HTML trees a repo ships:
+  // scanning for the shallowest page hands the gate a gitignored scratch
+  // dashboard in a monorepo whose app lives in `apps/web`, and the gate then
+  // reports confident failures about a page the author never meant to ship.
+  webEntry: z.string().optional(),
   gates: z
     .array(
       z.object({
