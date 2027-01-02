@@ -95,6 +95,41 @@ class TestRepeatCallGuard(unittest.TestCase):
         should, _ = mon.should_force_stuck_break()
         self.assertFalse(should)
 
+    def test_interleaved_cycle_is_caught(self):
+        # Live shape (agnes-3.1-pro, 2027-01-03): an orchestrator-style call
+        # sandwiched between identical status re-runs. The trailing identical
+        # run is 1, so the strict detector can never fire; the cycle detector
+        # must, at the same 4-repeat budget.
+        mon = self.monitor()
+        for _ in range(4):
+            mon.record_tool_calls(tool_names=["Bash"], fingerprint="Script|orchestrate")
+            mon.record_tool_calls(tool_names=["Bash"], fingerprint="Bash|git diff --stat")
+        should, reason = mon.should_force_stuck_break()
+        self.assertTrue(should, "an interleaved identical-repeat cycle must break the loop")
+        self.assertIn("identical tool call", reason)
+
+    def test_interleaved_cycle_below_budget_is_left_alone(self):
+        # Three cycles (3 identical retries interleaved) is still within the
+        # 4-repeat budget — same tolerance the pure case gets at 3.
+        mon = self.monitor()
+        for _ in range(3):
+            mon.record_tool_calls(tool_names=["Bash"], fingerprint="Script|orchestrate")
+            mon.record_tool_calls(tool_names=["Bash"], fingerprint="Bash|git diff --stat")
+        should, _ = mon.should_force_stuck_break()
+        self.assertFalse(should)
+
+    def test_broken_streak_is_not_a_cycle(self):
+        # The reset semantics the strict detector encodes must survive the
+        # cycle detector: three repeats, one different call, three repeats,
+        # then ordinary work is a partial pattern, never a complete cycle.
+        mon = self.monitor()
+        self.record(mon, "Bash|git diff --stat", 3)
+        mon.record_tool_calls(tool_names=["Read"], fingerprint="Read|src/index.ts")
+        self.record(mon, "Bash|git diff --stat", 3)
+        mon.record_tool_calls(tool_names=["Bash"], fingerprint="Bash|git status")
+        should, _ = mon.should_force_stuck_break()
+        self.assertFalse(should)
+
     def test_the_guard_can_be_disabled(self):
         proxy = load_proxy({"PROXY_REPEAT_CALL_THRESHOLD": "0"})
         mon = proxy.SessionMonitor(context_window=100000)

@@ -5019,6 +5019,23 @@ class SessionMonitor:
                 # The wait is bounded by the job, not by the agent.
                 if not self.wait_poll_exempt():
                     return True, f"{_REPEAT_CALL_REASON} x{count}"
+        # Interleaved-cycle shape (live: agnes-3.1-pro 2027-01-03): the same
+        # call re-issued inside a short two-fingerprint cycle — an
+        # orchestrator-style call sandwiched between identical retries — never
+        # forms the strict trailing run detect_tool_loop requires (the
+        # interleaver caps it at 1), so the guard above stood down while the
+        # client harness withheld tools at repeat #6. The cycle detector keeps
+        # the same threshold budget: a fingerprint that reaches the threshold
+        # inside a COMPLETE short cycle fires with the same succeeding-loop
+        # directive, while a broken streak (three repeats, one different call,
+        # three repeats) is a partial pattern, not a cycle, and stays exempt.
+        cycle_count = self.detect_cycle_tool_loop(PROXY_REPEAT_CALL_THRESHOLD)
+        if (
+            PROXY_REPEAT_CALL_THRESHOLD > 0
+            and cycle_count >= PROXY_REPEAT_CALL_THRESHOLD
+            and not self.wait_poll_exempt()
+        ):
+            return True, f"{_REPEAT_CALL_REASON} x{cycle_count}"
         # Degenerate text repetition: each trip was aborted by the REPEAT
         # GUARD, the client auto-continued, and the model repeated again.
         # Outcome-blind on purpose: no_progress_streak and the tool-loop
@@ -5198,6 +5215,37 @@ class SessionMonitor:
             return True, count
 
         return False, 0
+
+    def detect_cycle_tool_loop(self, threshold: int) -> int:
+        """Occurrence count of the most common fingerprint when the trailing
+        2*threshold calls form COMPLETE repetitions of a short (<=3 call)
+        cycle; 0 otherwise.
+
+        The strict trailing-run detector above misses the interleaved shape:
+        a second call sandwiched between identical retries caps the trailing
+        run at 1, so a model can repeat one call indefinitely without ever
+        tripping it (live: agnes-3.1-pro 2027-01-03 — the same status command
+        re-issued six times between orchestrator-style calls; the client
+        harness withheld tools before any proxy guard fired). Frequency
+        inside a window twice the threshold keeps the same repeat budget as
+        the pure case, while COMPLETE-cycle membership preserves the reset
+        semantics the run detector encodes: a broken streak (three repeats,
+        one different call, three repeats) is a partial pattern, not a
+        cycle, and must never count."""
+        if threshold <= 0:
+            return 0
+        window_len = 2 * threshold
+        history = self.tool_call_history[-window_len:]
+        if len(history) < window_len or not history[-1]:
+            return 0
+        for cycle_len in (1, 2, 3):
+            cycle = history[:cycle_len]
+            if not cycle[0] or all(fp == cycle[i % cycle_len] for i, fp in enumerate(history)):
+                counts: dict[str, int] = {}
+                for fp in history:
+                    counts[fp] = counts.get(fp, 0) + 1
+                return max(counts.values())
+        return 0
 
     def detect_tool_cycle(self, window: int = 8) -> tuple[bool, int]:
         """Detect low-entropy tool cycles (A/B oscillation style loops)."""
